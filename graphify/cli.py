@@ -648,12 +648,20 @@ def _target_is_indexed(file_path: str, root: "Path") -> bool:
     except Exception:
         return True
 def _clone_repo(
-    url: str, branch: str | None = None, out_dir: Path | None = None
+    url: str, branch: str | None = None, out_dir: Path | None = None,
+    *, full_history: bool = False,
 ) -> Path:
     """Clone a GitHub repo to a local cache dir and return the path.
 
     Clones into ~/.graphify/repos/<owner>/<repo> by default so repeated
     runs on the same URL reuse the existing clone (git pull instead of clone).
+
+    ``full_history`` drops the ``--depth 1`` this has always used, and
+    un-shallows an existing shallow clone in place. `graphify biography`
+    (PRD M5) needs it and nothing else does: a depth-1 clone has exactly one
+    commit, so every history-derived section of a biography — scars, eras, the
+    graveyard, the age in the hero — would come out empty or, worse, confidently
+    wrong. Default stays False so `graphify clone` keeps its cheap behaviour.
     """
     import subprocess as _sp
     import re as _re
@@ -684,6 +692,20 @@ def _clone_repo(
 
     if dest.exists():
         print(f"Repo already cloned at {dest} - pulling latest...", flush=True)
+        if full_history and (dest / ".git" / "shallow").exists():
+            # A previous `graphify clone` left a depth-1 checkout here. Deepen
+            # it rather than re-cloning: --unshallow fetches only the commits
+            # that are missing.
+            print("Existing clone is shallow - fetching full history...", flush=True)
+            unshallow = _sp.run(
+                ["git", "-C", str(dest), "fetch", "--unshallow", "--tags"],
+                capture_output=True, text=True,
+            )
+            if unshallow.returncode != 0:
+                print(
+                    f"warning: could not un-shallow the clone:\n{unshallow.stderr}",
+                    file=sys.stderr,
+                )
         cmd = ["git", "-C", str(dest), "pull"]
         if branch:
             cmd += ["origin", "--", branch]
@@ -693,7 +715,9 @@ def _clone_repo(
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
         print(f"Cloning {url} -> {dest} ...", flush=True)
-        cmd = ["git", "clone", "--depth", "1"]
+        cmd = ["git", "clone"]
+        if not full_history:
+            cmd += ["--depth", "1"]
         if branch:
             cmd += ["--branch", branch]
         cmd += ["--", git_url, str(dest)]
@@ -2340,7 +2364,7 @@ def dispatch_command(cmd: str) -> None:
 
     elif cmd == "export":
         subcmd = sys.argv[2] if len(sys.argv) > 2 else ""
-        if subcmd not in ("html", "callflow-html", "obsidian", "wiki", "svg", "graphml", "neo4j", "falkordb"):
+        if subcmd not in ("html", "callflow-html", "obsidian", "wiki", "module-docs", "svg", "graphml", "neo4j", "falkordb"):
             print("Usage: graphify export <format>", file=sys.stderr)
             print("  html      [--graph PATH] [--labels PATH] [--node-limit N] [--no-viz] [--legacy-viz]", file=sys.stderr)
             print("            (default: WebGL/Sigma.js renderer, no node cap; --legacy-viz uses the", file=sys.stderr)
@@ -2349,6 +2373,10 @@ def dispatch_command(cmd: str) -> None:
             print("            [--lang auto|zh-CN|en] [--max-sections N] [--diagram-scale N]", file=sys.stderr)
             print("  obsidian  [--graph PATH] [--labels PATH] [--dir PATH]", file=sys.stderr)
             print("  wiki      [--graph PATH] [--labels PATH]", file=sys.stderr)
+            print("  module-docs [--graph PATH] [--dir PATH] [--all]", file=sys.stderr)
+            print("            docs/-style overview per source directory, built from the", file=sys.stderr)
+            print("            intent fields `graphify excavate` recovers (--all also emits", file=sys.stderr)
+            print("            directories with nothing excavated yet)", file=sys.stderr)
             print("  svg       [--graph PATH] [--labels PATH]", file=sys.stderr)
             print("  graphml   [--graph PATH]", file=sys.stderr)
             print("  neo4j     [--graph PATH] [--push URI] [--user U] [--password P]", file=sys.stderr)
@@ -2379,6 +2407,9 @@ def dispatch_command(cmd: str) -> None:
         # vis-network exporter stays reachable, untouched, behind --legacy-viz.
         legacy_viz = False
         obsidian_dir = Path(_GRAPHIFY_OUT) / "obsidian"
+        # T5.3: `export module-docs` shares obsidian's --dir flag; --all keeps
+        # directories with nothing excavated yet.
+        module_docs_all = False
         # Shared push-connection settings for the graph-database sinks (neo4j,
         # falkordb), parsed from the generic --push/--user/--password flags below.
         push_uri: str | None = None
@@ -2442,6 +2473,8 @@ def dispatch_command(cmd: str) -> None:
                 legacy_viz = True; i += 1
             elif a == "--dir" and i + 1 < len(args):
                 obsidian_dir = Path(args[i + 1]); i += 2
+            elif a == "--all" and subcmd == "module-docs":
+                module_docs_all = True; i += 1
             elif a == "--push" and i + 1 < len(args):
                 push_uri = args[i + 1]; i += 2
             elif a == "--user" and i + 1 < len(args):
@@ -2638,6 +2671,28 @@ def dispatch_command(cmd: str) -> None:
                          god_nodes_data=gods_data)
             print(f"Wiki: {n} articles written to {out_dir}/wiki/")
             print(f"  {out_dir}/wiki/index.md  ->  agent entry point")
+
+        elif subcmd == "module-docs":
+            # T5.3 / PRD M5: the "hand your client a generated docs folder"
+            # output. Unlike `export wiki` this needs no community data at all
+            # — it reads the per-file intent fields `graphify excavate` writes.
+            from graphify.wiki import to_module_docs as _to_module_docs
+
+            docs_dir = (
+                obsidian_dir
+                if obsidian_dir != Path(_GRAPHIFY_OUT) / "obsidian"
+                else out_dir / "module-docs"
+            )
+            n = _to_module_docs(G, str(docs_dir), include_undocumented=module_docs_all)
+            print(f"Module docs: {n} overview(s) written to {docs_dir}/")
+            print(f"  {docs_dir}/index.md  ->  start here")
+            if n == 0:
+                print(
+                    "  (nothing in this graph has excavated intent yet — run "
+                    "`graphify excavate <path>`, or pass --all to emit the "
+                    "directory shape anyway)",
+                    file=sys.stderr,
+                )
 
         elif subcmd == "svg":
             from graphify.export import to_svg as _to_svg
@@ -3882,6 +3937,7 @@ def dispatch_command(cmd: str) -> None:
 
         github = False
         no_llm = False
+        smart_limit = False
         backend: str | None = None
         limit: int | None = None
         i = 0
@@ -3889,6 +3945,8 @@ def dispatch_command(cmd: str) -> None:
             a = rest[i]
             if a == "--github":
                 github = True; i += 1
+            elif a == "--smart-limit":
+                smart_limit = True; i += 1
             elif a == "--no-llm":
                 no_llm = True; i += 1
             elif a == "--backend" and i + 1 < len(rest):
@@ -3923,6 +3981,9 @@ def dispatch_command(cmd: str) -> None:
                 print("                  or a provider name from `graphify provider list`)", file=sys.stderr)
                 print("  --limit N       cap how many file-level nodes are processed", file=sys.stderr)
                 print("                  (default: all eligible nodes)", file=sys.stderr)
+                print("  --smart-limit   spend --limit well: one node per source_file, skip", file=sys.stderr)
+                print("                  vendored/minified/lockfile paths, deepest git", file=sys.stderr)
+                print("                  history first (instead of raw graph order)", file=sys.stderr)
                 print("  --github        enrich from the GitHub remote: commits -> PRs ->", file=sys.stderr)
                 print("                  review threads -> linked issues. Auth via GITHUB_TOKEN", file=sys.stderr)
                 print("                  or an authenticated `gh` CLI. Responses are cached in", file=sys.stderr)
@@ -3971,7 +4032,28 @@ def dispatch_command(cmd: str) -> None:
                 print(f"error: {exc}", file=sys.stderr)
                 sys.exit(1)
 
-        from graphify.excavate import enrich_graph, harvest, is_file_level_node
+        from graphify.excavate import (
+            enrich_graph,
+            harvest,
+            is_file_level_node,
+            rank_candidates,
+        )
+
+        def _select_candidates() -> list:
+            """The node set both post-deterministic passes iterate.
+
+            Kept in one place so `--github`-only and the LLM pass can never
+            drift onto different node sets, and so `--smart-limit` changes both
+            at once (it must, or the two passes would enrich different files).
+            """
+            if smart_limit:
+                return rank_candidates(graph_data["nodes"], target, limit=limit)
+            picked = [
+                n
+                for n in graph_data["nodes"]
+                if isinstance(n, dict) and n.get("source_file") and is_file_level_node(n)
+            ]
+            return picked[:limit] if limit is not None else picked
 
         def _progress(prefix: str):
             def _cb(index: int, total: int, node_id: str) -> None:
@@ -3983,7 +4065,10 @@ def dispatch_command(cmd: str) -> None:
             return _cb
 
         print(f"[graphify excavate] deterministic pass over {target}...", file=sys.stderr)
-        stats = enrich_graph(graph_data, target, limit=limit, progress=_progress("enriching"))
+        stats = enrich_graph(
+            graph_data, target, limit=limit, smart_limit=smart_limit,
+            progress=_progress("enriching"),
+        )
         print(
             f"[graphify excavate] deterministic pass: considered {stats.considered}, "
             f"enriched {stats.enriched}, no history {stats.no_history}, "
@@ -4052,13 +4137,7 @@ def dispatch_command(cmd: str) -> None:
                 from graphify.excavate import harvest_with_github
                 from graphify.github_enrich import github_intent_attrs
 
-                candidates = [
-                    n
-                    for n in graph_data["nodes"]
-                    if isinstance(n, dict) and n.get("source_file") and is_file_level_node(n)
-                ]
-                if limit is not None:
-                    candidates = candidates[:limit]
+                candidates = _select_candidates()
                 total = len(candidates)
                 enriched_nodes = resumed = 0
                 for index, node in enumerate(candidates):
@@ -4097,13 +4176,7 @@ def dispatch_command(cmd: str) -> None:
             # nodes carrying a source_file, capped at the same --limit) so the
             # LLM pass covers exactly the nodes the deterministic pass just
             # enriched - not a re-derived, potentially different, node set.
-            candidates = [
-                n
-                for n in graph_data["nodes"]
-                if isinstance(n, dict) and n.get("source_file") and is_file_level_node(n)
-            ]
-            if limit is not None:
-                candidates = candidates[:limit]
+            candidates = _select_candidates()
             total = len(candidates)
             distilled = 0
             errored = 0
@@ -4177,6 +4250,235 @@ def dispatch_command(cmd: str) -> None:
         backup_if_protected(graph_path.parent)
         write_json_atomic(graph_path, graph_data, indent=2)
         print(f"[graphify excavate] wrote {graph_path}")
+
+    elif cmd == "biography":
+        # graphify biography [path|github-url] [--md] [--out PATH] [--limit N]
+        #                    [--backend X] [--no-llm] [--no-github] [--render-only]
+        #                    [--branch B] [--name NAME] [--full-extract]
+        #
+        # PRD M5 (T5.1/T5.2): one command from a public GitHub URL to a
+        # rendered biography — clone (full history, not the depth-1 `graphify
+        # clone` uses), extract, excavate, render. A local path skips the clone
+        # and is the fast path for iterating.
+        args = sys.argv[2:]
+        if args and not args[0].startswith("-"):
+            source = args[0]
+            rest = args[1:]
+        else:
+            source = "."
+            rest = args
+
+        md = False
+        out_path: Path | None = None
+        bio_limit = 40
+        bio_backend: str | None = None
+        bio_no_llm = False
+        bio_no_github = False
+        render_only = False
+        bio_branch: str | None = None
+        bio_name: str | None = None
+        full_extract = False
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--md":
+                md = True; i += 1
+            elif a in ("--out", "--output") and i + 1 < len(rest):
+                out_path = Path(rest[i + 1]).expanduser(); i += 2
+            elif a.startswith("--out="):
+                out_path = Path(a.split("=", 1)[1]).expanduser(); i += 1
+            elif a == "--limit" and i + 1 < len(rest):
+                try:
+                    bio_limit = int(rest[i + 1])
+                except ValueError:
+                    print("error: --limit must be an integer", file=sys.stderr)
+                    sys.exit(2)
+                i += 2
+            elif a.startswith("--limit="):
+                try:
+                    bio_limit = int(a.split("=", 1)[1])
+                except ValueError:
+                    print("error: --limit must be an integer", file=sys.stderr)
+                    sys.exit(2)
+                i += 1
+            elif a == "--backend" and i + 1 < len(rest):
+                bio_backend = rest[i + 1]; i += 2
+            elif a.startswith("--backend="):
+                bio_backend = a.split("=", 1)[1]; i += 1
+            elif a == "--no-llm":
+                bio_no_llm = True; i += 1
+            elif a == "--no-github":
+                bio_no_github = True; i += 1
+            elif a == "--render-only":
+                render_only = True; i += 1
+            elif a == "--full-extract":
+                full_extract = True; i += 1
+            elif a == "--branch" and i + 1 < len(rest):
+                bio_branch = rest[i + 1]; i += 2
+            elif a == "--name" and i + 1 < len(rest):
+                bio_name = rest[i + 1]; i += 2
+            elif a.startswith("--name="):
+                bio_name = a.split("=", 1)[1]; i += 1
+            elif a in ("-h", "--help"):
+                print(
+                    "Usage: graphify biography [path|github-url] [options]",
+                    file=sys.stderr,
+                )
+                print("  Writes a long-form biography of a codebase: oldest surviving", file=sys.stderr)
+                print("  code, the most scarred files and their incidents, the graveyard,", file=sys.stderr)
+                print("  the load-bearing hack, and the eras of the project.", file=sys.stderr)
+                print("", file=sys.stderr)
+                print("  --md            write markdown instead of self-contained HTML", file=sys.stderr)
+                print("  --out PATH      output file (default: <path>/graphify-out/BIOGRAPHY.html)", file=sys.stderr)
+                print("  --limit N       excavation budget in files (default 40)", file=sys.stderr)
+                print("  --backend X     LLM backend (default: auto-detect; an installed", file=sys.stderr)
+                print("                  `claude` or `codex` CLI needs no API key)", file=sys.stderr)
+                print("  --no-llm        deterministic only: no intent distillation, no era labels", file=sys.stderr)
+                print("  --no-github     skip GitHub PR/issue enrichment during excavation", file=sys.stderr)
+                print("  --render-only   render from the existing graph.json; no extract/excavate", file=sys.stderr)
+                print("  --full-extract  semantic (LLM) extraction too, not just AST/code", file=sys.stderr)
+                print("  --branch B      branch to clone (github-url only)", file=sys.stderr)
+                print("  --name NAME     display name in the biography (default: directory name)", file=sys.stderr)
+                sys.exit(0)
+            else:
+                i += 1
+
+        if bio_limit < 0:
+            print("error: --limit must be >= 0", file=sys.stderr)
+            sys.exit(2)
+
+        # A GitHub URL (or bare owner/repo) clones; anything else is a path.
+        looks_remote = bool(
+            re.match(r"^(https?://|git@|github\.com[:/])", source)
+            or (
+                re.match(r"^[\w.-]+/[\w.-]+$", source)
+                and not Path(source).exists()
+            )
+        )
+        if looks_remote:
+            url = source
+            if not re.match(r"^(https?://|git@)", url):
+                url = "https://github.com/" + url.lstrip("/")
+            # full_history=True is the whole point: a depth-1 clone has one
+            # commit, and every section of a biography reads history.
+            bio_target = _clone_repo(url, branch=bio_branch, full_history=True)
+            if bio_name is None:
+                bio_name = bio_target.name
+        else:
+            bio_target = Path(source).expanduser().resolve()
+        if not bio_target.is_dir():
+            print(f"error: path not found: {bio_target}", file=sys.stderr)
+            sys.exit(1)
+
+        bio_graph_path = bio_target / _GRAPHIFY_OUT / "graph.json"
+
+        def _run_stage(stage_args: list, label: str) -> None:
+            import subprocess as _sp
+            print(f"[graphify biography] {label}...", file=sys.stderr, flush=True)
+            proc = _sp.run([sys.executable, "-m", "graphify", *stage_args])
+            if proc.returncode != 0:
+                print(
+                    f"error: `graphify {' '.join(str(a) for a in stage_args[:2])}` "
+                    f"failed with exit code {proc.returncode}",
+                    file=sys.stderr,
+                )
+                sys.exit(proc.returncode)
+
+        if not render_only:
+            if not bio_graph_path.exists():
+                extract_args = ["extract", str(bio_target)]
+                if not full_extract:
+                    # Code-only keeps the zero-config promise: AST extraction
+                    # needs no API key at all, and every biography section is
+                    # driven by git history plus graph structure rather than by
+                    # semantic doc nodes. --full-extract opts back in.
+                    extract_args.append("--code-only")
+                _run_stage(extract_args, f"building the graph for {bio_target}")
+            else:
+                print(
+                    f"[graphify biography] using the existing graph at {bio_graph_path}",
+                    file=sys.stderr,
+                )
+            excavate_args = [
+                "excavate", str(bio_target), "--limit", str(bio_limit), "--smart-limit",
+            ]
+            if bio_no_llm:
+                excavate_args.append("--no-llm")
+            if bio_backend:
+                excavate_args += ["--backend", bio_backend]
+            if not bio_no_github:
+                excavate_args.append("--github")
+            _run_stage(
+                excavate_args,
+                f"excavating the {bio_limit} deepest-history files "
+                f"(dedup'd by source_file, vendored paths skipped)",
+            )
+
+        if not bio_graph_path.exists():
+            print(
+                f"error: graph not found: {bio_graph_path}. "
+                f"Run `graphify extract {bio_target}` first, or drop --render-only.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        from graphify.paths import load_node_link_graph as _lnlg
+
+        try:
+            _bio_raw = json.loads(bio_graph_path.read_text(encoding="utf-8"))
+            bio_G = _lnlg(_bio_raw)
+        except Exception as exc:
+            print(f"error: could not load graph: {exc}", file=sys.stderr)
+            sys.exit(1)
+
+        bio_communities: dict[int, list[str]] = {}
+        bio_labels: dict[int, str] = {}
+        _bio_analysis = bio_target / _GRAPHIFY_OUT / ".graphify_analysis.json"
+        if _bio_analysis.exists():
+            try:
+                _an = json.loads(_bio_analysis.read_text(encoding="utf-8"))
+                bio_communities = {int(k): v for k, v in (_an.get("communities") or {}).items()}
+            except Exception:
+                bio_communities = {}
+        if not bio_communities:
+            # Fallback to the per-node `community` attribute graph.json carries,
+            # same as `export html` does when the analysis sidecar is missing.
+            _grouped: dict[int, list[str]] = {}
+            for _nid, _nd in bio_G.nodes(data=True):
+                _cid = _nd.get("community")
+                if isinstance(_cid, int):
+                    _grouped.setdefault(_cid, []).append(_nid)
+            bio_communities = _grouped
+        _bio_labels_path = bio_target / _GRAPHIFY_OUT / ".graphify_labels.json"
+        if _bio_labels_path.exists():
+            try:
+                _lb = json.loads(_bio_labels_path.read_text(encoding="utf-8"))
+                bio_labels = {int(k): str(v) for k, v in (_lb or {}).items()}
+            except Exception:
+                bio_labels = {}
+
+        if out_path is None:
+            out_path = bio_target / _GRAPHIFY_OUT / (
+                "BIOGRAPHY.md" if md else "BIOGRAPHY.html"
+            )
+
+        from graphify.exporters.biography import write_biography
+
+        written = write_biography(
+            bio_G,
+            bio_communities,
+            bio_target,
+            out_path,
+            community_labels=bio_labels or None,
+            repo_name=bio_name or bio_target.name,
+            markdown=md,
+            llm=not bio_no_llm,
+            backend=bio_backend,
+            verbose=True,
+        )
+        print(f"Biography written: {written}")
+        if not md:
+            print("  open it in any browser - it is fully self-contained")
 
     elif cmd == "cache-check":
         # graphify cache-check <files_from> [--root <dir>] [--mode <m> | --deep]

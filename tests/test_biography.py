@@ -1,0 +1,1051 @@
+"""Tests for the repo-biography exporter (PRD M5 / T5.1-T5.4).
+
+Four things are worth stating up front, because they are what the file is
+really testing:
+
+1. **Graceful degradation is a feature, not a fallback.** A graph with no
+   excavation at all must render a *complete* page that names what is missing
+   and the command that fills it — not a crash, and not a page with silently
+   absent sections. Half the cases here run on un-excavated input.
+2. **XSS.** Every excavated string reaching the HTML is third party — M2 pulls
+   PR titles and issue bodies off GitHub, and commit messages are written by
+   whoever sent the PR. A ``scars[].desc`` containing ``</script><img
+   onerror=...>`` must come out inert, following the pattern
+   ``tests/test_webgl_html.py`` established for node labels.
+3. **HTML/markdown parity.** The two renderers are pure functions of one
+   :class:`Biography`; a section added to one and not the other is a bug, so
+   the section set is asserted on both.
+4. **Real git, not a mock.** The end-to-end cases build an actual repository
+   with ``git init`` and real commits, because every ranking in this module is
+   a function of commit metadata and a fake would test the fake.
+"""
+
+from __future__ import annotations
+
+import html as _html
+import json
+import re
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import networkx as nx
+import pytest
+
+from graphify.exporters import biography as bio_mod
+from graphify.exporters.biography import (
+    Biography,
+    Citation,
+    Commit,
+    Era,
+    LoadBearing,
+    MiniMap,
+    OldestEntry,
+    RepoStats,
+    ScarredNode,
+    ScarStory,
+    build_biography,
+    build_graveyard,
+    build_minimap,
+    dedupe_nodes_by_source,
+    find_load_bearing,
+    first_touch_index,
+    path_commit_counts,
+    rank_oldest,
+    rank_scarred,
+    read_history,
+    revert_commits,
+    split_eras,
+    to_html,
+    to_markdown,
+    write_biography,
+)
+
+# --------------------------------------------------------------------------
+# Fixtures
+# --------------------------------------------------------------------------
+
+HOSTILE = '</script><img src=x onerror="alert(1)"><b>'
+
+
+def _git(repo: Path, *args: str, **env) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": __import__("os").environ.get("PATH", ""),
+            "HOME": str(repo),
+            "GIT_AUTHOR_NAME": env.get("author", "Ada"),
+            "GIT_AUTHOR_EMAIL": "ada@example.com",
+            "GIT_COMMITTER_NAME": env.get("author", "Ada"),
+            "GIT_COMMITTER_EMAIL": "ada@example.com",
+            "GIT_AUTHOR_DATE": env.get("date", "2024-01-01T00:00:00+00:00"),
+            "GIT_COMMITTER_DATE": env.get("date", "2024-01-01T00:00:00+00:00"),
+        },
+    )
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A real git repository with a small but shaped history.
+
+    Three files with different lifetimes, one deletion, one revert, and a
+    deliberate two-month gap in the middle so :func:`split_eras` has a real
+    boundary to find rather than an invented one.
+    """
+    root = tmp_path / "demo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+
+    def commit(message: str, day: int, files: dict[str, str], author: str = "Ada") -> None:
+        for name, body in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        stamp = (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)).isoformat()
+        _git(root, "add", "-A", date=stamp, author=author)
+        _git(root, "commit", "-q", "-m", message, date=stamp, author=author)
+
+    commit("feat: initial engine", 0, {
+        "engine.py": "# engine\nvalue = 0\n",
+        "README.md": "# demo\n",
+        "util.py": "# util\n",
+    })
+    for day in range(1, 7):
+        commit(f"fix: engine bug {day}", day * 3, {"engine.py": f"# engine\nvalue = {day}\n"})
+    commit("chore: scratch file", 21, {"scratch.py": "# temporary\n"})
+    commit("fix: scratch again", 24, {"scratch.py": "# temporary v2\n"}, author="Grace")
+    # A two-month lull, then a second burst — the era boundary.
+    commit("feat: rewrite util", 110, {"util.py": "# util v2\n"}, author="Grace")
+    for day in range(1, 7):
+        commit(f"fix: util regression {day}", 110 + day * 2,
+               {"util.py": f"# util v2.{day}\n"}, author="Grace")
+    (root / "scratch.py").unlink()
+    _git(root, "add", "-A", date="2024-06-01T00:00:00+00:00")
+    _git(root, "commit", "-q", "-m", "chore: drop the scratch file",
+         date="2024-06-01T00:00:00+00:00")
+    commit('Revert "feat: rewrite util"', 160, {"util.py": "# util v2.6 restored\n"})
+    return root
+
+
+def _graph(excavated: bool = True) -> nx.Graph:
+    """A small graph shaped like a real one: hub + rationale twin per file."""
+    G = nx.Graph()
+    G.add_node("engine", label="engine.py", source_file="engine.py",
+               source_location="L1", community=0)
+    G.add_node("engine_rationale_1", label="engine.py", source_file="engine.py",
+               source_location="L1", community=0)
+    G.add_node("util", label="util.py", source_file="util.py",
+               source_location="L1", community=1)
+    G.add_node("readme", label="README.md", source_file="README.md",
+               source_location="L1", community=1)
+    G.add_node("engine_run", label="run()", source_file="engine.py",
+               source_location="L4", community=0)
+    G.add_edge("engine", "engine_run")
+    G.add_edge("engine", "util")
+    G.add_edge("engine_run", "util")
+    G.add_edge("util", "readme")
+    if not excavated:
+        return G
+    G.nodes["engine"].update(
+        summary="Runs the engine loop.",
+        why="Exists because the original inline loop could not be tested.",
+        churn_score=0.91,
+        scar_count=6,
+        gotchas=[
+            "value is read before the config loads, so a default of 1 is load-bearing.",
+            "the retry counter is 1-indexed to match the log format.",
+        ],
+        scars=[
+            {
+                "desc": "The engine silently dropped every event after the first "
+                        "when the queue was empty, corrupting a production run.",
+                "commit": "a" * 40,
+                "pr": 1357,
+                "date": "2024-01-04T00:00:00+00:00",
+                "confidence": "EXTRACTED",
+            },
+            {
+                "desc": "A docstring typo shipped and lingered.",
+                "commit": "b" * 40,
+                "confidence": "INFERRED",
+            },
+        ],
+    )
+    G.nodes["engine_rationale_1"].update(summary="Engine, again.", churn_score=0.91)
+    G.nodes["util"].update(
+        summary="Shared helpers.",
+        churn_score=0.55,
+        scar_count=3,
+        scars=[
+            {
+                "desc": "Forcing the parser to be strict was tried and reverted "
+                        "because it broke every legacy caller.",
+                "commit": "c" * 40,
+                "date": "2024-04-20T00:00:00+00:00",
+                "confidence": "EXTRACTED",
+            }
+        ],
+        deprecated={"is": True, "replacement": "engine.py", "since": "v2",
+                    "commits": ["d" * 40]},
+    )
+    return G
+
+
+@pytest.fixture
+def graph() -> nx.Graph:
+    return _graph(excavated=True)
+
+
+@pytest.fixture
+def bare_graph() -> nx.Graph:
+    return _graph(excavated=False)
+
+
+COMMUNITIES = {0: ["engine", "engine_rationale_1", "engine_run"], 1: ["util", "readme"]}
+
+
+# --------------------------------------------------------------------------
+# Git mining
+# --------------------------------------------------------------------------
+
+
+def test_read_history_returns_commits_oldest_first_with_paths(repo: Path):
+    commits = read_history(repo)
+    assert len(commits) >= 15
+    assert commits[0].subject == "feat: initial engine"
+    assert set(commits[0].paths) == {"engine.py", "README.md", "util.py"}
+    dates = [c.when for c in commits]
+    assert dates == sorted(dates), "read_history must yield oldest-first"
+
+
+def test_read_history_on_a_non_repo_returns_empty(tmp_path: Path):
+    assert read_history(tmp_path / "nope") == []
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert read_history(plain) == []
+
+
+def test_first_touch_index_keeps_the_earliest_commit_per_path(repo: Path):
+    commits = read_history(repo)
+    index = first_touch_index(commits)
+    assert index["engine.py"].subject == "feat: initial engine"
+    assert index["scratch.py"].subject == "chore: scratch file"
+
+
+def test_revert_commits_finds_gits_own_revert_subject(repo: Path):
+    reverts = revert_commits(read_history(repo))
+    assert [c.subject for c in reverts] == ['Revert "feat: rewrite util"']
+
+
+def test_path_commit_counts_counts_each_commit_once_per_path(repo: Path):
+    counts = path_commit_counts(read_history(repo))
+    assert counts["engine.py"] == 7  # initial + six fixes
+    assert counts["README.md"] == 1
+
+
+# --------------------------------------------------------------------------
+# Section: oldest surviving code
+# --------------------------------------------------------------------------
+
+
+def test_oldest_skips_deleted_metadata_and_single_commit_paths(repo: Path, graph):
+    commits = read_history(repo)
+    present = {"engine.py", "util.py", "README.md"}
+    entries = rank_oldest(graph, first_touch_index(commits), present,
+                          path_commit_counts(commits))
+    paths = [e.source_file for e in entries]
+    assert "engine.py" in paths
+    assert "scratch.py" not in paths, "a deleted path is not 'still standing'"
+    assert "README.md" not in paths, "one-commit paths say nothing"
+
+
+def test_oldest_breaks_same_day_ties_by_life_not_by_dict_order(repo: Path, graph):
+    """The initial commit creates several paths at once; ordering is ours.
+
+    engine.py, util.py and README.md are all born in commit one, so raw age
+    cannot separate them. util.py accumulated the most commits since, so it
+    leads; README.md never earned a second commit and is dropped entirely.
+    """
+    commits = read_history(repo)
+    counts = path_commit_counts(commits)
+    present = {"engine.py", "util.py", "README.md"}
+    entries = rank_oldest(graph, first_touch_index(commits), present, counts)
+    assert entries, "expected at least one surviving path"
+    assert counts["util.py"] > counts["engine.py"]
+    assert [e.source_file for e in entries] == ["util.py", "engine.py"]
+
+
+def test_oldest_prefers_an_excavated_file_over_a_busier_unknown_one(repo: Path, graph):
+    """Intent outranks commit count inside the same day — it is what a reader
+    can actually be told something about."""
+    commits = read_history(repo)
+    counts = dict(path_commit_counts(commits))
+    counts["README.md"] = 999  # busiest by far, but the graph knows nothing of it
+    entries = rank_oldest(graph, first_touch_index(commits),
+                          {"engine.py", "util.py", "README.md"}, counts)
+    assert entries[0].source_file != "README.md"
+    assert "README.md" in [e.source_file for e in entries]
+
+
+def test_oldest_is_empty_without_history_but_does_not_raise(graph):
+    assert rank_oldest(graph, {}, set(), path_commit_counts([])) == []
+
+
+# --------------------------------------------------------------------------
+# Section: most scarred
+# --------------------------------------------------------------------------
+
+
+def test_rank_scarred_requires_a_narrative_not_just_a_count():
+    G = nx.Graph()
+    G.add_node("counted", label="a.py", source_file="a.py", source_location="L1",
+               scar_count=99)
+    G.add_node("told", label="b.py", source_file="b.py", source_location="L1",
+               scar_count=2,
+               scars=[{"desc": "b.py crashed the build for a week.", "commit": "e" * 40}])
+    ranked = rank_scarred(G)
+    assert [n.source_file for n in ranked] == ["b.py"]
+
+
+def test_rank_scarred_dedupes_the_rationale_twin(graph):
+    ranked = rank_scarred(graph)
+    sources = [n.source_file for n in ranked]
+    assert sources.count("engine.py") == 1
+
+
+def test_scarred_display_order_is_scar_count_descending(graph):
+    ranked = rank_scarred(graph)
+    counts = [n.scar_count for n in ranked]
+    assert counts == sorted(counts, reverse=True), (
+        "a section called 'the most scarred' must not show a lower count above "
+        "a higher one, whatever the selection ranking did"
+    )
+
+
+def test_interesting_stories_outrank_trivia_within_a_node(graph):
+    engine = next(n for n in rank_scarred(graph) if n.source_file == "engine.py")
+    assert "silently dropped every event" in engine.stories[0].desc
+    assert "typo" in engine.stories[-1].desc
+
+
+def test_story_interest_penalises_trivia_and_rewards_consequence():
+    trivia = bio_mod._story_interest("A docstring typo shipped and lingered.")
+    real = bio_mod._story_interest(
+        "The cache silently served a truncated response forever, corrupting "
+        "every rebuild until --force was used."
+    )
+    assert real > trivia
+
+
+def test_citations_survive_into_the_story(graph):
+    engine = next(n for n in rank_scarred(graph) if n.source_file == "engine.py")
+    top = engine.stories[0]
+    assert top.citation.pr == 1357
+    assert top.citation.sha.startswith("aaaa")
+    assert top.confidence == "EXTRACTED"
+
+
+# --------------------------------------------------------------------------
+# Section: graveyard
+# --------------------------------------------------------------------------
+
+
+def test_graveyard_collects_deprecated_abandoned_reverted_and_deleted(repo: Path, graph):
+    commits = read_history(repo)
+    entries = build_graveyard(
+        graph, commits, bio_mod.deleted_paths(repo),
+        {"engine.py", "util.py", "README.md"}, path_commit_counts(commits),
+    )
+    kinds = {e.kind for e in entries}
+    assert {"deprecated", "abandoned", "revert", "deleted"} <= kinds
+    abandoned = next(e for e in entries if e.kind == "abandoned")
+    assert "tried and reverted" in abandoned.detail
+    deleted = next(e for e in entries if e.kind == "deleted")
+    assert "scratch.py" in deleted.title
+
+
+def test_graveyard_does_not_treat_a_fixed_bug_as_an_abandonment():
+    """The regex is precision-first: 'silently deleted' is a bug, not a grave."""
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", source_location="L1", scars=[
+        {"desc": "Env-dir pruning silently deleted real source trees.", "commit": "f" * 40},
+    ])
+    entries = build_graveyard(G, [], [], {"a.py"}, path_commit_counts([]))
+    assert not [e for e in entries if e.kind == "abandoned"]
+
+
+def test_graveyard_groups_a_multi_file_deletion_into_one_headstone(repo: Path):
+    commit = Commit(sha="9" * 40, date="2024-06-01T00:00:00+00:00", author="Ada",
+                    subject="chore: remove the old engine")
+    deletions = [("old/a.py", commit), ("old/b.py", commit), ("old/c.py", commit)]
+    counts = {"old/a.py": 5, "old/b.py": 4, "old/c.py": 3}
+    entries = build_graveyard(nx.Graph(), [], deletions, set(), counts)
+    graves = [e for e in entries if e.kind == "deleted"]
+    assert len(graves) == 1
+    assert "3 files" in graves[0].detail
+
+
+# --------------------------------------------------------------------------
+# Section: load-bearing hack
+# --------------------------------------------------------------------------
+
+
+def test_load_bearing_uses_file_level_not_hub_only_centrality(graph):
+    entry, reason = find_load_bearing(graph)
+    assert reason == ""
+    assert entry is not None
+    assert entry.source_file == "engine.py"
+    # engine.py's hub has degree 2; its symbol adds 2 more. The file-level sum
+    # is what the metric must use.
+    assert entry.degree >= 4
+
+
+def test_load_bearing_keeps_a_gotcha_free_node_eligible():
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", source_location="L1",
+               churn_score=0.9)
+    G.add_node("b", label="b.py", source_file="b.py", source_location="L1",
+               churn_score=0.1)
+    G.add_edge("a", "b")
+    entry, reason = find_load_bearing(G)
+    assert entry is not None and entry.source_file == "a.py", reason
+
+
+def test_load_bearing_reports_why_it_is_empty_without_churn(bare_graph):
+    entry, reason = find_load_bearing(bare_graph)
+    assert entry is None
+    assert "excavate" in reason
+
+
+def test_load_bearing_skips_vendored_paths():
+    G = nx.Graph()
+    G.add_node("v", label="x.min.js", source_file="vendor/x.min.js",
+               source_location="L1", churn_score=1.0, gotchas=["a", "b", "c"])
+    G.add_node("r", label="real.py", source_file="real.py", source_location="L1",
+               churn_score=0.2)
+    G.add_edge("v", "r")
+    entry, _reason = find_load_bearing(G)
+    assert entry is not None and entry.source_file == "real.py"
+
+
+# --------------------------------------------------------------------------
+# Section: timeline
+# --------------------------------------------------------------------------
+
+
+def test_split_eras_cuts_at_the_real_lull(repo: Path):
+    commits = read_history(repo)
+    eras = split_eras(commits, max_eras=3, min_fraction=0.1)
+    assert len(eras) >= 2
+    # The engineered 86-day gap must be a boundary: no era may span it.
+    for era in eras:
+        span = (era[-1].when - era[0].when).days
+        assert span < 80, f"an era spans the deliberate lull: {span} days"
+
+
+def test_split_eras_never_manufactures_a_tiny_era(repo: Path):
+    commits = read_history(repo)
+    eras = split_eras(commits, max_eras=6, min_fraction=0.2)
+    minimum = max(2, int(len(commits) * 0.2))
+    assert all(len(e) >= minimum for e in eras)
+
+
+def test_split_eras_degrades_on_a_trivial_history():
+    assert split_eras([]) == []
+    one = [Commit(sha="a" * 40, date="2024-01-01T00:00:00+00:00", author="A", subject="x")]
+    assert split_eras(one) == [one]
+
+
+def test_era_labels_are_distinctive_not_just_the_biggest_directory(repo: Path):
+    """A single-package repo must not get the same label six times."""
+    commits = read_history(repo)
+    eras = bio_mod._era_records(commits, max_eras=3)
+    labels = [e.label for e in eras]
+    assert len(set(labels)) == len(labels), labels
+    assert all(e.labelled_by == "deterministic" for e in eras)
+
+
+def test_label_eras_is_a_no_op_without_a_backend(monkeypatch, repo: Path):
+    from graphify import distill
+
+    def _no_backend(_explicit=None):
+        raise distill.NoBackendAvailable("none")
+
+    monkeypatch.setattr(distill, "resolve_backend", _no_backend)
+    eras = bio_mod._era_records(read_history(repo))
+    before = [e.label for e in eras]
+    after = [e.label for e in bio_mod.label_eras(eras)]
+    assert before == after
+
+
+def test_label_eras_ignores_a_short_or_broken_answer(monkeypatch, repo: Path):
+    from graphify import ask, distill
+
+    monkeypatch.setattr(distill, "resolve_backend", lambda _e=None: "fake")
+    monkeypatch.setattr(ask, "call_synthesis_backend",
+                        lambda *_a, **_k: "sorry, I could not help with that")
+    eras = bio_mod._era_records(read_history(repo))
+    before = [e.label for e in eras]
+    assert [e.label for e in bio_mod.label_eras(eras)] == before
+
+
+def test_label_eras_applies_a_well_formed_answer(monkeypatch, repo: Path):
+    from graphify import ask, distill
+
+    eras = bio_mod._era_records(read_history(repo))
+    payload = json.dumps([
+        {"name": f"Era {i}", "blurb": "did some work"} for i in range(len(eras))
+    ])
+    monkeypatch.setattr(distill, "resolve_backend", lambda _e=None: "fake")
+    monkeypatch.setattr(ask, "call_synthesis_backend",
+                        lambda *_a, **_k: f"```json\n{payload}\n```")
+    labelled = bio_mod.label_eras(eras)
+    assert labelled[0].label == "Era 0"
+    assert labelled[0].labelled_by == "fake"
+
+
+# --------------------------------------------------------------------------
+# Mini-map
+# --------------------------------------------------------------------------
+
+
+def test_minimap_is_inline_svg_with_one_circle_per_community(graph):
+    minimap = build_minimap(graph, COMMUNITIES, {0: "Engine", 1: "Support"}, verbose=False)
+    assert minimap.svg.startswith("<svg")
+    assert minimap.svg.count("<circle") == 2
+    assert minimap.tile_count == 2
+    assert minimap.heat_enabled is True
+    assert "http://" not in minimap.svg.replace(
+        'xmlns="http://www.w3.org/2000/svg"', ""
+    )
+
+
+def test_minimap_without_heat_data_says_so(bare_graph):
+    minimap = build_minimap(bare_graph, COMMUNITIES, verbose=False)
+    assert minimap.heat_enabled is False
+    assert "heat" in minimap.note.lower()
+
+
+def test_minimap_on_an_empty_graph_degrades(tmp_path):
+    minimap = build_minimap(nx.Graph(), {}, verbose=False)
+    assert minimap.svg == ""
+    assert "empty" in minimap.note
+
+
+def test_minimap_blend_matches_the_m1_glue_script():
+    from graphify.exporters.webgl_html import HEAT_BLEND_MAX, HEAT_HOT_COLOR
+
+    assert bio_mod._blend_to_hot("#4E79A7", 0) == "#4E79A7"
+    assert bio_mod._blend_to_hot("#4E79A7", None) == "#4E79A7"  # type: ignore[arg-type]
+    assert bio_mod._blend_to_hot("not-a-colour", 1.0) == "not-a-colour"
+    hot = bio_mod._blend_to_hot("#000000", 1.0)
+    expected = round(int(HEAT_HOT_COLOR[1:3], 16) * HEAT_BLEND_MAX)
+    assert hot == "#%02x%02x%02x" % (
+        expected,
+        round(int(HEAT_HOT_COLOR[3:5], 16) * HEAT_BLEND_MAX),
+        round(int(HEAT_HOT_COLOR[5:7], 16) * HEAT_BLEND_MAX),
+    )
+
+
+def test_minimap_caps_the_tile_count_on_a_huge_graph(monkeypatch):
+    monkeypatch.setattr(bio_mod, "MINIMAP_MAX_TILES", 5)
+    G = nx.Graph()
+    communities = {}
+    for cid in range(20):
+        members = []
+        for n in range(cid + 1):
+            nid = f"n{cid}_{n}"
+            G.add_node(nid, label=nid, source_file=f"f{cid}.py", community=cid,
+                       x=float(cid), y=float(n))
+            members.append(nid)
+        communities[cid] = members
+    minimap = build_minimap(G, communities, verbose=False)
+    assert minimap.tile_count == 5
+    assert "largest of 20" in minimap.note
+
+
+# --------------------------------------------------------------------------
+# Full assembly + rendering
+# --------------------------------------------------------------------------
+
+
+def test_build_biography_fills_every_section(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, repo_name="demo",
+                          llm=False, verbose=False)
+    assert bio.excavated is True
+    assert bio.stats.commit_count >= 15
+    assert bio.stats.author_count == 2
+    assert bio.stats.age_days > 100
+    assert bio.oldest and bio.scarred and bio.graveyard and bio.eras
+    assert bio.load_bearing is not None
+    assert bio.minimap.svg
+    assert bio.gaps == {}
+
+
+def test_html_renders_all_five_sections(repo: Path, graph):
+    html = to_html(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    for anchor in ("oldest", "scarred", "graveyard", "load-bearing", "timeline"):
+        assert f'id="{anchor}"' in html
+    assert html.startswith("<!DOCTYPE html>")
+    assert html.rstrip().endswith("</html>")
+
+
+def test_markdown_has_the_same_sections_as_html(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    md = to_markdown(bio)
+    for heading in (
+        "## 1. The oldest code still standing",
+        "## 2. The most scarred code in the repo",
+        "## 3. The graveyard",
+        "## 4. The load-bearing hack",
+        "## 5. Eras",
+    ):
+        assert heading in md
+    # Same facts, both ways round.
+    assert bio.load_bearing is not None
+    assert bio.load_bearing.source_file in md
+    assert bio.load_bearing.source_file in to_html(bio)
+
+
+def test_markdown_is_readable_and_carries_citations(repo: Path, graph):
+    md = to_markdown(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    assert md.startswith("# ")
+    assert "PR #1357" in md
+    assert "`aaaaaaaaa`" in md
+    assert "\x00" not in md
+    # No unclosed fences, and headings are all real ATX headings.
+    assert md.count("```") % 2 == 0
+    for line in md.splitlines():
+        if line.startswith("#"):
+            assert re.match(r"^#{1,6} \S", line), line
+
+
+def test_html_output_is_self_contained(repo: Path, graph):
+    html = to_html(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    assert not re.search(r"<script[^>]*\bsrc\s*=", html), "external <script src>"
+    assert not re.search(r"<link[^>]*\brel\s*=\s*[\"']?stylesheet", html)
+    assert "@import" not in html
+    # The only absolute URL allowed anywhere is the SVG namespace.
+    urls = set(re.findall(r"https?://[^\s\"'<>)]+", html))
+    assert urls <= {"http://www.w3.org/2000/svg"}, urls
+    assert len(re.findall(r"<script\b", html)) == html.count("</script>")
+
+
+# --------------------------------------------------------------------------
+# Graceful degradation
+# --------------------------------------------------------------------------
+
+
+def test_unexcavated_graph_renders_a_complete_page_with_named_gaps(repo: Path, bare_graph):
+    bio = build_biography(bare_graph, COMMUNITIES, repo, llm=False, verbose=False)
+    assert bio.excavated is False
+    assert bio.scarred == []
+    assert bio.load_bearing is None
+    assert "excavate" in bio.gaps["scarred"]
+    assert "excavate" in bio.gaps["load_bearing"]
+
+    html = to_html(bio)
+    for anchor in ("oldest", "scarred", "graveyard", "load-bearing", "timeline"):
+        assert f'id="{anchor}"' in html, "a section must never vanish, only explain itself"
+    assert "graphify excavate" in html
+    md = to_markdown(bio)
+    assert "## 2. The most scarred code in the repo" in md
+    assert "graphify excavate" in md
+
+
+def test_no_git_history_at_all_still_renders(tmp_path: Path, bare_graph):
+    plain = tmp_path / "nogit"
+    plain.mkdir()
+    bio = build_biography(bare_graph, COMMUNITIES, plain, llm=False, verbose=False)
+    assert bio.stats.commit_count == 0
+    assert "not a git repository" in bio.gaps["history"]
+    html = to_html(bio)
+    assert "not a git repository" in html
+    assert to_markdown(bio).count("## ") == 5
+
+
+def test_empty_graph_and_empty_repo_do_not_crash(tmp_path: Path):
+    plain = tmp_path / "empty"
+    plain.mkdir()
+    bio = build_biography(nx.Graph(), {}, plain, llm=False, verbose=False)
+    assert to_html(bio)
+    assert to_markdown(bio)
+
+
+def test_partial_excavation_renders_the_nodes_that_have_data():
+    """Some nodes excavated, some not — the common real state."""
+    G = _graph(excavated=True)
+    G.add_node("fresh", label="fresh.py", source_file="fresh.py",
+               source_location="L1", community=1)
+    G.add_edge("fresh", "util")
+    ranked = rank_scarred(G)
+    assert [n.source_file for n in ranked] == ["engine.py", "util.py"]
+
+
+# --------------------------------------------------------------------------
+# XSS / sanitisation
+# --------------------------------------------------------------------------
+
+
+def _hostile_graph() -> nx.Graph:
+    G = nx.Graph()
+    G.add_node("a", label=HOSTILE, source_file="a.py", source_location="L1",
+               community=0, churn_score=0.9, scar_count=4,
+               summary=HOSTILE, why=HOSTILE, gotchas=[HOSTILE],
+               scars=[{"desc": HOSTILE, "commit": HOSTILE, "pr": 1,
+                       "confidence": HOSTILE, "date": HOSTILE}],
+               deprecated={"is": True, "replacement": HOSTILE, "since": HOSTILE,
+                           "commits": [HOSTILE]})
+    G.add_node("b", label="b.py", source_file=HOSTILE, source_location="L1",
+               community=0, churn_score=0.2)
+    G.add_edge("a", "b")
+    return G
+
+
+def test_hostile_scar_text_cannot_break_out_of_the_html(tmp_path: Path):
+    """The whole XSS story, end to end, for excavated (third-party) text."""
+    plain = tmp_path / "x"
+    plain.mkdir()
+    bio = build_biography(_hostile_graph(), {0: ["a", "b"]}, plain,
+                          repo_name=HOSTILE, llm=False, verbose=False)
+    html = to_html(bio)
+
+    # The payload survives as *data* — it is real excavated text and must still
+    # be readable...
+    assert "&lt;/script&gt;" in html
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in html
+    # ...and appears nowhere as markup. No <img> element was created, and no
+    # element anywhere in the document carries an inline event handler (the
+    # emitted HTML has none of its own, so any match is an escape).
+    assert re.search(r"<\s*img", html, re.IGNORECASE) is None
+    assert re.search(r"""\bon[a-z]+\s*=\s*["']""", html, re.IGNORECASE) is None
+    # Only the one progressive-enhancement script exists, and it is balanced.
+    assert len(re.findall(r"<script\b", html)) == html.count("</script>") == 1
+    # Attribute-context injection: the payload must never appear inside a tag.
+    for tag in re.findall(r"<[a-zA-Z][^>]*>", html):
+        assert "alert(1)" not in tag
+
+
+def test_hostile_text_is_neutralised_in_markdown_too(tmp_path: Path):
+    plain = tmp_path / "x"
+    plain.mkdir()
+    md = to_markdown(build_biography(_hostile_graph(), {0: ["a", "b"]}, plain,
+                                     repo_name=HOSTILE, llm=False, verbose=False))
+    # Every angle bracket is backslash-escaped, so no renderer that allows
+    # inline HTML can turn the payload back into an <img> element.
+    assert re.search(r"(?<!\\)<\s*img", md, re.IGNORECASE) is None
+    assert re.search(r"(?<!\\)</?script", md, re.IGNORECASE) is None
+    assert "\\<" in md, "markdown must escape < so inline HTML cannot render"
+
+
+def test_control_characters_and_line_separators_are_stripped():
+    assert "\x00" not in bio_mod._clean("a\x00b")
+    assert "\x1b" not in bio_mod._clean("a\x1b[31mb")
+    assert " " not in bio_mod._clean("a b")
+    assert " " not in bio_mod._clean("a b")
+    assert bio_mod._clean("a b") == "a b"
+
+
+def test_long_text_is_bounded():
+    out = bio_mod._esc("x" * 5000, limit=100)
+    assert len(out) <= 101
+
+
+def test_repo_name_is_escaped_in_the_title(tmp_path: Path):
+    plain = tmp_path / "x"
+    plain.mkdir()
+    html = to_html(build_biography(nx.Graph(), {}, plain,
+                                   repo_name='<script>bad()</script>',
+                                   llm=False, verbose=False))
+    title = re.search(r"<title>(.*?)</title>", html, re.DOTALL).group(1)
+    assert "<script>" not in title
+    assert "&lt;script&gt;" in title
+
+
+# --------------------------------------------------------------------------
+# write_biography + the CLI smoke test
+# --------------------------------------------------------------------------
+
+
+def test_write_biography_writes_both_formats(tmp_path: Path, repo: Path, graph):
+    html_path = write_biography(graph, COMMUNITIES, repo, tmp_path / "out" / "b.html",
+                                llm=False, verbose=False)
+    md_path = write_biography(graph, COMMUNITIES, repo, tmp_path / "out" / "b.md",
+                              markdown=True, llm=False, verbose=False)
+    assert html_path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+    assert md_path.read_text(encoding="utf-8").startswith("# ")
+
+
+def test_cli_biography_end_to_end_on_a_local_path(repo: Path, graph, monkeypatch, capsys):
+    """`graphify biography <path> --render-only --md` with no network at all."""
+    out_dir = repo / "graphify-out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    from networkx.readwrite import json_graph
+
+    data = json_graph.node_link_data(graph, edges="links")
+    (out_dir / "graph.json").write_text(json.dumps(data), encoding="utf-8")
+    (out_dir / ".graphify_analysis.json").write_text(
+        json.dumps({"communities": {str(k): v for k, v in COMMUNITIES.items()}}),
+        encoding="utf-8",
+    )
+
+    import sys
+
+    from graphify.cli import dispatch_command
+
+    target = repo / "BIO.md"
+    monkeypatch.setattr(sys, "argv", [
+        "graphify", "biography", str(repo), "--render-only", "--md", "--no-llm",
+        "--out", str(target), "--name", "demo",
+    ])
+    dispatch_command("biography")
+    text = target.read_text(encoding="utf-8")
+    assert text.startswith("# demo — a biography")
+    assert "## 2. The most scarred code in the repo" in text
+    assert "silently dropped every event" in text
+
+
+def test_cli_biography_rejects_a_missing_path(monkeypatch, tmp_path):
+    import sys
+
+    from graphify.cli import dispatch_command
+
+    monkeypatch.setattr(sys, "argv", [
+        "graphify", "biography", str(tmp_path / "does-not-exist"), "--render-only",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        dispatch_command("biography")
+    assert exc.value.code == 1
+
+
+# --------------------------------------------------------------------------
+# T2.10 follow-up: smarter --limit ordering
+# --------------------------------------------------------------------------
+
+
+def test_rank_candidates_dedupes_skips_vendor_and_ranks_by_history(repo: Path):
+    from graphify.excavate import rank_candidates
+
+    nodes = [
+        {"id": "v", "label": "x.min.js", "source_file": "vendor/x.min.js",
+         "source_location": "L1"},
+        {"id": "readme", "label": "README.md", "source_file": "README.md",
+         "source_location": "L1"},
+        {"id": "engine", "label": "engine.py", "source_file": "engine.py",
+         "source_location": "L1"},
+        {"id": "engine_rationale_1", "label": "engine.py", "source_file": "engine.py",
+         "source_location": "L1"},
+        {"id": "lock", "label": "uv.lock", "source_file": "uv.lock",
+         "source_location": "L1"},
+    ]
+    picked = rank_candidates(nodes, repo)
+    sources = [n["source_file"] for n in picked]
+    assert "vendor/x.min.js" not in sources
+    assert "uv.lock" not in sources
+    assert sources.count("engine.py") == 1
+    assert sources[0] == "engine.py", "deepest history must come first"
+
+
+def test_rank_candidates_weighs_structural_mass_not_just_commit_count(repo: Path):
+    """A ten-line file touched by every release must not outrank a real module.
+
+    This is the fastapi failure in miniature: `README.md` is the most-committed
+    path in most repos and holds one graph node; `engine.py` holds several.
+    """
+    from graphify.excavate import rank_candidates
+
+    nodes = [
+        {"id": "readme", "label": "README.md", "source_file": "README.md",
+         "source_location": "L1"},
+        {"id": "engine", "label": "engine.py", "source_file": "engine.py",
+         "source_location": "L1"},
+    ] + [
+        {"id": f"sym{i}", "label": f"f{i}()", "source_file": "engine.py",
+         "source_location": f"L{i + 2}"}
+        for i in range(40)
+    ]
+    picked = rank_candidates(nodes, repo)
+    assert [n["source_file"] for n in picked][0] == "engine.py"
+
+
+def test_rank_candidates_skips_bookkeeping_files():
+    from graphify.excavate import is_uninteresting_path
+
+    for path in ("CHANGELOG.md", "pyproject.toml", "pkg/setup.py",
+                 "package.json", ".gitignore", "graphify-out/graph.json"):
+        assert is_uninteresting_path(path), path
+    for path in ("graphify/detect.py", "README.md", "docs/overview.md"):
+        assert not is_uninteresting_path(path), path
+
+
+def test_rank_candidates_falls_back_without_git(tmp_path: Path):
+    from graphify.excavate import rank_candidates
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    nodes = [
+        {"id": "a", "label": "a.py", "source_file": "a.py", "source_location": "L1"},
+        {"id": "b", "label": "b.py", "source_file": "b.py", "source_location": "L1"},
+    ]
+    picked = rank_candidates(nodes, plain, limit=1)
+    assert len(picked) == 1
+
+
+def test_enrich_graph_smart_limit_prefers_deep_history(repo: Path):
+    from graphify.excavate import enrich_graph
+
+    graph_data = {"nodes": [
+        {"id": "readme", "label": "README.md", "source_file": "README.md",
+         "source_location": "L1"},
+        {"id": "engine", "label": "engine.py", "source_file": "engine.py",
+         "source_location": "L1"},
+    ]}
+    stats = enrich_graph(graph_data, repo, limit=1, smart_limit=True)
+    assert stats.considered == 1
+    assert "churn_score" in graph_data["nodes"][1]
+    assert "churn_score" not in graph_data["nodes"][0]
+
+
+# --------------------------------------------------------------------------
+# T5.3: wiki.py module overviews
+# --------------------------------------------------------------------------
+
+
+def test_module_docs_emit_one_page_per_directory(tmp_path: Path):
+    from graphify.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="pkg/a.py", summary="Does A.",
+               why="Because A was needed.", gotchas=["A is 1-indexed."],
+               scars=[{"desc": "A dropped events.", "commit": "a" * 40}])
+    G.add_node("b", label="b.py", source_file="pkg/b.py", summary="Does B.")
+    G.add_node("c", label="c.py", source_file="other/c.py", summary="Does C.",
+               deprecated={"is": True, "replacement": "pkg/a.py", "since": "v2"})
+    written = to_module_docs(G, tmp_path)
+    assert written == 2
+    index = (tmp_path / "index.md").read_text(encoding="utf-8")
+    assert "| [pkg](pkg.md) | 2 | 2 |" in index
+
+    page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
+    assert page.startswith("# pkg")
+    assert "**`a.py`** — Does A." in page
+    assert "## Why these files exist" in page
+    assert "Because A was needed." in page
+    assert "## Gotchas" in page
+    assert "A is 1-indexed." in page
+    assert "## Incident history" in page
+    assert "(`aaaaaaaaa`)" in page
+
+    other = (tmp_path / "other.md").read_text(encoding="utf-8")
+    assert "## Deprecated" in other
+    assert "use pkg/a.py instead" in other
+    assert "⚠️" in other
+
+
+def test_module_docs_skip_undocumented_directories_by_default(tmp_path: Path):
+    from graphify.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="pkg/a.py")
+    assert to_module_docs(G, tmp_path) == 0
+    assert "0 module" in (tmp_path / "index.md").read_text(encoding="utf-8")
+    assert to_module_docs(G, tmp_path, include_undocumented=True) == 1
+    page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
+    assert "graphify excavate" in page
+
+
+def test_module_docs_dedupes_the_rationale_twin(tmp_path: Path):
+    from graphify.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="pkg/a.py", summary="Real summary.")
+    G.add_node("a_rationale_1", label="a.py", source_file="pkg/a.py")
+    G.add_node("a_run", label="run()", source_file="pkg/a.py")
+    to_module_docs(G, tmp_path)
+    page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
+    assert page.count("**`a.py`**") == 1
+    assert "Real summary." in page
+
+
+def test_module_docs_do_not_delete_neighbouring_files(tmp_path: Path):
+    from graphify.wiki import to_module_docs
+
+    keep = tmp_path / "hand-written.md"
+    tmp_path.mkdir(exist_ok=True)
+    keep.write_text("mine", encoding="utf-8")
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="pkg/a.py", summary="Does A.")
+    to_module_docs(G, tmp_path)
+    assert keep.read_text(encoding="utf-8") == "mine"
+
+
+def test_module_docs_root_files_get_a_page(tmp_path: Path):
+    from graphify.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("s", label="setup.py", source_file="setup.py", summary="Packaging.")
+    to_module_docs(G, tmp_path)
+    assert (tmp_path / "(root).md").exists()
+
+
+def test_to_wiki_is_unchanged_by_the_module_docs_addition(tmp_path: Path):
+    """The new function must not have disturbed the existing exporter."""
+    from graphify.wiki import to_wiki
+
+    G = nx.Graph()
+    G.add_node("a", label="A", source_file="pkg/a.py")
+    G.add_node("b", label="B", source_file="pkg/b.py")
+    G.add_edge("a", "b")
+    count = to_wiki(G, {0: ["a", "b"]}, tmp_path / "wiki")
+    assert count == 1
+    assert (tmp_path / "wiki" / "index.md").exists()
+
+
+# --------------------------------------------------------------------------
+# Record-level helpers
+# --------------------------------------------------------------------------
+
+
+def test_dedupe_prefers_the_richest_node_per_file(graph):
+    deduped = dedupe_nodes_by_source(graph)
+    node_id, data = deduped["engine.py"]
+    assert node_id == "engine"
+    assert data["why"].startswith("Exists because")
+
+
+def test_display_label_falls_back_to_the_basename_for_sentence_labels():
+    data = {"label": "Community detection on NetworkX graphs. Uses Leiden if available."}
+    assert bio_mod._display_label(data, "graphify/cluster.py") == "cluster.py"
+    assert bio_mod._display_label({"label": "cluster.py"}, "graphify/cluster.py") == "cluster.py"
+
+
+def test_humanise_days_reads_like_english():
+    assert bio_mod._humanise_days(0) == "brand new"
+    assert bio_mod._humanise_days(1) == "1 day"
+    assert bio_mod._humanise_days(10) == "10 days"
+    assert "months" in bio_mod._humanise_days(90)
+    assert "years" in bio_mod._humanise_days(800)
+
+
+def test_parse_iso_normalises_every_shape_git_emits():
+    utc = timezone.utc
+    assert bio_mod._parse_iso("2024-01-01T00:00:00Z") == datetime(2024, 1, 1, tzinfo=utc)
+    assert bio_mod._parse_iso("2024-01-01 01:00:00 +0100") == datetime(2024, 1, 1, tzinfo=utc)
+    # Offset-less is UTC, never local — the biography must not depend on the laptop.
+    assert bio_mod._parse_iso("2024-01-01T00:00:00") == datetime(2024, 1, 1, tzinfo=utc)
+    assert bio_mod._parse_iso("") is None
+    assert bio_mod._parse_iso("not a date") is None
+
+
+def test_noise_and_metadata_path_classification():
+    assert bio_mod._is_noise_path("node_modules/x/index.js")
+    assert bio_mod._is_noise_path("graphify/exporters/vendor/graphology.umd.min.js")
+    assert bio_mod._is_noise_path("uv.lock")
+    assert bio_mod._is_noise_path("a/.DS_Store")
+    assert not bio_mod._is_noise_path("graphify/detect.py")
+    assert bio_mod._is_metadata_path(".gitignore")
+    assert bio_mod._is_metadata_path("pyproject.toml")
+    assert not bio_mod._is_metadata_path("graphify/detect.py")

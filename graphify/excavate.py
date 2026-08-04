@@ -1252,12 +1252,197 @@ class EnrichmentStats:
         }
 
 
+#: Paths a ``--limit`` budget must never be spent on: vendored trees, minified
+#: bundles, lockfiles. See :func:`rank_candidates`.
+_UNINTERESTING_DIR_RE = re.compile(
+    r"(^|/)(vendor|vendored|third_party|thirdparty|node_modules|dist|build|"
+    r"site-packages|\.venv|venv|external|externals|graphify-out|\.git)(/|$)",
+    re.IGNORECASE,
+)
+_UNINTERESTING_FILE_RE = re.compile(
+    r"(\.min\.(js|css)|\.bundle\.js|[-.]lock(\.json|\.yaml|\.yml|\.toml)?$|"
+    r"^(package-lock\.json|yarn\.lock|uv\.lock|poetry\.lock|Cargo\.lock|"
+    r"pnpm-lock\.yaml|composer\.lock|go\.sum)$)",
+    re.IGNORECASE,
+)
+
+#: Bookkeeping files whose git history is a release log rather than a story.
+#: These rank *very* high on raw history depth — a CHANGELOG is touched by
+#: every release and `pyproject.toml` by every dependency bump — which is
+#: exactly why they have to be named: on this repo they took the top two slots
+#: of a depth-ranked run and neither has any intent to recover.
+_BOOKKEEPING_FILES = frozenset({
+    "changelog.md", "changelog.rst", "changelog", "changes.md", "history.md",
+    "pyproject.toml", "setup.py", "setup.cfg", "package.json", "manifest.in",
+    "requirements.txt", "cargo.toml", "go.mod", "gemfile", "podfile",
+    ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
+    "codeowners", ".mailmap", "authors", "contributors",
+})
+
+
+def is_uninteresting_path(source_file: object) -> bool:
+    """Whether *source_file* is vendored, generated, a lockfile or bookkeeping."""
+    path = str(source_file or "").replace("\\", "/")
+    if not path:
+        return True
+    base = path.rsplit("/", 1)[-1]
+    return bool(
+        _UNINTERESTING_DIR_RE.search(path)
+        or _UNINTERESTING_FILE_RE.search(path)
+        or _UNINTERESTING_FILE_RE.search(base)
+        or base.lower() in _BOOKKEEPING_FILES
+    )
+
+
+def path_touch_counts(repo_root: str | Path) -> dict[str, int]:
+    """``{repo-relative path: commits that touched it}``, from one ``git log``.
+
+    ``--name-only`` with an empty format prints nothing but pathnames, so this
+    is one cheap process for the whole repo rather than one ``git log`` per
+    file. Merges are excluded: a merge touches every path of the branch it
+    lands and would flatten the ranking this feeds.
+
+    Returns ``{}`` for a non-repo or any git failure — callers must treat an
+    empty result as "no ranking signal", not as "every file has zero history".
+    """
+    result = _run_git(
+        ["log", "--no-merges", "--format=", "--name-only"],
+        Path(repo_root),
+        max_bytes=64 * 1024 * 1024,
+        timeout=180,
+    )
+    if not result.ok or not result.stdout:
+        return {}
+    counts: dict[str, int] = {}
+    for line in result.stdout.splitlines():
+        path = line.strip()
+        if path:
+            counts[path] = counts.get(path, 0) + 1
+    return counts
+
+
+def rank_candidates(
+    nodes: list,
+    repo_root: str | Path,
+    *,
+    limit: int | None = None,
+    file_level_only: bool = True,
+) -> list[dict]:
+    """Order excavation candidates so a ``--limit`` budget buys real content.
+
+    Graph order — what a plain ``--limit N`` takes — is measurably bad, and
+    T2.10 measured exactly how on this repo: ``graphify excavate . --limit 60``
+    spent **~13 of its 60 slots** on one vendored, minified
+    ``graphology.umd.min.js`` and never reached ``webgl_html.py``, while the
+    graph's **two file-level nodes per ``source_file``** meant many of the
+    remaining slots re-distilled a file the run had already paid for.
+
+    Three corrections, in order:
+
+    1. **De-duplicate by ``source_file``.** One node per file, keeping the one
+       with the most existing signal (then the shortest id, which is the hub
+       rather than its ``_rationale_N`` twin) so the choice is stable run to run.
+    2. **Drop vendored / minified / lockfile / bookkeeping paths** —
+       :func:`is_uninteresting_path`. Nothing an LLM says about a minified
+       bundle is worth a slot, and a CHANGELOG's history is a release log.
+    3. **Rank by history depth × structural mass**, specifically
+       ``commits * sqrt(nodes the graph holds for that file)``.
+
+    That third term is not decoration, and getting there took two wrong
+    answers worth recording:
+
+    * **Depth alone** puts whatever a repo mass-edits at the top. On fastapi a
+      depth-ranked ``--limit 40`` spent **35 of 40 slots inside ``tests/``**
+      (its tutorial tests are touched by every release) and never reached
+      ``routing.py``. On this repo it opened with ``CHANGELOG.md`` and
+      ``pyproject.toml``.
+    * **Interleaving across top-level directories** fixed the symptom and broke
+      the ordering: it gives a 3-file directory the same early slot as a
+      300-file one, so ``.github/FUNDING.yml`` landed in the top five, and on
+      fastapi it *still* buried the library under ``docs_src/`` because that
+      directory holds hundreds of ten-line tutorial snippets.
+
+    The node count per ``source_file`` is already in the graph — it is how many
+    symbols the extractor found in the file — so it costs nothing to read and
+    it is exactly the missing signal: a ten-line tutorial snippet touched by
+    every release is high-depth and near-zero mass, while ``fastapi/routing.py``
+    (185 commits, 162 nodes) is both. ``sqrt`` damps the mass term so a large
+    file cannot win on size alone. Measured on fastapi this promotes
+    ``routing.py``, ``dependencies/utils.py``, ``applications.py``,
+    ``openapi/utils.py``, ``security/oauth2.py`` and ``encoders.py`` into the
+    top ten; on this repo, ``extract.py``, ``detect.py``, ``llm.py``,
+    ``build.py`` and ``serve.py``.
+
+    Falls back to the de-duplicated, filtered graph order when git gives no
+    counts (a non-repo, or a shallow clone), which is still strictly better
+    than raw graph order. Never raises.
+    """
+    root = Path(repo_root)
+    all_nodes = list(nodes or [])
+
+    # Structural mass: how many nodes the graph holds per source_file. Counted
+    # over *every* node, not just the eligible ones, because the symbols inside
+    # a file are exactly what is being measured and they are not themselves
+    # file-level candidates.
+    mass: dict[str, int] = {}
+    for node in all_nodes:
+        if isinstance(node, dict) and node.get("source_file"):
+            key = str(node["source_file"])
+            mass[key] = mass.get(key, 0) + 1
+
+    eligible = [
+        n
+        for n in all_nodes
+        if isinstance(n, dict)
+        and n.get("source_file")
+        and (not file_level_only or is_file_level_node(n))
+        and not is_uninteresting_path(n.get("source_file"))
+    ]
+
+    best: dict[str, tuple[tuple, dict]] = {}
+    for order, node in enumerate(eligible):
+        source = str(node.get("source_file"))
+        signal = sum(
+            1
+            for key in ("summary", "why", "scars", "gotchas", "churn_score", "scar_count")
+            if node.get(key)
+        )
+        rank = (signal, -len(str(node.get("id") or "")), -order)
+        current = best.get(source)
+        if current is None or rank > current[0]:
+            best[source] = (rank, node)
+
+    try:
+        counts = path_touch_counts(root)
+    except Exception:  # noqa: BLE001 — ranking must never break the pass
+        counts = {}
+
+    def sort_key(item: tuple[str, dict]) -> tuple:
+        source, _node = item
+        depth = counts.get(source.replace("\\", "/"), 0)
+        score = depth * math.sqrt(max(1, mass.get(source, 1)))
+        # The path is the final tie-break, so an unchanged repo ranks
+        # identically on every run (5W D5: no run-to-run churn in output).
+        return (-score, -depth, source)
+
+    ordered = [
+        node
+        for _source, node in sorted(
+            ((source, node) for source, (_r, node) in best.items()), key=sort_key
+        )
+    ]
+    if limit is not None and limit >= 0:
+        ordered = ordered[:limit]
+    return ordered
+
+
 def enrich_graph(
     graph_data: dict,
     repo_root: str | Path,
     *,
     limit: int | None = None,
     file_level_only: bool = True,
+    smart_limit: bool = False,
     now: datetime | None = None,
     progress=None,
 ) -> EnrichmentStats:
@@ -1284,17 +1469,26 @@ def enrich_graph(
     if not isinstance(nodes, list):
         return stats
 
-    candidates = [
-        n
-        for n in nodes
-        if isinstance(n, dict)
-        and n.get("source_file")
-        and (not file_level_only or is_file_level_node(n))
-    ]
-    stats.skipped = len(nodes) - len(candidates)
-    if limit is not None and limit >= 0:
-        stats.skipped += max(0, len(candidates) - limit)
-        candidates = candidates[:limit]
+    if smart_limit:
+        # T2.10 follow-up: one node per source_file, no vendored/minified
+        # paths, deepest history first. See rank_candidates for the measured
+        # reason graph order is the wrong order to spend a --limit on.
+        candidates = rank_candidates(
+            nodes, repo_root, limit=limit, file_level_only=file_level_only
+        )
+        stats.skipped = len(nodes) - len(candidates)
+    else:
+        candidates = [
+            n
+            for n in nodes
+            if isinstance(n, dict)
+            and n.get("source_file")
+            and (not file_level_only or is_file_level_node(n))
+        ]
+        stats.skipped = len(nodes) - len(candidates)
+        if limit is not None and limit >= 0:
+            stats.skipped += max(0, len(candidates) - limit)
+            candidates = candidates[:limit]
 
     # One harvest per distinct source_file, not per node: a file's history is a
     # property of the file, so a symbol-level pass (post-v1) over 20 symbols in
