@@ -2050,6 +2050,9 @@ def dispatch_command(cmd: str) -> None:
     elif cmd == "update":
         force = os.environ.get("GRAPHIFY_FORCE", "").lower() in ("1", "true", "yes")
         no_cluster = False
+        # None = fall through to GRAPHIFY_DRIFT / the per-repo marker file, so
+        # `--drift` is an override rather than a second, competing switch.
+        update_drift: bool | None = None
         args = sys.argv[2:]
         watch_arg: str | None = None
         for a in args:
@@ -2058,6 +2061,12 @@ def dispatch_command(cmd: str) -> None:
                 continue
             if a == "--no-cluster":
                 no_cluster = True
+                continue
+            if a == "--drift":
+                update_drift = True
+                continue
+            if a == "--no-drift":
+                update_drift = False
                 continue
             if a.startswith("-"):
                 print(f"error: unknown update option: {a}", file=sys.stderr)
@@ -2085,7 +2094,8 @@ def dispatch_command(cmd: str) -> None:
         # Interactive CLI: block on the per-repo lock rather than skip, so the
         # user sees their explicit `graphify update` complete instead of
         # exiting silently when a hook-driven rebuild happens to be running.
-        ok = _rebuild_code(watch_path, force=force, no_cluster=no_cluster, block_on_lock=True)
+        ok = _rebuild_code(watch_path, force=force, no_cluster=no_cluster,
+                           block_on_lock=True, drift=update_drift)
         if ok:
             print("Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.")
             if not (
@@ -4250,6 +4260,268 @@ def dispatch_command(cmd: str) -> None:
         backup_if_protected(graph_path.parent)
         write_json_atomic(graph_path, graph_data, indent=2)
         print(f"[graphify excavate] wrote {graph_path}")
+
+    elif cmd == "drift":
+        # graphify drift [path] [--fix] [--json] [--limit N] [--material-lines N]
+        #                [--backend X] [--hook on|off] [--no-write]
+        #
+        # PRD M4 CLI (T4.3). Two stages, and the flag boundary between them is
+        # the same one the rest of this codebase draws: the default run is
+        # deterministic and offline (git diffs against each node's
+        # `excavated_at_commit`), and `--fix` is the opt-in that may spend an
+        # LLM call — one per flagged node, never a full rebuild.
+        #
+        # Shares `excavate`'s argument convention rather than `query`'s: the
+        # positional path is BOTH the git repo and the location of
+        # graphify-out/graph.json, because drift's join key is git history under
+        # that path — the repo root and the graph location are the same thing
+        # here, not two independent settings.
+        from graphify.drift import MATERIAL_DIFF_LINES as _DRIFT_DEFAULT_LINES
+
+        args = sys.argv[2:]
+        if args and not args[0].startswith("-"):
+            target = Path(args[0]).expanduser().resolve()
+            rest = args[1:]
+        else:
+            target = Path(".").resolve()
+            rest = args
+
+        do_fix = False
+        as_json = False
+        no_write = False
+        drift_backend: str | None = None
+        drift_limit: int | None = None
+        material_lines: int | None = None
+        hook_toggle: str | None = None
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--fix":
+                do_fix = True; i += 1
+            elif a == "--json":
+                as_json = True; i += 1
+            elif a == "--no-write":
+                no_write = True; i += 1
+            elif a == "--backend" and i + 1 < len(rest):
+                drift_backend = rest[i + 1]; i += 2
+            elif a.startswith("--backend="):
+                drift_backend = a.split("=", 1)[1]; i += 1
+            elif a in ("--limit", "--material-lines") and i + 1 < len(rest):
+                try:
+                    value = int(rest[i + 1])
+                except ValueError:
+                    print(f"error: {a} must be an integer", file=sys.stderr)
+                    sys.exit(2)
+                if a == "--limit":
+                    drift_limit = value
+                else:
+                    material_lines = value
+                i += 2
+            elif a.startswith("--limit=") or a.startswith("--material-lines="):
+                flag, _, raw = a.partition("=")
+                try:
+                    value = int(raw)
+                except ValueError:
+                    print(f"error: {flag} must be an integer", file=sys.stderr)
+                    sys.exit(2)
+                if flag == "--limit":
+                    drift_limit = value
+                else:
+                    material_lines = value
+                i += 1
+            elif a == "--hook" and i + 1 < len(rest):
+                hook_toggle = rest[i + 1].strip().lower(); i += 2
+            elif a.startswith("--hook="):
+                hook_toggle = a.split("=", 1)[1].strip().lower(); i += 1
+            elif a in ("-h", "--help"):
+                print(
+                    "Usage: graphify drift [path] [--fix] [--json] [--limit N] "
+                    "[--material-lines N] [--backend X] [--hook on|off]",
+                    file=sys.stderr,
+                )
+                print("  path              repo to check (default: cwd)", file=sys.stderr)
+                print("  (no flags)        deterministic scan: which excavated nodes have", file=sys.stderr)
+                print("                    had their code change materially since the commit", file=sys.stderr)
+                print("                    their intent was mined from. No LLM, no network.", file=sys.stderr)
+                print("  --fix             re-excavate the flagged nodes ONLY (not a full", file=sys.stderr)
+                print("                    rebuild). Intent that comes back different is", file=sys.stderr)
+                print("                    refreshed in place; intent that comes back the", file=sys.stderr)
+                print("                    same despite a material code change is tagged", file=sys.stderr)
+                print("                    `drift: possible` — the stale-prose case.", file=sys.stderr)
+                print("  --backend X       distiller backend for --fix (see `graphify excavate`)", file=sys.stderr)
+                print("  --limit N         cap how many flagged nodes --fix re-excavates", file=sys.stderr)
+                print(f"  --material-lines N  changed-line threshold for \"materially changed\"", file=sys.stderr)
+                print(f"                    (default {_DRIFT_DEFAULT_LINES}; whitespace-insensitive added+deleted)", file=sys.stderr)
+                print("  --hook on|off     turn on/off drift analysis during hook-driven and", file=sys.stderr)
+                print("                    `graphify update` rebuilds for this repo", file=sys.stderr)
+                print("  --json            machine-readable output", file=sys.stderr)
+                print("  --no-write        report only; leave graph.json untouched", file=sys.stderr)
+                sys.exit(0)
+            else:
+                i += 1
+
+        if not target.is_dir():
+            print(f"error: path not found: {target}", file=sys.stderr)
+            sys.exit(1)
+
+        if hook_toggle is not None:
+            from graphify.watch import DRIFT_HOOK_MARKER
+
+            if hook_toggle not in ("on", "off"):
+                print("error: --hook takes 'on' or 'off'", file=sys.stderr)
+                sys.exit(2)
+            marker = target / _GRAPHIFY_OUT / DRIFT_HOOK_MARKER
+            if hook_toggle == "on":
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(
+                    "# Presence of this file turns on graphify's intent-drift pass\n"
+                    "# during hook-driven and `graphify update` rebuilds (PRD M4).\n"
+                    "# Remove it, or run `graphify drift --hook off`, to turn it back off.\n",
+                    encoding="utf-8",
+                )
+                print(f"drift analysis enabled for rebuilds in {target} ({marker})")
+            else:
+                marker.unlink(missing_ok=True)
+                print(f"drift analysis disabled for rebuilds in {target}")
+            sys.exit(0)
+
+        graph_path = target / _GRAPHIFY_OUT / "graph.json"
+        if not graph_path.exists():
+            print(
+                f"error: graph not found: {graph_path}. Run `graphify extract {target}` first.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        _enforce_graph_size_cap_or_exit(graph_path)
+        try:
+            graph_data = json.loads(graph_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"error: could not load graph: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(graph_data, dict) or not isinstance(graph_data.get("nodes"), list):
+            print(f"error: {graph_path} is not a valid graph.json (missing 'nodes')", file=sys.stderr)
+            sys.exit(1)
+
+        from graphify.drift import (
+            STATUS_POSSIBLE,
+            STATUS_REPLACEMENT_MISSING,
+            STATUS_STALE,
+            analyze as _drift_analyze,
+            node_pairs as _drift_pairs,
+            refresh as _drift_refresh,
+        )
+
+        # Fail fast on a missing backend before any work, exactly as `excavate`
+        # does — a --fix run that discovers halfway through that it has nowhere
+        # to send a prompt has already rewritten part of the graph.
+        if do_fix:
+            from graphify.distill import NoBackendAvailable, resolve_backend
+
+            try:
+                resolve_backend(drift_backend)
+            except NoBackendAvailable as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                print(
+                    "hint: `graphify drift` without --fix needs no backend at all.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
+        pairs = _drift_pairs(graph_data)
+        report = _drift_analyze(pairs, target, material_lines=material_lines)
+
+        refresh_stats = None
+        if do_fix:
+            queued = report.stale_ids
+            if drift_limit is not None and drift_limit >= 0:
+                queued = queued[:drift_limit]
+            if not queued:
+                print("[graphify drift] nothing queued for re-excavation.", file=sys.stderr)
+            else:
+                def _fix_progress(index: int, total: int, node_id: str) -> None:
+                    print(
+                        f"[graphify drift] re-excavating {index + 1}/{total}: {node_id}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
+                refresh_stats = _drift_refresh(
+                    pairs, target, queued,
+                    backend=drift_backend, progress=_fix_progress,
+                )
+                print(
+                    f"[graphify drift] --fix: {refresh_stats.refreshed} intent(s) refreshed, "
+                    f"{refresh_stats.flagged} tagged `drift: possible`, "
+                    f"{refresh_stats.skipped} skipped, {refresh_stats.errored} error(s)",
+                    file=sys.stderr,
+                )
+                # Re-read the settled state off the nodes rather than re-running
+                # the deterministic pass: refresh() has already advanced
+                # excavated_at_commit on the nodes it checked, so a second scan
+                # would just re-derive what the nodes now say.
+                from graphify.drift import drift_findings as _drift_findings
+
+                report.findings = _drift_findings(graph_data)
+
+        if not no_write:
+            from graphify.distill import sanitize_intent_fields
+            from graphify.drift import sanitize_drift_field
+            from graphify.excavate import sanitize_enrichment_fields
+            from graphify.export import backup_if_protected
+            from graphify.paths import write_json_atomic
+
+            for node in graph_data["nodes"]:
+                if isinstance(node, dict):
+                    sanitize_enrichment_fields(node)
+                    sanitize_intent_fields(node)
+                    sanitize_drift_field(node)
+            backup_if_protected(graph_path.parent)
+            write_json_atomic(graph_path, graph_data, indent=2)
+
+        if as_json:
+            payload = report.to_dict()
+            if refresh_stats is not None:
+                payload["refresh"] = refresh_stats.to_dict()
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            sys.exit(0)
+
+        stats = report.stats
+        if not report.findings:
+            print(
+                f"No intent drift detected ({stats.eligible} excavated node(s) checked, "
+                f"{stats.cache_hits} unchanged)."
+            )
+            if stats.eligible == 0:
+                print(
+                    "Nothing in this graph carries excavated intent yet — run "
+                    f"`graphify excavate {target}` first.",
+                    file=sys.stderr,
+                )
+            sys.exit(0)
+
+        headings = (
+            (STATUS_POSSIBLE, "Intent likely stale (re-excavation said the same thing)"),
+            (STATUS_STALE, "Queued for re-excavation (code moved since excavation)"),
+            (STATUS_REPLACEMENT_MISSING, "Dangling deprecated.replacement"),
+        )
+        print(f"Intent drift in {target}")
+        for status, heading in headings:
+            group = [f for f in report.findings if f.status == status]
+            if not group:
+                continue
+            print(f"\n{heading} — {len(group)}:")
+            for f in group:
+                where = f" ({f.source_file})" if f.source_file else ""
+                print(f"  - {f.label}{where}")
+                if f.reason:
+                    print(f"      {f.reason}")
+        print(
+            f"\n{stats.eligible} excavated node(s) checked · {stats.cache_hits} unchanged "
+            f"(cache hit) · {stats.diffed} diffed"
+            + (f" · {stats.undiffable} undiffable" if stats.undiffable else "")
+        )
+        if not do_fix and report.stale_ids:
+            print(f"Run `graphify drift {target} --fix` to re-excavate the queued nodes.")
 
     elif cmd == "biography":
         # graphify biography [path|github-url] [--md] [--out PATH] [--limit N]

@@ -278,6 +278,13 @@ _HOOK_SCRIPT = """\
 # graphify-hook-start
 # Auto-rebuilds the knowledge graph after each commit (code files only, no LLM needed).
 # Installed by: graphify hook install
+#
+# Intent-drift detection (PRD M4) rides on this rebuild and is OFF by default.
+# Turn it on per-repo with `graphify drift --hook on` (writes the marker file
+# graphify-out/.graphify_drift, which the rebuild reads), or for one commit with
+# GRAPHIFY_DRIFT=1 — the environment is inherited by the detached rebuild below.
+# It stays deterministic either way: git diffs only, never an LLM call. The
+# LLM-backed half is `graphify drift --fix`, which you run deliberately.
 
 # Deterministic clustering: networkx louvain iterates string-keyed sets whose
 # order is randomized per-process by PYTHONHASHSEED, so community assignments
@@ -333,6 +340,9 @@ _CHECKOUT_SCRIPT = """\
 # graphify-checkout-hook-start
 # Auto-rebuilds the knowledge graph (code only) when switching branches.
 # Installed by: graphify hook install
+#
+# Intent-drift detection (PRD M4) rides on this rebuild too and is OFF by
+# default — see the post-commit hook's header for how to enable it.
 
 # Deterministic clustering: networkx louvain iterates string-keyed sets whose
 # order is randomized per-process by PYTHONHASHSEED, so community assignments

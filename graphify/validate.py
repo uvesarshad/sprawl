@@ -53,6 +53,20 @@ OPTIONAL_INTENT_FIELDS = (
 MAX_INTENT_TEXT_LEN = 256
 MAX_SCARS_LEN = 8
 MAX_GOTCHAS_LEN = 6
+
+# Drift-analysis attr (graphify/drift.py, PRD M4). One optional object, same
+# additive contract as everything above it: a graph on which drift analysis has
+# never run carries no 'drift' key at all.
+#   drift.status              - one of VALID_DRIFT_STATUS
+#   drift.reason              - optional bounded single-line string
+#   drift.changed_lines       - optional non-negative int
+#   drift.excavated_at_commit - optional lowercase hex sha (the anchor it drifted from)
+#   drift.checked_at_commit   - optional lowercase hex sha (what it was compared against)
+#   drift.replacement_missing - optional, only ever True
+OPTIONAL_DRIFT_FIELDS = ("drift",)
+# Kept in sync with drift.VALID_DRIFT_STATUS. Spelt out rather than imported for
+# the same reason VALID_GENERATED_BY is: validate.py must stay dependency-free.
+VALID_DRIFT_STATUS = {"possible", "stale", "replacement-missing"}
 # Kept in sync with distill.VALID_GENERATED_BY / VALID_SOURCE_CONFIDENCE. Spelt
 # out rather than imported so validate.py stays dependency-free — it is imported
 # by the extraction path, which must not pull in the LLM-facing module.
@@ -225,6 +239,63 @@ def _intent_errors(i: int, node: dict) -> list[str]:
     return errors
 
 
+def _drift_errors(i: int, node: dict) -> list[str]:
+    """Validate the optional drift-analysis attr on one node.
+
+    Absent is always valid. Present but malformed is an error for the same
+    reason the intent fields are checked: ``drift`` reaches ``GRAPH_REPORT.md``
+    and the WebGL exporter's embedded JSON, and a wrong shape there is a
+    browser TypeError rather than a caught Python exception.
+    """
+    if "drift" not in node:
+        return []
+    errors: list[str] = []
+    node_id = node.get("id", "?")
+    value = node["drift"]
+    if not isinstance(value, dict):
+        return [f"Node {i} (id={node_id!r}) has non-object 'drift' {value!r}"]
+
+    status = value.get("status")
+    if status not in VALID_DRIFT_STATUS:
+        errors.append(
+            f"Node {i} (id={node_id!r}) has invalid 'drift.status' {status!r} "
+            f"- must be one of {sorted(VALID_DRIFT_STATUS)}"
+        )
+
+    reason = value.get("reason")
+    if reason is not None:
+        errors.extend(_intent_text_errors(i, node_id, "drift.reason", reason))
+
+    changed = value.get("changed_lines")
+    if changed is not None:
+        if isinstance(changed, bool) or not isinstance(changed, int):
+            errors.append(
+                f"Node {i} (id={node_id!r}) has non-integer 'drift.changed_lines' {changed!r}"
+            )
+        elif changed < 0:
+            errors.append(
+                f"Node {i} (id={node_id!r}) has negative 'drift.changed_lines' {changed!r}"
+            )
+
+    for key in ("excavated_at_commit", "checked_at_commit"):
+        sha = value.get(key)
+        if sha is None:
+            continue
+        if not isinstance(sha, str) or not _SHA_RE.match(sha):
+            errors.append(
+                f"Node {i} (id={node_id!r}) has invalid 'drift.{key}' {sha!r} "
+                f"- must be a lowercase hex sha (7-40 chars)"
+            )
+
+    missing = value.get("replacement_missing")
+    if missing is not None and not isinstance(missing, bool):
+        errors.append(
+            f"Node {i} (id={node_id!r}) has non-boolean 'drift.replacement_missing' {missing!r}"
+        )
+
+    return errors
+
+
 def _excavation_errors(i: int, node: dict) -> list[str]:
     """Validate the optional excavation attrs on one node.
 
@@ -357,6 +428,7 @@ def validate_extraction(data: dict) -> list[str]:
             errors.extend(_position_errors(i, node))
             errors.extend(_excavation_errors(i, node))
             errors.extend(_intent_errors(i, node))
+            errors.extend(_drift_errors(i, node))
 
     # Edges - accept "links" (NetworkX <= 3.1) as fallback for "edges"
     edge_list = data.get("edges") if "edges" in data else data.get("links")

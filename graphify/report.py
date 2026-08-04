@@ -68,6 +68,92 @@ def _learning_section(lines: list, learning: dict | None, top_n: int = 10) -> No
                          + (f" -> {nodes}" if nodes else ""))
 
 
+def load_drift_for_report(graph_path) -> list | None:
+    """The flagged nodes for the ``## Intent drift`` section, read off graph.json.
+
+    Mirrors :func:`load_learning_for_report`: best-effort, returns None when
+    there is nothing to say (no drift analysis has run, or nothing is flagged),
+    so the section is omitted entirely and a graph with no drift data produces
+    a byte-identical report to the pre-M4 one. Never raises.
+    """
+    from pathlib import Path as _Path
+    import json as _json
+    try:
+        from graphify.drift import drift_findings
+        data = _json.loads(_Path(graph_path).read_text(encoding="utf-8"))
+        findings = drift_findings(data)
+        return findings or None
+    except Exception:
+        return None
+
+
+#: One-line explanation per drift status, so the section says what the reader is
+#: supposed to DO about each class rather than only naming it.
+_DRIFT_STATUS_NOTES = (
+    ("possible", "**Intent likely stale** — the code changed materially and a "
+                 "re-excavation produced the same narrative, so the stored `why` "
+                 "is describing a file that has moved on. Rewrite these by hand."),
+    ("stale", "**Queued for re-excavation** — the code changed materially since "
+              "the intent was mined; nothing has re-checked the narrative yet. "
+              "Run `graphify drift --fix`."),
+    ("replacement-missing", "**Dangling replacement** — `deprecated.replacement` "
+                            "names something the graph no longer contains."),
+)
+
+
+def _drift_row(f) -> dict:
+    """Normalise a DriftFinding or a plain dict into the fields this section reads."""
+    if isinstance(f, dict):
+        get = f.get
+    else:
+        get = lambda k, d=None: getattr(f, k, d)  # noqa: E731
+    return {
+        "node_id": str(get("node_id") or ""),
+        "label": str(get("label") or get("node_id") or ""),
+        "source_file": str(get("source_file") or ""),
+        "status": str(get("status") or ""),
+        "reason": str(get("reason") or ""),
+        "changed_lines": get("changed_lines"),
+    }
+
+
+def _drift_section(lines: list, drift, top_n: int = 25) -> None:
+    """Append the ``## Intent drift`` section, or nothing when nothing is flagged.
+
+    PRD M4's surfacing half. Grouped by status because the three classes want
+    three different actions from the reader, and ordered by how much code moved
+    inside each group — the biggest divergence between code and prose is the
+    one worth reading first.
+    """
+    if not drift:
+        return
+    rows = [_drift_row(f) for f in drift]
+    rows = [r for r in rows if r["status"]]
+    if not rows:
+        return
+
+    lines += ["", "## Intent drift"]
+    lines += [
+        "",
+        f"_{len(rows)} node(s) whose recorded intent may no longer match the code. "
+        "Run `graphify drift` for the full list, `graphify drift --fix` to "
+        "re-excavate the queued ones._",
+    ]
+    for status, note in _DRIFT_STATUS_NOTES:
+        group = [r for r in rows if r["status"] == status]
+        if not group:
+            continue
+        group.sort(key=lambda r: (-(r["changed_lines"] or 0), r["label"]))
+        lines += ["", note, ""]
+        for r in group[:top_n]:
+            where = f" — {r['source_file']}" if r["source_file"] else ""
+            lines.append(f"- `{r['label']}`{where}")
+            if r["reason"]:
+                lines.append(f"  _{r['reason']}_")
+        if len(group) > top_n:
+            lines.append(f"- _(+{len(group) - top_n} more)_")
+
+
 def generate(
     G: nx.Graph,
     communities: dict[int, list[str]],
@@ -83,6 +169,7 @@ def generate(
     built_at_commit: str | None = None,
     learning: dict | None = None,
     obsidian: bool = False,
+    drift: list | None = None,
 ) -> str:
     today = date.today().isoformat()
 
@@ -283,6 +370,13 @@ def generate(
     # entirely when neither is present, so a graph with no work-memory is
     # byte-identical to the pre-feature report.
     _learning_section(lines, learning)
+
+    # --- Intent drift (PRD M4) ---
+    # Flagged nodes come from graphify.drift, either freshly computed by the
+    # rebuild path or read back off graph.json. Omitted entirely when nothing
+    # is flagged, so a graph that has never been drift-analysed produces a
+    # byte-identical report to the pre-M4 one.
+    _drift_section(lines, drift)
 
     if suggested_questions:
         lines += ["", "## Suggested Questions"]

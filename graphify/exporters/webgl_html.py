@@ -144,6 +144,31 @@ excavation pass later).
   (:func:`_heat_toggle`) toggles the overlay; it defaults to
   :data:`HEAT_DEFAULT_ON` when heat data is present and does not exist in the
   DOM at all when it is not.
+
+**Drift badge (T4.2 / PRD M4).** The same hook shape as the heat overlay, one
+channel over: ``graphify.drift`` writes an optional ``drift`` object onto a node
+when its recorded intent may no longer match its code, and this module renders
+a badge for it. Every rule above applies verbatim —
+:func:`_node_drift_values` returns ``None`` unless some node carries a usable
+``drift``, that ``None`` keeps ``"drift"`` out of ``NODE_FIELDS``/``TILE_FIELDS``
+entirely, :func:`_drift_toggle` emits no DOM, ``meta.drift.enabled`` is
+``false``, and the glue script's ``driftOverlayOn`` can only become true through
+a checkbox that does not exist. A graph nothing has been drift-analysed on
+renders exactly as it did before this feature.
+
+Two deliberate differences from heat:
+
+* **Drift owns the label, heat owns the colour.** A flagged node is prefixed
+  with :data:`DRIFT_BADGE` and force-labelled rather than tinted, so the two
+  overlays compose instead of fighting for the same pixel — a node can be hot
+  *and* drifting and read as both.
+* **Severity is an ordinal, not a magnitude.** Heat is a normalised float;
+  drift is one of three named verdicts, shipped as the small integer code in
+  :data:`DRIFT_STATUS_CODES` with the code→label table living once in ``meta``
+  (T1.8's rule: values derivable from a key are not repeated per node). A
+  tile's code is the **max** over its members, for the same reason a tile's
+  heat is — the question a region has to answer is "is there anything in here
+  worth opening", and one flagged file in a calm community should surface.
 """
 from __future__ import annotations
 
@@ -370,6 +395,37 @@ HEAT_BLEND_MAX = 0.70
 HEAT_DEFAULT_ON = True
 
 
+# --------------------------------------------------------------------------
+# Drift badge (T4.2 / PRD M4) — same hook shape as the heat overlay above
+# --------------------------------------------------------------------------
+#: The optional node attr ``graphify.drift`` writes. Absent from any graph that
+#: has not been drift-analysed — see the module docstring's "Drift badge"
+#: section for the no-op guarantee that absence buys.
+DRIFT_SOURCE_FIELD = "drift"
+#: Wire-format field name for the derived severity code. Only ever added to
+#: `NODE_FIELDS`/`TILE_FIELDS` when at least one node carries a usable
+#: `DRIFT_SOURCE_FIELD` — see `_wire_payload`.
+DRIFT_FIELD = "drift"
+#: ``status`` -> severity code. Ordinal, so a tile can take the max over its
+#: members; 0 means "not flagged" and is what every unflagged node ships.
+#: Mirrors ``drift._STATUS_RANK`` — the labels ride in ``meta`` so the strings
+#: are transmitted once rather than per node.
+DRIFT_STATUS_CODES = {
+    "replacement-missing": 1,
+    "stale": 2,
+    "possible": 3,
+}
+#: Glyph prefixed to a flagged node's label. A label prefix rather than a colour
+#: change so the badge composes with the heat overlay (which owns colour) and
+#: stays legible at any zoom the labels themselves are legible at.
+DRIFT_BADGE = "⚠"
+#: Whether the toggle starts checked the first time a graph WITH drift data
+#: opens. On: a drift flag is an action item, and a graph with no drift data
+#: never shows the toggle at all, so this has zero effect on anything that has
+#: not been analysed.
+DRIFT_DEFAULT_ON = True
+
+
 def _top_by_weight(items, budget: int) -> list:
     """Keep the ``budget`` heaviest ``(item, weight)`` pairs, heaviest first.
 
@@ -485,6 +541,7 @@ def _community_tiles(
     prefix: str,
     edge_budget: int = EDGE_BUDGET_DEFAULT,
     heat_enabled: bool = False,
+    drift_enabled: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Aggregate the emitted nodes/edges into one tile per community.
 
@@ -502,18 +559,24 @@ def _community_tiles(
     for why (in short: size already encodes member count, so heat should
     answer a different question — "is anything in here worth a closer look" —
     which max preserves and averaging would dilute away).
+
+    ``drift_enabled`` (T4.2): a tile's drift code is the MAX of its members'
+    codes, for exactly the same reason and with the same consequence — a region
+    holding one flagged file is a region worth opening.
     """
     groups: dict[int, dict] = {}
     for node in nodes:
         cid = node["community"]
         group = groups.setdefault(
-            cid, {"count": 0, "x": 0.0, "y": 0.0, "heat_max": 0.0}
+            cid, {"count": 0, "x": 0.0, "y": 0.0, "heat_max": 0.0, "drift_max": 0}
         )
         group["count"] += 1
         group["x"] += node["x"]
         group["y"] += node["y"]
         if heat_enabled:
             group["heat_max"] = max(group["heat_max"], float(node.get("heat") or 0.0))
+        if drift_enabled:
+            group["drift_max"] = max(group["drift_max"], int(node.get("drift") or 0))
 
     max_count = max((g["count"] for g in groups.values()), default=1) or 1
     tiles = []
@@ -535,6 +598,8 @@ def _community_tiles(
         }
         if heat_enabled:
             tile["heat"] = round(group["heat_max"], 4)
+        if drift_enabled:
+            tile["drift"] = int(group["drift_max"])
         tiles.append(tile)
 
     node_community = {node["id"]: node["community"] for node in nodes}
@@ -669,6 +734,37 @@ def _node_heat_values(G: nx.Graph) -> dict | None:
     return heat
 
 
+def _drift_code(value) -> int:
+    """Coerce one raw ``drift`` node attr into a severity code (0 = not flagged).
+
+    Anything that is not a dict carrying a known ``status`` scores 0 — the same
+    "absent and unusable are identical" rule :func:`_heat_component` applies,
+    which is what lets a partially-analysed graph render without erroring.
+    """
+    if not isinstance(value, dict):
+        return 0
+    status = str(value.get("status") or "").strip().lower()
+    return DRIFT_STATUS_CODES.get(status, 0)
+
+
+def _node_drift_values(G: nx.Graph) -> dict | None:
+    """``{node_id: severity code}``, or ``None`` if no node carries drift data.
+
+    ``None`` is the single gate every other drift code path checks (module
+    docstring, "Drift badge") — returning an all-zero dict instead would look
+    identical in every value but would still turn the badge machinery on with
+    nothing to badge, which is not the same guarantee.
+    """
+    codes: dict = {}
+    any_present = False
+    for node_id, data in G.nodes(data=True):
+        code = _drift_code(data.get(DRIFT_SOURCE_FIELD))
+        if code:
+            any_present = True
+        codes[node_id] = code
+    return codes if any_present else None
+
+
 def _js_safe(obj) -> str:
     """Serialize ``obj`` for embedding inside a ``<script>`` element.
 
@@ -751,6 +847,11 @@ def _build_payload(
     # section. heat_enabled gates every other heat code path below.
     heat_values = _node_heat_values(G)
     heat_enabled = heat_values is not None
+    # T4.2: identical gate for the drift badge — `None` unless some node
+    # actually carries a `drift` attr, and that `None` keeps every other drift
+    # code path (wire field, tile aggregation, toggle, reducer) inert.
+    drift_values = _node_drift_values(G)
+    drift_enabled = drift_values is not None
 
     nodes = []
     for node_id, data in G.nodes(data=True):
@@ -794,6 +895,9 @@ def _build_payload(
             # keeps a heat-less export's node records identical in shape to
             # before T1.10, not just identical in the fields that get shipped.
             node_record[HEAT_FIELD] = heat_values.get(node_id, 0.0)
+        if drift_enabled:
+            # Same rule for T4.2's severity code.
+            node_record[DRIFT_FIELD] = drift_values.get(node_id, 0)
         nodes.append(node_record)
 
     present = {n["id"] for n in nodes}
@@ -871,6 +975,7 @@ def _build_payload(
         tiles, tile_edges, total_tile_edges = _community_tiles(
             nodes, edges, labels_map, prefix, edge_budget=budget,
             heat_enabled=heat_enabled,
+            drift_enabled=drift_enabled,
         )
 
     symbol_count = sum(1 for node in nodes if node["level"] == LEVEL_SYMBOL)
@@ -941,6 +1046,21 @@ def _build_payload(
                 "hot_color": HEAT_HOT_COLOR,
                 "blend_max": HEAT_BLEND_MAX,
                 "default_on": HEAT_DEFAULT_ON if heat_enabled else False,
+            },
+            # T4.2: always present so the glue script has one flag to check,
+            # `false` on every graph that has not been drift-analysed. The
+            # code -> label table lives here rather than per node (T1.8's rule
+            # for values derivable from a key).
+            "drift": {
+                "enabled": drift_enabled,
+                "badge": DRIFT_BADGE,
+                "default_on": DRIFT_DEFAULT_ON if drift_enabled else False,
+                "labels": {
+                    str(code): status
+                    for status, code in sorted(
+                        DRIFT_STATUS_CODES.items(), key=lambda kv: kv[1]
+                    )
+                },
             },
         },
         "nodes": nodes,
@@ -1051,6 +1171,12 @@ def _wire_payload(payload: dict, chunked: bool) -> tuple[dict, dict[str, str]]:
     heat_enabled = bool(meta.get("heat", {}).get("enabled"))
     node_fields = NODE_FIELDS + (HEAT_FIELD,) if heat_enabled else NODE_FIELDS
     tile_fields = TILE_FIELDS + (HEAT_FIELD,) if heat_enabled else TILE_FIELDS
+    # T4.2: same rule once more — `drift` joins the wire format only when the
+    # graph carries drift data, so a non-analysed export's `fields.node` /
+    # `fields.tile` are byte-identical to before this feature existed.
+    if bool(meta.get("drift", {}).get("enabled")):
+        node_fields = node_fields + (DRIFT_FIELD,)
+        tile_fields = tile_fields + (DRIFT_FIELD,)
     inline = {
         "meta": meta,
         # The decoder header. Emitted whether or not chunking is on, because the
@@ -1257,6 +1383,26 @@ def _heat_toggle(meta: dict) -> str:
     )
 
 
+def _drift_toggle(meta: dict) -> str:
+    """The drift-badge checkbox, or nothing (T4.2 / PRD M4).
+
+    Emitted only when some node actually carries a ``drift`` attr, mirroring
+    :func:`_heat_toggle` exactly — so on a graph nothing has been drift-analysed
+    on, the sidebar gets no extra DOM at all and the glue script's
+    ``driftOverlayOn`` has no way to become true.
+    """
+    drift = meta.get("drift", {})
+    if not drift.get("enabled"):
+        return ""
+    checked = " checked" if drift.get("default_on") else ""
+    return (
+        '    <div id="drift-wrap">\n'
+        f'      <label><input type="checkbox" id="drift-toggle"{checked}>'
+        "Intent drift badges</label>\n"
+        "    </div>\n"
+    )
+
+
 def _glue_script(camera_ratio: float) -> str:
     """The ~90 lines of glue between the embedded payload and Sigma.
 
@@ -1340,6 +1486,16 @@ def _glue_script(camera_ratio: float) -> str:
     var HEAT = (DATA.meta && DATA.meta.heat) || {{ enabled: false }};
     var HEAT_HOT = HEAT.hot_color || '#ff3b30';
     var HEAT_BLEND_MAX = typeof HEAT.blend_max === 'number' ? HEAT.blend_max : 0.7;
+
+    // -----------------------------------------------------------------------
+    // T4.2 drift badge. Identical contract to HEAT above: DRIFT.enabled is
+    // false on every graph that has not been drift-analysed, the per-node
+    // `drift` field is absent from the wire format when it is, and no code
+    // path below does anything at all in that state.
+    // -----------------------------------------------------------------------
+    var DRIFT = (DATA.meta && DATA.meta.drift) || {{ enabled: false }};
+    var DRIFT_BADGE = DRIFT.badge || '';
+    var DRIFT_LABELS = DRIFT.labels || {{}};
 
     function hexToRgb(hex) {{
       var m = /^#?([0-9a-f]{{6}})$/i.exec(String(hex || ''));
@@ -1813,10 +1969,18 @@ def _glue_script(camera_ratio: float) -> str:
 
       // A stub carries only id/label/position — its real fields arrive with its
       // own chunk. Say so rather than rendering "unknown" as if it were known.
-      [['Type', a.isStub ? '(loading full record...)' : (a.file_type || 'unknown')],
+      var infoRows = [
+       ['Type', a.isStub ? '(loading full record...)' : (a.file_type || 'unknown')],
        ['Community', a.community_name],
        ['Source', sourceText],
-       ['Degree', a.degree]].forEach(function (pair) {{
+       ['Degree', a.degree]];
+      // T4.2: only ever appended when this node actually carries a severity
+      // code, so an un-analysed graph's panel is byte-identical to before.
+      if (a.drift) {{
+        infoRows.push(['Intent drift',
+          (DRIFT_LABELS[String(a.drift)] || 'flagged')]);
+      }}
+      infoRows.forEach(function (pair) {{
         var row = document.createElement('div');
         row.className = 'field';
         row.textContent = pair[0] + ': ' + pair[1];
@@ -2238,6 +2402,28 @@ def _glue_script(camera_ratio: float) -> str:
     }}
 
     // -------------------------------------------------------------------
+    // T4.2 drift badge toggle. Same no-op guarantee as the heat toggle
+    // directly above: the checkbox only exists when DRIFT.enabled (see
+    // _drift_toggle in webgl_html.py), so driftOverlayOn is permanently
+    // false on any graph without drift data and driftBadge() cannot fire.
+    // -------------------------------------------------------------------
+    var driftToggle = document.getElementById('drift-toggle');
+    var driftOverlayOn = !!(DRIFT.enabled && driftToggle && driftToggle.checked);
+    if (driftToggle) {{
+      driftToggle.addEventListener('change', function () {{
+        driftOverlayOn = driftToggle.checked;
+        renderer.refresh();
+      }});
+    }}
+    // Badge a node/tile's label. Returns the label untouched unless the
+    // overlay is on AND this record carries a non-zero severity code, so it
+    // is safe to call unconditionally from the reducers.
+    function driftBadge(label, code) {{
+      if (!driftOverlayOn || !code) return label;
+      return DRIFT_BADGE + ' ' + label;
+    }}
+
+    // -------------------------------------------------------------------
     // Reducers — the single place hide/highlight state actually reaches the
     // canvas. Sigma calls these per node/edge on every render, so toggling
     // `hiddenCommunities`/`searchMatches`/`selectedNode` above and calling
@@ -2262,12 +2448,24 @@ def _glue_script(camera_ratio: float) -> str:
         // the detail is about to appear. Beats a dead click.
         if (chunkPending.has(data.community)) res.label = data.label + ' (loading...)';
         else if (chunkFailed.has(data.community)) res.label = data.label + ' (load failed)';
+        // T4.2: badge last so it survives the loading-label rewrite above —
+        // a region with a flagged member stays flagged while its chunk loads.
+        res.label = driftBadge(res.label, data.drift);
         return res;
       }}
       // T1.10: same additive tint for real nodes, applied before search
       // dimming so a dimmed (non-matching) node still reads as dimmed rather
       // than fighting the overlay for its colour.
       if (heatOverlayOn) res.color = blendToHot(res.color, data.heat);
+      // T4.2: drift owns the LABEL, heat owns the COLOUR, so the two overlays
+      // compose on the same node instead of overwriting each other. Applied
+      // before the search branch, which may blank the label outright for a
+      // non-matching node — a dimmed node should not shout a badge.
+      if (driftOverlayOn && data.drift) {{
+        res.label = driftBadge(res.label, data.drift);
+        res.forceLabel = true;
+        res.zIndex = 1;
+      }}
       if (searchMatches) {{
         if (searchMatches.has(node)) {{
           res.zIndex = 1;
@@ -2376,6 +2574,16 @@ def _glue_script(camera_ratio: float) -> str:
         get on() {{ return heatOverlayOn; }},
         set on(v) {{ heatOverlayOn = !!v; renderer.refresh(); }},
         blend: blendToHot
+      }},
+      // T4.2 drift surface — what a browser test needs to prove the badge
+      // appears on a flagged node and, critically, that nothing exists at all
+      // when DRIFT.enabled is false.
+      drift: {{
+        enabled: DRIFT.enabled,
+        labels: DRIFT_LABELS,
+        get on() {{ return driftOverlayOn; }},
+        set on(v) {{ driftOverlayOn = !!v; renderer.refresh(); }},
+        badge: driftBadge
       }},
       // T1.8 chunk surface — what a browser test needs to prove lazy loading
       // actually happened rather than everything having shipped inline.
@@ -2563,7 +2771,7 @@ def to_webgl_html(
       </div>
       <div id="legend"></div>
     </div>
-{_heat_toggle(payload["meta"])}  </div>
+{_heat_toggle(payload["meta"])}{_drift_toggle(payload["meta"])}  </div>
   <div id="stats">{stats}</div>
 </div>
 <script type="application/json" id="graph-data">{_js_safe(inline)}</script>

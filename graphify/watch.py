@@ -455,6 +455,37 @@ def _is_remote_source(source_file: str) -> bool:
     return bool(_REMOTE_SOURCE_RE.match(source_file))
 
 
+#: Per-repo opt-in marker for hook-driven intent-drift analysis (PRD M4),
+#: written into the output directory by ``graphify drift --hook on``. A git hook
+#: has no command line, so a file is the only durable way to flag one on without
+#: baking state into the hook script itself.
+DRIFT_HOOK_MARKER = ".graphify_drift"
+
+
+#: Node attributes that survive a re-extraction of their source file, because no
+#: extractor can regenerate them: the deterministic excavation pre-pass
+#: (``excavate.ENRICHMENT_FIELDS``), the LLM-distilled intent record
+#: (``distill.INTENT_FIELDS``) and the drift verdict derived from it
+#: (``drift.DRIFT_FIELD``). Spelt out as a literal tuple rather than imported so
+#: the rebuild path — which runs on every commit — does not pull in the
+#: LLM-facing modules; the corresponding module constants are the source of
+#: truth and ``tests/test_drift.py`` pins this list against them.
+_EXCAVATED_CARRY_FIELDS = (
+    "churn_score",
+    "scar_count",
+    "summary",
+    "why",
+    "scars",
+    "gotchas",
+    "deprecated",
+    "generated_by",
+    "summary_version",
+    "source_confidence",
+    "excavated_at_commit",
+    "drift",
+)
+
+
 def _reconcile_existing_graph(
     existing_graph: Path,
     result: dict,
@@ -657,6 +688,36 @@ def _reconcile_existing_graph(
 
         for item in preserved_nodes + preserved_edges + preserved_hyperedges:
             source_paths.rebase_preserved(item)
+
+        # Carry the excavated layer across a re-extraction (PRD M2/M4).
+        #
+        # A node whose source file changed is NOT in preserved_nodes — the AST
+        # pass re-mints it — and the freshly-minted dict carries only what an
+        # extractor can produce. Everything `graphify excavate` paid an LLM for
+        # (`why`, `scars`, `gotchas`, `excavated_at_commit`, ...) lived only on
+        # the old dict and was therefore dropped on every rebuild of exactly the
+        # files a user changes. That is data loss on its own, and it is fatal to
+        # M4 specifically: drift detection compares `excavated_at_commit`
+        # against the file's current state, so destroying the stamp at the
+        # moment the file moves means drift can never be observed.
+        #
+        # Only fields no extractor emits are copied, and only onto a node the
+        # extractor just produced under the same id, so this can never overwrite
+        # fresh structural data. `drift` rides along for the same reason: a
+        # flagged node must stay flagged until it is fixed.
+        _carried = _EXCAVATED_CARRY_FIELDS
+        _prior_by_id = {
+            n["id"]: n
+            for n in existing.get("nodes", [])
+            if isinstance(n, dict) and n.get("id") is not None
+        }
+        for node in result["nodes"]:
+            prior = _prior_by_id.get(node.get("id"))
+            if not isinstance(prior, dict):
+                continue
+            for _field in _carried:
+                if _field in prior and _field not in node:
+                    node[_field] = prior[_field]
 
         return {
             "nodes": result["nodes"] + preserved_nodes,
@@ -899,6 +960,7 @@ def _rebuild_code(
     no_cluster: bool = False,
     acquire_lock: bool = True,
     block_on_lock: bool = False,
+    drift: bool | None = None,
 ) -> bool:
     """Re-run AST extraction + build + optional cluster + report for code files. No LLM needed.
 
@@ -920,6 +982,16 @@ def _rebuild_code(
 
     ``no_cluster`` skips community detection and writes raw merged extraction
     JSON to graphify-out/graph.json (mirrors ``extract --no-cluster``).
+
+    ``drift`` (PRD M4) runs the deterministic intent-drift pass over the rebuilt
+    graph — no LLM, no network, just ``git diff`` against each node's
+    ``excavated_at_commit`` — writing ``drift`` node attrs and an "Intent drift"
+    section into ``GRAPH_REPORT.md``. **Opt-in**, like every other behaviour that
+    costs more than the plain rebuild: ``None`` (the default) reads
+    ``GRAPHIFY_DRIFT`` from the environment, which is how the git hooks turn it
+    on, and ``graphify update --drift`` passes ``True`` explicitly. It is a no-op
+    on a graph nothing has been excavated on, since drift needs an
+    ``excavated_at_commit`` to compare against.
 
     Returns True on success, False on error or skipped-due-to-lock.
     """
@@ -958,6 +1030,7 @@ def _rebuild_code(
                 force=force,
                 no_cluster=no_cluster,
                 acquire_lock=False,
+                drift=drift,
             )
             # Late-arrival drain: another hook may have queued work while we
             # were rebuilding. Loop up to _PENDING_DRAIN_MAX_PASSES times so a
@@ -975,6 +1048,7 @@ def _rebuild_code(
                         force=force,
                         no_cluster=no_cluster,
                         acquire_lock=False,
+                        drift=drift,
                     ) and ok
             return ok
 
@@ -985,6 +1059,21 @@ def _rebuild_code(
     # with a different anchor — see the save_manifest calls below.
     project_root = Path.cwd().resolve() if not watch_path.is_absolute() else watch_root
     report_root = _report_root_label(watch_path)
+    # PRD M4 opt-in. Same env-var-or-explicit shape as `force`/GRAPHIFY_FORCE
+    # above, which is what lets the git hooks turn it on without a code change
+    # (the hook launcher inherits the environment into the detached rebuild).
+    # A git hook has no command line of its own, so the durable per-repo opt-in
+    # is a marker file inside the output directory (written by `graphify drift
+    # --hook on`) — side effects stay in graphify-out/, as the upstream
+    # conventions require. The env var covers the one-off case.
+    drift_enabled = (
+        (
+            os.environ.get("GRAPHIFY_DRIFT", "").lower() in ("1", "true", "yes")
+            or (watch_path / _GRAPHIFY_OUT / DRIFT_HOOK_MARKER).exists()
+        )
+        if drift is None
+        else bool(drift)
+    )
     try:
         from graphify.extract import extract, _get_extractor
         from graphify.detect import detect
@@ -1401,10 +1490,47 @@ def _rebuild_code(
                 file=sys.stderr,
             )
         questions = suggest_questions(G, communities, labels)
+
+        # --- Intent drift (PRD M4), opt-in ------------------------------------
+        # Deterministic only: one `git rev-parse`, at most one repo-wide
+        # `git log --name-only` (skipped entirely when HEAD has not moved since
+        # the last pass), and one `git diff` per node whose (content-hash,
+        # history-hash) signature actually changed. No LLM, no network — the
+        # `possible` verdict, which needs a re-distill, is reached from
+        # `graphify drift --fix`, never from a commit hook.
+        #
+        # Findings are written onto G's nodes here, so they travel into
+        # graph.json through the normal to_json path below and into the report
+        # in the same pass.
+        drift_findings_list = None
+        if drift_enabled:
+            try:
+                from graphify.drift import analyze as _drift_analyze, changed_scope as _drift_scope
+
+                _scope = None
+                if changed_paths:
+                    _scope = _drift_scope(G, [str(p) for p in changed_paths])
+                _drift_report = _drift_analyze(
+                    G.nodes(data=True), watch_path, scope=_scope
+                )
+                drift_findings_list = _drift_report.findings or None
+                _ds = _drift_report.stats
+                print(
+                    f"[graphify watch] drift: {_ds.eligible} excavated node(s), "
+                    f"{_ds.cache_hits} cache hit(s), {_ds.diffed} diffed, "
+                    f"{_ds.stale} stale, {_ds.possible} possible, "
+                    f"{_ds.replacement_missing} dangling replacement(s)",
+                    file=sys.stderr,
+                )
+            except Exception as drift_err:  # noqa: BLE001 — never fail a rebuild for drift
+                print(f"[graphify watch] drift analysis skipped: {drift_err}",
+                      file=sys.stderr)
+
         from graphify.report import load_learning_for_report as _llfr
         report = generate(G, communities, cohesion, labels, gods, surprises, detection,
                           {"input": 0, "output": 0}, report_root, suggested_questions=questions,
-                          built_at_commit=commit, learning=_llfr(out / "graph.json"))
+                          built_at_commit=commit, learning=_llfr(out / "graph.json"),
+                          drift=drift_findings_list)
         report_path = out / "GRAPH_REPORT.md"
         labels_json = json.dumps({str(k): v for k, v in sorted(labels.items())}, ensure_ascii=False, indent=2) + "\n"
         graph_tmp = out / ".graph.tmp.json"

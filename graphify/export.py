@@ -19,6 +19,7 @@ from graphify.build import edge_data
 from graphify.layout import sanitize_position_fields as _sanitize_position_fields
 from graphify.excavate import sanitize_enrichment_fields as _sanitize_enrichment_fields
 from graphify.distill import sanitize_intent_fields as _sanitize_intent_fields
+from graphify.drift import sanitize_drift_field as _sanitize_drift_field
 
 from graphify.exporters.graphdb import push_to_falkordb, push_to_neo4j  # noqa: E402,F401
 
@@ -323,6 +324,10 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
         # before it reaches graph.json and, from there, the HTML exporters'
         # embedded JSON.
         _sanitize_intent_fields(node)
+        # Drift-analysis attr (graphify/drift.py, PRD M4): `drift`. Same
+        # additive contract once more — a graph on which drift analysis has
+        # never run carries no `drift` key, so nothing is emitted for it.
+        _sanitize_drift_field(node)
     for link in data["links"]:
         if "confidence_score" not in link:
             conf = link.get("confidence", "EXTRACTED")
