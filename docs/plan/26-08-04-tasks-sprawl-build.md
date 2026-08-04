@@ -1,0 +1,136 @@
+# Sprawl — Build Task List (agent handoff)
+
+> Source: [PRD-HANDOFF](./PRD-HANDOFF.md) · [GRAPHIFY-FORK-5W](./GRAPHIFY-FORK-5W.md)
+> Updated: 26-08-04 · 0/52 done
+
+## Instructions for the executing agent (read before any task)
+
+1. Read `docs/plan/PRD-HANDOFF.md` fully, then skim `docs/plan/GRAPHIFY-FORK-5W.md` §5 (decisions) and §6 (risks). Do not re-litigate settled decisions without new evidence.
+2. Work tasks **in order**. Do not start a module until the previous module's VERIFY task passes. Two hard gates stop the line entirely: **T2.10 (R1 gate)** and each module's VERIFY task.
+3. Tick tasks off here (`- [x]`) and bump the status header as you land them. When the PRD turns out wrong about the codebase, fix the PRD in the same commit and note the correction.
+4. Model routing tags: **[S]** = Sonnet-suitable (mechanical, porting, tests, well-specified). **[O]** = Opus-suitable (architecture, algorithms, prompt design, debugging). VERIFY tasks must be run by a **fresh agent** that did not write the code it verifies.
+5. Commit per task or small task group, conventional messages, on `main` (pre-release repo, no PR ceremony needed unless a task says otherwise).
+
+**Global hard rules (from PRD — violations fail verification):**
+- No LLM calls in the default pipeline path. Everything LLM-backed is opt-in behind a flag.
+- `graph.json` changes are additive-only — never break backward compatibility.
+- All external input (URLs, paths, labels, GitHub API content) passes `security.py` validators / `sanitize_label()` / size caps before storage or HTML injection.
+- Extend `validate.py` for every new node field — never bypass it.
+- Follow upstream patterns: plain dicts between stages, no shared state, side effects only in `graphify-out/`. One test file per new module under `tests/`.
+
+**Environment facts (verified 26-08-04):**
+- This repo (`sprawl`) has no code yet — only `docs/plan/` and `.gitignore`. No commits.
+- The graphify fork lives at `https://github.com/uvesarshad/graphify.git`, single branch `v8`, v0.9.29. Not cloned locally.
+- Real-scale test fixture: `/Users/uvesk/Documents/Projects/montrai/graphify-out/graph.json` — 38 MB, 25,296 nodes, 71,983 edges, 918 communities. Node-link JSON (`nodes` + `links` + `hyperedges`), nodes carry `source_file`, `source_location`, `community`, `community_name`, `file_type`; **no** `x`/`y`. Links carry `relation`, `confidence`, `weight`. Never commit this file; reference it by absolute path in local-only tests (skip if absent).
+- `gh` CLI is **not installed** on this machine (needed from M2 onward).
+- Product name is undecided (DECIDE-0); repo name `sprawl` is the working name. Keep all new code import-path-clean so a rename is a find/replace.
+
+---
+
+## M0 — Bootstrap
+
+- [ ] **(T0.1)** [S] Import the fork with history intact: `git fetch https://github.com/uvesarshad/graphify.git v8`, make it the base of `main` (this repo has zero commits, so fast-forward/reset onto the fetched head), then commit `docs/plan/` + `.gitignore` on top. Result: `git log` shows full upstream history with our docs commit at the tip. Do NOT squash — history preservation is decision D2/R6.
+- [ ] **(T0.2)** [S] Get the baseline green: `uv sync`, run the full test suite, run the pipeline end-to-end on a small sample repo (e.g. graphify's own source) producing `graphify-out/`. Record baseline runtime + test count in a note at the bottom of this file.
+- [ ] **(T0.3)** [S] Build fixture tooling: a script `tests/fixtures/make_subsample.py` that loads the 25k montrai graph.json and emits deterministic subsamples (200-node, 2k-node) preserving community structure, committed as test fixtures (<1 MB each). The 25k file itself stays local-only.
+- [ ] **(T0.4)** [S] License hygiene check (early, not just pre-launch): confirm LICENSE / LICENSE-MIT / NOTICE exist in the imported tree, and add an attribution section to README noting the graphify engine. (R6)
+
+**VERIFY M0**
+- [ ] **(T0.5)** [S] Fresh agent: clean-clone the repo elsewhere, `uv sync`, tests pass, pipeline runs, subsample fixtures load. Confirm upstream history is present (`git log --oneline | wc -l` > 100).
+
+---
+
+## M1 — Large-graph viz (ship first; standalone win)
+
+- [ ] **(T1.1)** [O] `graphify/layout.py`: `compute_layout(G, prev_positions=None) -> dict[node_id, (x, y)]`. igraph DrL for >2k nodes (add `python-igraph` to `pyproject.toml`), NetworkX spring below 2k. Write positions as `x`,`y` node attrs through the existing `to_json` path (additive). Target: 25k fixture laid out **<30s** on a laptop.
+- [ ] **(T1.2)** [O] Incremental stability in `layout.py`: with `prev_positions` given, pin unchanged nodes and re-layout only the changed neighborhood (compute it via `affected.py`). This is a feature requirement, not polish (D5 — spatial memory).
+- [ ] **(T1.3)** [S] Tests for layout: determinism (same input → same positions within tolerance), the PRD-required stability test (re-layout with 1 changed file moves <5% of pinned nodes), performance smoke test on the 2k subsample.
+- [ ] **(T1.4)** [O] DECIDE-1 spike: two throwaway HTML prototypes rendering the laid-out 25k fixture — one Sigma.js v3 + graphology, one cosmos.gl. Both must work as a single self-contained file opened from disk (vendored minified bundles inlined, no CDN). Measure: time-to-first-render, pan/zoom framerate, bundle size. Write a short decision note in `docs/plan/` and pick the winner. If neither is embeddable self-contained, Sigma wins by default (PRD constraint).
+- [ ] **(T1.5)** [O] New exporter `graphify/exporters/webgl_html.py` using the T1.4 winner. Old vis-network exporter stays intact behind `--legacy-viz` (do not delete it — reviewability). Remove the `MAX_NODES_FOR_VIZ` cap on the new path.
+- [ ] **(T1.6)** [S] Port the existing sidebar UX from `exporters/html.py` into the new exporter: search, node info panel, neighbor list, community legend, stats. Swap only the canvas layer. Keep the XSS discipline exactly (HTML-escape before injection; escape `</script>` in embedded JSON).
+- [ ] **(T1.7)** [O] Semantic zoom: level 0 = communities as sized region nodes (reuse `cluster.py` community data — the current aggregated fallback promoted to level-0 tiles); level 1 = community's file nodes on click/zoom-in; level 2 = symbol nodes where they exist. See `exporters/base.py` `COMMUNITY_COLORS` and `analyze.py` `_node_community_map`.
+- [ ] **(T1.8)** [O] Chunked payload: level-0 data inline; per-community chunks lazy-loaded from `graphify-out/viz/`. Initial payload <2 MB for a 100k-node graph. **Known trap:** `fetch()` of sibling files fails under `file://` in Chrome (CORS). Solution: emit chunks as `.js` files loaded via injected `<script src>` tags that call a registration function (JSONP-style) — script tags work from disk. Test the built HTML by double-clicking it, not via a dev server.
+- [ ] **(T1.9)** [S] Render budget features: viewport culling; labels only above a zoom threshold; per-level edge budget (top-N edges by weight, configurable, default 2000 visible).
+- [ ] **(T1.10)** [S] Heat overlay hook: renderer reads optional node attrs `scar_count` / `churn_score` and shades node/region intensity. Absent attrs → no overlay, zero errors. (Data arrives in M2.)
+- [ ] **(T1.11)** [S] Tests for the exporter: output is valid standalone HTML, embedded JSON properly escaped, chunk files generated per community, legacy exporter still works, node/edge counts in output match graph.
+
+**VERIFY M1 (acceptance = PRD M1)**
+- [ ] **(T1.12)** [O] Fresh agent: run the full new export on the 25k montrai fixture. Pass = HTML generated with no cap, opens **<3s**, pan/zoom interactive, search + click-to-inspect work, semantic zoom navigates community → file. Use browser automation to measure open time and interaction; screenshot each zoom level.
+- [ ] **(T1.13)** [S] Record the before/after GIF (upstream 10-min hang / cap error vs. new renderer) — launch content. Store under `docs/assets/`.
+
+---
+
+## M2 — Excavation pass (why-mining core)
+
+- [ ] **(T2.1)** [S] Install + auth `gh` CLI (`brew install gh`, `gh auth login` — pause and ask Uves for the interactive auth step). Confirm `gh auth token` returns a token.
+- [ ] **(T2.2)** [O] `graphify/excavate.py` deterministic harvester: `harvest(node, repo_root) -> HistoryBundle` via `git log -L <range>:<file>` per file-level node (fallback whole-file `git log --follow` when `source_location` absent). Collect shas, messages, authors, dates, size-capped diffs. **File-level nodes only** in v1 (R5 cost control).
+- [ ] **(T2.3)** [O] GitHub enrichment behind `--github`: commits → PRs (`/commits/{sha}/pulls`), PR body, review comments, linked issues (`#N` + closes/fixes keywords → issue title/body/labels/state). Auth: `GITHUB_TOKEN` env or `gh auth token`. All fetches through `security.safe_fetch`; check `graphify/prs.py` and `ingest.py` for reusable plumbing **before** writing new HTTP code. PR/issue threads are the primary signal; git-only mode is the degraded fallback (Finding C).
+- [ ] **(T2.4)** [O] Caching + resumability: every API response cached keyed by (repo, sha/PR#/issue#) extending `cache.py`'s pattern; progress manifest so re-runs skip completed nodes; rate-limit backoff. No unbounded API usage.
+- [ ] **(T2.5)** [S] Deterministic pre-pass (no LLM): `churn_score` (commit frequency × recency decay), `scar_count` (fix/revert/hotfix-classified commit count), docstring/export-based `summary`. This makes `--no-llm` useful and powers the M1 heat overlay offline.
+- [ ] **(T2.6)** [O] LLM distiller (opt-in): `distill(node, HistoryBundle) -> IntentRecord` via `llm.py` backends; add Ollama/OpenAI-compatible base-URL option (verify whether `llm.py` already supports base-URL override before adding). Intent schema exactly as PRD M2.2 (extends node-summaries RFC: `summary`, `why`, `scars[]`, `gotchas[]`, `deprecated`, `churn_score`, `scar_count`, `generated_by`, `summary_version`, `source_confidence`, `excavated_at_commit`).
+- [ ] **(T2.7)** [O] Anti-hallucination discipline in the distiller prompt: every `why`/`scars` claim must cite commit/PR refs; claims without refs are dropped in post-processing, not just discouraged. `source_confidence: EXTRACTED` only when quoting/paraphrasing an explicit statement (store supporting refs); `INFERRED` for diff-pattern deductions.
+- [ ] **(T2.8)** [S] Extend `validate.py` for all new node fields; extend tests. GitHub-sourced text passes `sanitize_label()` + size caps before storage.
+- [ ] **(T2.9)** [S] CLI: `graphify excavate [path] [--github] [--no-llm] [--backend X] [--limit N]` + docs in README.
+
+**VERIFY M2 — R1 GATE (stops the line)**
+- [ ] **(T2.10)** [O] Run excavation on one CloudFold repo + one PR-culture-rich famous OSS repo (fastapi or excalidraw). **PASS** = ≥5 scar-stories per repo a maintainer would call true and interesting, each with valid commit/PR citations (spot-check citations resolve to real commits/PRs that support the claim). **FAIL = STOP: do not build M3/M5. Write findings to `docs/plan/` and report to Uves for re-scoping per 5W R1.**
+
+---
+
+## M3 — `graphify ask` (answer-first query)
+
+- [ ] **(T3.1)** [O] `graphify/ask.py` + CLI `graphify ask "<question>"` + MCP tool in `serve.py`. Pipeline: candidate retrieval (existing query machinery + lexical match over intent fields) → ranking → ≤250-word synthesized answer with file:line citations.
+- [ ] **(T3.2)** [O] Ranking per DECIDE-2 recommendation: BM25 + intent-field boosts first (zero new deps). Demote graph-adjacent-but-topically-unrelated nodes (score topical similarity between question and node summary; never trust adjacency alone — the `button.tsx` failure mode). Add embeddings only if T3.5 fails.
+- [ ] **(T3.3)** [O] Docs-verbatim-first (D6): if a hand-written doc node covers the question above a similarity threshold, return its excerpt first, graph synthesis second.
+- [ ] **(T3.4)** [S] Token budget: assembled context ≤2000 tokens; extend `benchmark.py` to score `ask` vs old `query`. Node lists only behind `--verbose`.
+- [ ] **(T3.5)** [O] **VERIFY M3:** ask Uves for the 10-question eval set (half doc-covered, half not) on the montrai project. Pass = the workflow-execution question matches `overview.md` content (files, registry, dispatcher, deprecation, resume pointers) ≤250 words with citations, and ≥8/10 usable answers. **Requires Uves input — pause here if the eval set doesn't exist yet.**
+
+---
+
+## M5 — `graphify biography` (viral artifact; PRD order runs M5 before M4)
+
+- [ ] **(T5.1)** [O] `graphify biography` exporter: single self-contained HTML (M1 styling discipline) + `--md` variant, with sections: hero (repo stats + level-0 mini-map with heat overlay), oldest surviving code, top-10 most scarred (with incident narratives + citations), the graveyard (deleted/replaced approaches from `deprecated` + revert/removal commits), the load-bearing hack (max churn × centrality × gotcha-count), timeline eras (cluster commit activity, label via distiller).
+- [ ] **(T5.2)** [O] Public-URL end-to-end: `graphify biography <github-url>` — shallow-clone → build → excavate (`--limit` default for cost sanity) → render. One command, zero config beyond API key or local model (D8).
+- [ ] **(T5.3)** [S] Extend `wiki.py` (or a parallel module) to emit `docs/`-style module overviews from intent fields — the "generated docs folder" output.
+- [ ] **(T5.4)** [S] Tests: biography renders with partial data (nodes lacking intent fields), empty-section handling, markdown variant parity.
+
+**VERIFY M5**
+- [ ] **(T5.5)** [O] Generate biographies for 2 famous OSS repos. Pass = Uves would publish the stories unedited (layout tweaks allowed). Present both to Uves for judgment — this acceptance is his call, not the agent's.
+
+---
+
+## M4 — Drift detection (retention hook)
+
+- [ ] **(T4.1)** [O] Wire into `hooks.py` + `watch.py` flag path: on rebuild/commit, changed nodes via `affected.py` → queue incremental re-excavation (cache-cheap); if code changed materially (diff-size threshold) but `why`/`gotchas` unchanged after re-distill → tag `drift: possible`.
+- [ ] **(T4.2)** [S] Surface drift: "Intent drift" section in `GRAPH_REPORT.md` + viz badge in the M1 renderer. Validate `deprecated.replacement` targets still exist (reuse `reflect.py`'s dead-node-dropping pattern).
+- [ ] **(T4.3)** [S] CLI `graphify drift`: list flagged nodes, `--fix` forces re-excavation.
+- [ ] **(T4.4)** [S] Cache keyed on (content-hash + history-hash) so unchanged nodes cost zero — the moat is near-zero incremental cost (D3).
+
+**VERIFY M4**
+- [ ] **(T4.5)** [S] Fresh agent, per PRD acceptance: edit one function's behavior in a test repo, rebuild → exactly that node re-excavated, siblings untouched (assert via cache hit counts), drift section appears in report.
+
+---
+
+## M6 — Forward capture + reflect loop (post-launch)
+
+- [ ] **(T6.1)** [O] Commit-time capture via `hooks.py`: agent-session context note (what was asked, decided, constraints) into `graphify-out/memory/` in `reflect.py`'s doc format, `generated_by: "captured"`. DECIDE-3 default: memory-dir only; `git notes` mirroring behind a flag.
+- [ ] **(T6.2)** [S] Redaction before write: `security.sanitize_label` + key/token regex pass. Add tests with planted fake secrets.
+- [ ] **(T6.3)** [O] Wire `reflect.py` time-decayed useful/dead_end/corrected scores into M3 ranking.
+- [ ] **(T6.4)** [S] **VERIFY M6:** after 10 saved results with mixed outcomes, `ask` demonstrably re-ranks (known dead-end drops below corroborated useful on the same question).
+
+---
+
+## Launch checklist (after M5 verify, before public release)
+
+- [ ] **(TL.1)** [S] Generate the project's own `docs/` using `docs/plan/my-documentation-prompt.md` (tier-assess first; it will be Tier 2–3). Sprawl should eat its own dog food.
+- [ ] **(TL.2)** [O] DECIDE-0 with Uves: confirm product name (working name: sprawl), then rename package/CLI/import paths + README.
+- [ ] **(TL.3)** [S] License/NOTICE final review + graphify attribution in README (R6/D2).
+- [ ] **(TL.4)** [S] Clean-machine install test: `uvx <tool> biography <url>` works on a fresh environment; README quickstart ≤3 lines.
+- [ ] **(TL.5)** [S] Launch assets: M1 before/after GIF, 2 famous-repo biographies, draft launch post ("The N weirdest pieces of code in <repo> — and the incidents that created them"). Public story is the Decision Shadow problem — do not mention virality intent in materials (D1).
+
+---
+
+## Baseline notes (fill in at T0.2)
+
+- Test count: _
+- Pipeline runtime on sample repo: _
+- Anything the PRD got wrong about the codebase: _
