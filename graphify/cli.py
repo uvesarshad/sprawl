@@ -969,6 +969,122 @@ def dispatch_command(cmd: str) -> None:
         )
         _touch_query_stamp(gp)
         print(_result)
+    elif cmd == "ask":
+        # Answer-first counterpart to `query` (PRD M3). `query` prints the
+        # subgraph it traversed; `ask` prints a <=250-word cited answer and puts
+        # the node list behind --verbose. Same manual argv parsing as every
+        # other subcommand.
+        if len(sys.argv) < 3 or sys.argv[2].startswith("-"):
+            print(
+                'Usage: graphify ask "<question>" [--graph path] [--repo-root path] '
+                "[--verbose] [--no-llm] [--backend X] [--model M] [--top-k N] "
+                "[--budget N] [--depth N] [--json]",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        from graphify import ask as _ask_mod
+        from graphify import querylog
+
+        question = sys.argv[2]
+        graph_path = _default_graph_path()
+        repo_root: str | None = None
+        verbose = False
+        use_llm: bool | None = None
+        ask_backend: str | None = None
+        ask_model: str | None = None
+        top_k = _ask_mod.DEFAULT_TOP_K
+        ask_budget = _ask_mod.MAX_CONTEXT_TOKENS
+        ask_depth = _ask_mod.DEFAULT_DEPTH
+        as_json = False
+
+        def _ask_int(raw: str, flag: str) -> int:
+            try:
+                return int(raw)
+            except ValueError:
+                print(f"error: {flag} must be an integer", file=sys.stderr)
+                sys.exit(1)
+
+        args = sys.argv[3:]
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--graph" and i + 1 < len(args):
+                graph_path = args[i + 1]; i += 2
+            elif a.startswith("--graph="):
+                graph_path = a.split("=", 1)[1]; i += 1
+            elif a == "--repo-root" and i + 1 < len(args):
+                repo_root = args[i + 1]; i += 2
+            elif a.startswith("--repo-root="):
+                repo_root = a.split("=", 1)[1]; i += 1
+            elif a in ("--verbose", "-v"):
+                verbose = True; i += 1
+            elif a == "--no-llm":
+                use_llm = False; i += 1
+            elif a == "--backend" and i + 1 < len(args):
+                ask_backend = args[i + 1]; i += 2
+            elif a.startswith("--backend="):
+                ask_backend = a.split("=", 1)[1]; i += 1
+            elif a == "--model" and i + 1 < len(args):
+                ask_model = args[i + 1]; i += 2
+            elif a.startswith("--model="):
+                ask_model = a.split("=", 1)[1]; i += 1
+            elif a == "--top-k" and i + 1 < len(args):
+                top_k = _ask_int(args[i + 1], "--top-k"); i += 2
+            elif a.startswith("--top-k="):
+                top_k = _ask_int(a.split("=", 1)[1], "--top-k"); i += 1
+            elif a == "--budget" and i + 1 < len(args):
+                ask_budget = _ask_int(args[i + 1], "--budget"); i += 2
+            elif a.startswith("--budget="):
+                ask_budget = _ask_int(a.split("=", 1)[1], "--budget"); i += 1
+            elif a == "--depth" and i + 1 < len(args):
+                ask_depth = _ask_int(args[i + 1], "--depth"); i += 2
+            elif a.startswith("--depth="):
+                ask_depth = _ask_int(a.split("=", 1)[1], "--depth"); i += 1
+            elif a == "--json":
+                as_json = True; i += 1
+            else:
+                i += 1
+        gp = Path(graph_path).resolve()
+        if not gp.exists():
+            print(f"error: graph file not found: {gp}", file=sys.stderr)
+            sys.exit(1)
+        if gp.suffix != ".json":
+            print("error: graph file must be a .json file", file=sys.stderr)
+            sys.exit(1)
+        _enforce_graph_size_cap_or_exit(gp)
+        import time as _time
+        _t0 = _time.perf_counter()
+        try:
+            _answer = _ask_mod.ask_graph_path(
+                gp,
+                question,
+                repo_root=repo_root if repo_root else gp.parent.parent,
+                top_k=top_k,
+                depth=ask_depth,
+                token_budget=ask_budget,
+                use_llm=use_llm,
+                backend=ask_backend,
+                model=ask_model,
+            )
+        except Exception as exc:
+            print(f"error: could not answer: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if as_json:
+            import json as _json
+            print(_json.dumps(_ask_mod.answer_to_dict(_answer), indent=2))
+        else:
+            print(_ask_mod.format_answer(_answer, verbose=verbose), end="")
+        querylog.log_query(
+            kind="ask",
+            question=question,
+            corpus=str(gp),
+            result=_answer.answer,
+            mode=_answer.mode,
+            depth=ask_depth,
+            token_budget=ask_budget,
+            duration_ms=(_time.perf_counter() - _t0) * 1000,
+        )
+        _touch_query_stamp(gp)
     elif cmd == "affected":
         if len(sys.argv) < 3:
             print("Usage: graphify affected \"<node-or-label>\" [--relation R] [--depth N] [--graph path]", file=sys.stderr)
@@ -2558,7 +2674,8 @@ def dispatch_command(cmd: str) -> None:
     elif cmd == "benchmark":
         from graphify.benchmark import run_benchmark, print_benchmark
 
-        graph_path = sys.argv[2] if len(sys.argv) > 2 else _default_graph_path()
+        _bench_args = [a for a in sys.argv[2:] if not a.startswith("-")]
+        graph_path = _bench_args[0] if _bench_args else _default_graph_path()
         _enforce_graph_size_cap_or_exit(Path(graph_path))
         # Try to load corpus_words from detect output
         corpus_words = None
@@ -2569,8 +2686,14 @@ def dispatch_command(cmd: str) -> None:
                 corpus_words = detect_data.get("total_words")
             except Exception:
                 pass
-        result = run_benchmark(graph_path, corpus_words=corpus_words)
-        print_benchmark(result)
+        if "--ask" in sys.argv:
+            # T3.4: score `ask` against the old `query` on the same questions.
+            from graphify.benchmark import compare_ask_vs_query, print_ask_comparison
+
+            print_ask_comparison(compare_ask_vs_query(graph_path))
+        else:
+            result = run_benchmark(graph_path, corpus_words=corpus_words)
+            print_benchmark(result)
 
     elif cmd == "global":
         subcmd = sys.argv[2] if len(sys.argv) > 2 else ""

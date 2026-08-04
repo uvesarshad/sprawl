@@ -555,6 +555,17 @@ def _run_cli() -> None:
         print("    --model=<name>          model to use for community naming")
         print("    --max-concurrency=N     parallel labeling LLM calls (default 4; forced to 1 for ollama/claude-cli)")
         print("    --batch-size=N          communities per labeling LLM call (default 100)")
+        print("  ask \"<question>\"         answer-first: a <=250-word cited answer, not a node dump")
+        print("    --verbose               append the ranked node list (never the primary output)")
+        print("    --no-llm                skip the LLM and emit the extractive answer")
+        print("    --backend=<name>        LLM backend for synthesis (default: auto-detect)")
+        print("    --model=<name>          model for synthesis")
+        print("    --top-k N               ranked nodes offered to synthesis (default 8)")
+        print("    --budget N              assembled-context token cap (default 2000)")
+        print("    --depth N               candidate-retrieval traversal depth (default 2)")
+        print("    --repo-root <path>      root that node source_file paths resolve against")
+        print("    --graph <path>          path to graph.json (default graphify-out/graph.json)")
+        print("    --json                  emit JSON instead of text")
         print("  query \"<question>\"       BFS traversal of graph.json for a question")
         print("    --dfs                   use depth-first instead of breadth-first")
         print("    --context C             explicit edge-context filter (repeatable)")
@@ -632,6 +643,7 @@ def _run_cli() -> None:
         print("  global list              list repos in the global graph")
         print("  global path              print path to the global graph file")
         print("  benchmark [graph.json]  measure token reduction vs naive full-corpus approach")
+        print("    --ask                   score `ask` against the old `query` on the same questions")
         print("  export callflow-html    emit Mermaid-based architecture/call-flow HTML")
         print("  hook install            install post-commit/post-checkout git hooks (all platforms)")
         print("  hook uninstall          remove git hooks")
@@ -710,7 +722,7 @@ def _run_cli() -> None:
     # (e.g. "cursor install --help" was silently installing into Cursor, #821).
     # Exempt: free-text commands (user string may contain these tokens), and
     # "install"/"uninstall" which have their own per-subcommand help handlers.
-    _FREE_TEXT_CMDS = {"query", "explain", "path", "save-result", "install", "uninstall"}
+    _FREE_TEXT_CMDS = {"ask", "query", "explain", "path", "save-result", "install", "uninstall"}
     if cmd not in _FREE_TEXT_CMDS and any(a in {"-h", "--help", "-?"} for a in sys.argv[2:]):
         print(f"Run 'graphify --help' for full usage.")
         return

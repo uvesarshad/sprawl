@@ -1366,6 +1366,43 @@ def _build_server(graph_path: str):
                 },
             ),
             types.Tool(
+                name="ask",
+                description=(
+                    "Answer a question about the codebase with a short cited answer instead of a node "
+                    "dump. Prefer this over query_graph for 'how does X work' / 'why does X exist' "
+                    "questions: it ranks candidates by topical relevance (not just graph adjacency), "
+                    "returns a hand-written doc excerpt first when one covers the question, and cites "
+                    "file:line for every claim. Use query_graph when you want the raw subgraph."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Natural language question"},
+                        "verbose": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Append the ranked node list after the answer",
+                        },
+                        "top_k": {"type": "integer", "default": 8, "description": "Nodes used to build the answer"},
+                        "token_budget": {
+                            "type": "integer",
+                            "default": 2000,
+                            "description": "Cap on the assembled context (not the answer length)",
+                        },
+                        "synthesize": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": (
+                                "Run an LLM backend to write the prose. Off by default: the caller is "
+                                "already a model, and the extractive answer is quoted from the graph's "
+                                "own excavated text with the same citations."
+                            ),
+                        },
+                    },
+                    "required": ["question"],
+                },
+            ),
+            types.Tool(
                 name="get_node",
                 description="Get full details for a specific node by label or ID.",
                 inputSchema={
@@ -1513,6 +1550,45 @@ def _build_server(graph_path: str):
             result=result,
             mode=mode,
             depth=depth,
+            token_budget=budget,
+            duration_ms=(_time.perf_counter() - _t0) * 1000,
+        )
+        return result
+
+    def _tool_ask(arguments: dict) -> str:
+        """Answer-first counterpart to `query_graph` (PRD M3).
+
+        ``synthesize`` defaults to **False** here, unlike the CLI's auto-detect:
+        an MCP client is itself a model, and spawning a nested agentic-CLI call
+        inside a tool handler would cost tens of seconds per invocation to
+        rewrite text the caller can read directly. The extractive answer is the
+        graph's own excavated prose with the same file:line citations, which is
+        what a calling model wants as *input*. Set it true to get finished prose.
+        """
+        import time as _time
+        from graphify import ask as _ask, querylog
+
+        question = arguments["question"]
+        verbose = bool(arguments.get("verbose", False))
+        top_k = int(arguments.get("top_k", _ask.DEFAULT_TOP_K))
+        budget = int(arguments.get("token_budget", _ask.MAX_CONTEXT_TOKENS))
+        synthesize = bool(arguments.get("synthesize", False))
+        _t0 = _time.perf_counter()
+        answer = _ask.ask(
+            G,
+            question,
+            repo_root=Path(active_graph_path).parent.parent,
+            top_k=top_k,
+            token_budget=budget,
+            use_llm=None if synthesize else False,
+        )
+        result = _ask.format_answer(answer, verbose=verbose)
+        querylog.log_query(
+            kind="mcp_ask",
+            question=question,
+            corpus=str(active_graph_path),
+            result=result,
+            mode=answer.mode,
             token_budget=budget,
             duration_ms=(_time.perf_counter() - _t0) * 1000,
         )
@@ -1779,6 +1855,7 @@ def _build_server(graph_path: str):
 
     _handlers = {
         "query_graph": _tool_query_graph,
+        "ask": _tool_ask,
         "get_node": _tool_get_node,
         "get_neighbors": _tool_get_neighbors,
         "get_community": _tool_get_community,

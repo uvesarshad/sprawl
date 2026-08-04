@@ -449,7 +449,12 @@ graphify-out/cost.json        # local only
 ## Using the graph directly
 
 ```bash
-# query the graph from the terminal
+# ask a question and get an answer back, not a node dump
+graphify ask "how does workflow execution work"
+graphify ask "why does the layout algorithm use igraph?" --verbose   # + ranked node appendix
+graphify ask "how are errors handled" --no-llm                       # extractive, no model needed
+
+# query the graph from the terminal (raw subgraph)
 graphify query "show the auth flow"
 graphify query "what connects DigestAuth to Response?" --graph graphify-out/graph.json
 
@@ -465,7 +470,26 @@ python -m graphify.serve graphify-out/graph.json --transport http --port 8080
 python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0 --api-key "$SECRET"
 ```
 
-The MCP server gives your assistant structured access: `query_graph`, `get_node`, `get_neighbors`, `shortest_path`, `list_prs`, `get_pr_impact`, `triage_prs`.
+The MCP server gives your assistant structured access: `ask`, `query_graph`, `get_node`, `get_neighbors`, `shortest_path`, `list_prs`, `get_pr_impact`, `triage_prs`.
+
+### `ask` vs `query`
+
+`query` walks the graph and prints the subgraph it reached — every node, truncated at a
+token budget. That is the right tool when you want the raw structure, and the wrong one
+when you asked a question: on a 3,464-file project "how does workflow execution work"
+returned 251 nodes, cut to 51 by the budget, with `components/ui/button.tsx` sitting
+among the real hits purely because it neighbours something whose label matched.
+
+`ask` answers instead. It reuses the same retrieval, adds a lexical pass over the
+excavated intent fields (`summary` / `why` / `gotchas` / `scars`, written by
+`graphify excavate`), then ranks with BM25 **gated on topical similarity**
+so a node that is merely adjacent to a hit cannot outrank one that is actually about the
+question — on that same query `button.tsx` lands at rank 2381 of 2462. If a hand-written
+doc covers the question it returns that excerpt first and the graph synthesis second.
+The answer is ≤250 words with `file:line` citations, assembled from ≤2000 tokens of
+context; the node list lives behind `--verbose`. With no LLM backend configured it
+degrades to an extractive answer built from the graph's own excavated prose rather than
+failing. `graphify benchmark --ask` scores the two against each other.
 
 ### Shared HTTP server
 
@@ -751,6 +775,14 @@ graphify extract ./docs --force                # overwrite graph.json even if ne
 graphify extract ./docs --dedup-llm            # LLM tiebreaker for ambiguous entity pairs (uses same API key)
 graphify extract ./docs --global --as myrepo   # extract and register into the cross-project global graph
 GRAPHIFY_MAX_OUTPUT_TOKENS=32768 graphify extract ./docs --backend claude  # raise output cap for dense corpora
+
+graphify ask "how does workflow execution work"   # answer-first: <=250-word cited answer, docs excerpt first when a doc covers it
+graphify ask "why does X exist" --verbose         # append the ranked-node appendix (scores, topical similarity, what was demoted and why)
+graphify ask "how are errors handled" --no-llm    # extractive answer built from excavated prose; no model, no network
+graphify ask "..." --backend claude-cli           # force a synthesis backend (default: auto-detect, degrade to extractive)
+graphify ask "..." --top-k 12 --budget 3000       # widen the evidence set / raise the assembled-context token cap (default 8 / 2000)
+graphify ask "..." --json                         # machine-readable: answer, citations, doc excerpt, full ranking with scores
+graphify benchmark --ask                          # score `ask` against the old `query` on the same questions
 
 graphify excavate                                 # why-mining pass on cwd: git-history churn/scars/summary + LLM intent (why/scars/gotchas/deprecated), written into graph.json
 graphify excavate ./my-repo                       # excavate a specific repo (graph.json must already exist at ./my-repo/graphify-out/graph.json — run `graphify extract` first)

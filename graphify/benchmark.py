@@ -1,6 +1,8 @@
 """Token-reduction benchmark - measures how much context graphify saves vs naive full-corpus approach."""
 from __future__ import annotations
+import re
 import sys
+from pathlib import Path
 import networkx as nx
 
 from graphify.build import edge_data
@@ -131,6 +133,106 @@ def run_benchmark(
         "reduction_ratio": reduction_ratio,
         "per_question": per_question,
     }
+
+
+def compare_ask_vs_query(
+    graph_path: str | None = None,
+    questions: list[str] | None = None,
+    *,
+    depth: int = 2,
+    token_budget: int = 2000,
+) -> dict:
+    """Score `graphify ask` against the old `graphify query` on the same questions.
+
+    PRD M3 asks for this comparison explicitly, and the two numbers that matter
+    are not the same number. `query` spends its whole budget on *output*: it
+    renders the traversal and truncates at ``token_budget``, so the user reads
+    whatever survived. `ask` spends a budget on *assembled context* and returns a
+    bounded answer, so the comparable figures are:
+
+    * ``query_nodes`` / ``query_tokens`` - how many nodes the traversal put in
+      front of the reader, and how big that dump was. This is the failure being
+      measured (5W SS2.2: 224 nodes for one question).
+    * ``ask_context_tokens`` - what `ask` actually spends (the T3.4 <=2000 cap).
+    * ``ask_answer_words`` / ``ask_citations`` - what the reader gets back.
+
+    Runs with ``use_llm=False`` so the benchmark is deterministic, offline and
+    free; the extractive answer uses the identical retrieval and ranking path, so
+    the retrieval numbers are unaffected by whether a model wrote the prose.
+    """
+    from graphify import ask as ask_mod
+    from graphify.paths import load_node_link_graph
+    from graphify.serve import _query_graph_text
+
+    graph_path = graph_path or _default_graph_json()
+    G = load_node_link_graph(graph_path)
+    root = Path(graph_path).parent.parent
+    qs = questions or _SAMPLE_QUESTIONS
+
+    rows = []
+    for question in qs:
+        query_text = _query_graph_text(G, question, depth=depth, token_budget=token_budget)
+        query_nodes = 0
+        match = re.search(r"(\d+) nodes found", query_text)
+        if match:
+            query_nodes = int(match.group(1))
+        answer = ask_mod.ask(
+            G,
+            question,
+            repo_root=root,
+            depth=depth,
+            token_budget=token_budget,
+            use_llm=False,
+        )
+        rows.append(
+            {
+                "question": question,
+                "query_nodes": query_nodes,
+                "query_tokens": _estimate_tokens(query_text),
+                "ask_context_tokens": answer.context_tokens,
+                "ask_nodes_used": len(answer.used),
+                "ask_answer_words": answer.word_count,
+                "ask_citations": len(answer.citations),
+                "ask_mode": answer.mode,
+            }
+        )
+
+    def _avg(key: str) -> float:
+        return round(sum(r[key] for r in rows) / len(rows), 1) if rows else 0.0
+
+    return {
+        "graph": str(graph_path),
+        "nodes": G.number_of_nodes(),
+        "edges": G.number_of_edges(),
+        "questions": rows,
+        "avg_query_nodes": _avg("query_nodes"),
+        "avg_query_tokens": _avg("query_tokens"),
+        "avg_ask_context_tokens": _avg("ask_context_tokens"),
+        "avg_ask_answer_words": _avg("ask_answer_words"),
+        "context_budget": token_budget,
+        "within_budget": all(r["ask_context_tokens"] <= token_budget for r in rows),
+    }
+
+
+def print_ask_comparison(result: dict) -> None:
+    """Human-readable form of :func:`compare_ask_vs_query`."""
+    print("\ngraphify ask vs query")
+    print(_hr(70))
+    print(f"  Graph: {result['nodes']:,} nodes, {result['edges']:,} edges")
+    print(f"  {'question':<34} {'query':>14}  {'ask':>18}")
+    for row in result["questions"]:
+        left = f"{row['query_nodes']} nodes/{row['query_tokens']}t"
+        right = f"{row['ask_context_tokens']}t ctx/{row['ask_answer_words']}w/{row['ask_citations']}cit"
+        print(f"  {row['question'][:33]:<34} {left:>14}  {right:>18}")
+    print(_hr(70))
+    print(
+        f"  average: query {result['avg_query_nodes']} nodes / {result['avg_query_tokens']} tokens"
+        f"  ->  ask {result['avg_ask_context_tokens']} context tokens"
+        f" / {result['avg_ask_answer_words']} words"
+    )
+    print(f"  context budget {result['context_budget']}: "
+          f"{'respected on every question' if result['within_budget'] else 'EXCEEDED'}")
+    print()
 
 
 def print_benchmark(result: dict) -> None:
