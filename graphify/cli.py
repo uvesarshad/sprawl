@@ -2468,6 +2468,13 @@ def dispatch_command(cmd: str) -> None:
                 labels_path = graph_out_dir / ".graphify_labels.json"
             if not report_path_explicit:
                 report_path = graph_out_dir / "GRAPH_REPORT.md"
+            # Bug (T2.10): analysis_path was left at its cwd-relative default
+            # even when --graph pointed elsewhere, so a repo-root graphify-out/
+            # left over from a different run would silently supply an unrelated
+            # community sidecar (or none at all) for the graph actually being
+            # exported. Anchor it next to the explicit --graph path, same as
+            # labels_path/report_path above.
+            analysis_path = graph_out_dir / ".graphify_analysis.json"
         labels_path = labels_path.expanduser()
         report_path = report_path.expanduser()
 

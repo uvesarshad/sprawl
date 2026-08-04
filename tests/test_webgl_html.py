@@ -2429,6 +2429,65 @@ def test_cli_can_switch_renderer_across_repeated_runs_without_stale_state(monkey
     assert _full_payload(out3)["meta"]["node_count"] > 0
 
 
+def test_cli_export_html_resolves_sidecar_from_the_graph_path_not_cwd(
+    monkeypatch, tmp_path
+):
+    """T2.10-documented bug: ``analysis_path`` stayed at its cwd-relative
+    default even when ``--graph`` pointed elsewhere, so a stray
+    ``graphify-out/.graphify_analysis.json`` sitting in cwd (e.g. left over
+    from an unrelated `graphify extract .` in the same shell) would silently
+    supply an unrelated community sidecar for the graph actually being
+    exported — cli.py updated ``labels_path``/``report_path`` to the
+    ``--graph`` directory but forgot ``analysis_path``. Applying the wrong
+    sidecar corrupts the community map (ids referencing nodes that don't
+    exist in this graph), which in turn disables semantic-zoom chunking.
+    """
+    # A decoy cwd carrying its own well-formed but totally unrelated sidecar.
+    decoy_cwd = tmp_path / "decoy_cwd"
+    decoy_out = decoy_cwd / "graphify-out"
+    decoy_out.mkdir(parents=True)
+    (decoy_out / ".graphify_analysis.json").write_text(
+        json.dumps({
+            "communities": {"0": ["ghost-a"], "1": ["ghost-b"]},
+            "cohesion": {}, "gods": [],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(decoy_cwd)
+
+    # The real graph lives elsewhere and carries no sidecar of its own, so the
+    # correct communities must come from reconstructing the per-node
+    # `community` attribute the fixture's graph.json already carries.
+    elsewhere = tmp_path / "elsewhere" / "graphify-out"
+    elsewhere.mkdir(parents=True)
+    graph_path = elsewhere / "graph.json"
+    graph_path.write_text(FIXTURE_2K.read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(
+        mainmod.sys, "argv",
+        ["graphify", "export", "html", "--graph", str(graph_path)],
+    )
+    mainmod.main()
+
+    out = elsewhere / "graph.html"
+    assert out.exists(), "the decoy sidecar's bogus node ids silently broke the export"
+    payload = _full_payload(out)
+
+    node_ids = {node["id"] for node in payload["nodes"]}
+    assert not ({"ghost-a", "ghost-b"} & node_ids)
+    # The real fixture has 34 communities; the decoy sidecar has 2. Getting 2
+    # back would mean the decoy was applied instead of the graph's own data.
+    assert payload["meta"]["community_count"] == 34
+    # Chunking follows semantic zoom, which the decoy's bogus community map
+    # (referencing no real nodes) would have silently disabled.
+    assert payload["meta"]["chunking"]["enabled"] is True
+    assert (elsewhere / CHUNK_DIR_NAME).is_dir()
+
+    # And cwd's own graphify-out/ must be left completely untouched.
+    assert not (decoy_out / "graph.html").exists()
+
+
 # --- combined-feature interaction: heat + edge budget + chunking + search ----
 
 
