@@ -3726,6 +3726,220 @@ def dispatch_command(cmd: str) -> None:
         )
         stages.total()
 
+    elif cmd == "excavate":
+        # graphify excavate [path] [--github] [--no-llm] [--backend X] [--limit N]
+        #
+        # PRD M2.2 CLI (T2.9). Wires the two independently-built M2 stages —
+        # graphify.excavate's deterministic churn/scar/summary pre-pass (T2.5)
+        # and graphify.distill's opt-in LLM intent distiller (T2.6-T2.8) — onto
+        # an already-built graph.json, in that order: deterministic pass over
+        # every eligible file-level node first (so `--no-llm` alone is a
+        # complete, offline-safe run), THEN one distill() call per node unless
+        # `--no-llm` was given. Both passes share the same `path` positional
+        # argument as the git repo root, following `extract <path>`'s
+        # convention: the target graph.json lives at `<path>/graphify-out/
+        # graph.json`, not the CLI's usual `--graph`-overridable
+        # cwd-relative default (query/affected/export) — excavate's join key is
+        # git history under `path`, so the repo root and the graph location are
+        # the same thing here, not two independent settings.
+        args = sys.argv[2:]
+        if args and not args[0].startswith("-"):
+            target = Path(args[0]).expanduser().resolve()
+            rest = args[1:]
+        else:
+            target = Path(".").resolve()
+            rest = args
+
+        github = False
+        no_llm = False
+        backend: str | None = None
+        limit: int | None = None
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--github":
+                github = True; i += 1
+            elif a == "--no-llm":
+                no_llm = True; i += 1
+            elif a == "--backend" and i + 1 < len(rest):
+                backend = rest[i + 1]; i += 2
+            elif a.startswith("--backend="):
+                backend = a.split("=", 1)[1]; i += 1
+            elif a == "--limit" and i + 1 < len(rest):
+                try:
+                    limit = int(rest[i + 1])
+                except ValueError:
+                    print("error: --limit must be an integer", file=sys.stderr)
+                    sys.exit(2)
+                i += 2
+            elif a.startswith("--limit="):
+                try:
+                    limit = int(a.split("=", 1)[1])
+                except ValueError:
+                    print("error: --limit must be an integer", file=sys.stderr)
+                    sys.exit(2)
+                i += 1
+            elif a in ("-h", "--help"):
+                print(
+                    "Usage: graphify excavate [path] [--github] [--no-llm] "
+                    "[--backend X] [--limit N]",
+                    file=sys.stderr,
+                )
+                print("  path            repo to excavate (default: cwd)", file=sys.stderr)
+                print("  --no-llm        deterministic pass only: churn_score, scar_count,", file=sys.stderr)
+                print("                  summary. No network/LLM calls of any kind.", file=sys.stderr)
+                print("  --backend X     backend for the LLM distiller (see `graphify.distill`", file=sys.stderr)
+                print("                  for the current set, e.g. claude-cli, codex-cli, ollama,", file=sys.stderr)
+                print("                  or a provider name from `graphify provider list`)", file=sys.stderr)
+                print("  --limit N       cap how many file-level nodes are processed", file=sys.stderr)
+                print("                  (default: all eligible nodes)", file=sys.stderr)
+                print("  --github        GitHub PR/issue enrichment (T2.3) - NOT YET IMPLEMENTED", file=sys.stderr)
+                sys.exit(0)
+            else:
+                i += 1
+
+        if limit is not None and limit < 0:
+            print("error: --limit must be >= 0", file=sys.stderr)
+            sys.exit(2)
+
+        if github:
+            # T2.3 (GitHub PR/issue enrichment) is blocked on `gh auth login` on
+            # this machine and has not been built. Fail loudly and immediately -
+            # before touching git or graph.json - rather than silently ignoring
+            # the flag or pretending to enrich from GitHub.
+            print(
+                "error: GitHub enrichment (--github) is not yet implemented - this is "
+                "task T2.3, currently blocked on `gh auth login`. Run without --github "
+                "for git-history-only excavation.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        if not target.is_dir():
+            print(f"error: path not found: {target}", file=sys.stderr)
+            sys.exit(1)
+
+        graph_path = target / _GRAPHIFY_OUT / "graph.json"
+        if not graph_path.exists():
+            print(
+                f"error: graph not found: {graph_path}. Run `graphify extract {target}` first.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        _enforce_graph_size_cap_or_exit(graph_path)
+
+        try:
+            graph_data = json.loads(graph_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"error: could not load graph: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(graph_data, dict) or not isinstance(graph_data.get("nodes"), list):
+            print(f"error: {graph_path} is not a valid graph.json (missing 'nodes')", file=sys.stderr)
+            sys.exit(1)
+
+        # Fail fast on a missing backend *before* spending time on the
+        # deterministic pass - resolved once here for a clear upfront error;
+        # each per-node distill() call below re-resolves independently (cheap:
+        # an explicit/env name is a membership check, auto-detect a probe) so a
+        # long run degrades the same way a fresh invocation would.
+        resolved_backend: str | None = None
+        if not no_llm:
+            from graphify.distill import NoBackendAvailable, resolve_backend
+            try:
+                resolved_backend = resolve_backend(backend)
+            except NoBackendAvailable as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                sys.exit(1)
+
+        from graphify.excavate import enrich_graph, harvest, is_file_level_node
+
+        def _progress(prefix: str):
+            def _cb(index: int, total: int, node_id: str) -> None:
+                print(
+                    f"[graphify excavate] {prefix} {index + 1}/{total}: {node_id}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return _cb
+
+        print(f"[graphify excavate] deterministic pass over {target}...", file=sys.stderr)
+        stats = enrich_graph(graph_data, target, limit=limit, progress=_progress("enriching"))
+        print(
+            f"[graphify excavate] deterministic pass: considered {stats.considered}, "
+            f"enriched {stats.enriched}, no history {stats.no_history}, "
+            f"skipped {stats.skipped}",
+            file=sys.stderr,
+        )
+
+        if no_llm:
+            print("[graphify excavate] --no-llm: skipping the LLM distillation pass", file=sys.stderr)
+        else:
+            from graphify.distill import distill
+
+            print(f"[graphify excavate] LLM pass via backend {resolved_backend!r}...", file=sys.stderr)
+            # Same candidate selection enrich_graph() applied above (file-level
+            # nodes carrying a source_file, capped at the same --limit) so the
+            # LLM pass covers exactly the nodes the deterministic pass just
+            # enriched - not a re-derived, potentially different, node set.
+            candidates = [
+                n
+                for n in graph_data["nodes"]
+                if isinstance(n, dict) and n.get("source_file") and is_file_level_node(n)
+            ]
+            if limit is not None:
+                candidates = candidates[:limit]
+            total = len(candidates)
+            distilled = 0
+            errored = 0
+            for index, node in enumerate(candidates):
+                print(
+                    f"[graphify excavate] distilling {index + 1}/{total}: {node.get('id')}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                bundle = harvest(node, target)
+                if not bundle.commits:
+                    continue
+                enrichment = {
+                    k: node[k] for k in ("churn_score", "scar_count", "summary") if k in node
+                }
+                record = distill(
+                    node,
+                    bundle,
+                    backend=backend,
+                    enrichment=enrichment,
+                    deterministic_summary=enrichment.get("summary"),
+                )
+                attrs = record.to_node_attrs()
+                if attrs:
+                    node.update(attrs)
+                    distilled += 1
+                elif record.error:
+                    errored += 1
+            print(
+                f"[graphify excavate] LLM pass: distilled {distilled}/{total}"
+                + (f", {errored} error(s)" if errored else ""),
+                file=sys.stderr,
+            )
+
+        # Additive write-back: the same sanitizers `export.to_json` runs on
+        # every node, applied here since excavate writes graph.json directly
+        # rather than going through the build->to_json pipeline.
+        from graphify.distill import sanitize_intent_fields
+        from graphify.excavate import sanitize_enrichment_fields
+
+        for node in graph_data["nodes"]:
+            if isinstance(node, dict):
+                sanitize_enrichment_fields(node)
+                sanitize_intent_fields(node)
+
+        from graphify.export import backup_if_protected
+        from graphify.paths import write_json_atomic
+
+        backup_if_protected(graph_path.parent)
+        write_json_atomic(graph_path, graph_data, indent=2)
+        print(f"[graphify excavate] wrote {graph_path}")
+
     elif cmd == "cache-check":
         # graphify cache-check <files_from> [--root <dir>] [--mode <m> | --deep]
         #                       [--prompt-file <path>]
