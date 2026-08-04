@@ -1728,8 +1728,17 @@ def _glue_script(camera_ratio: float) -> str:
     function ensureEdgeBudget() {{
       if (!budgetDirty) return;
       budgetDirty = false;
-      // Tiles have their own export-time cap; nothing to filter at level 0.
-      if (currentLevel === 0 || EDGE_BUDGET <= 0) {{ budgetedEdges = null; return; }}
+      // Tiles have their own export-time cap, and at level 0 with nothing
+      // click-expanded there is no node-level edge on screen to filter. But a
+      // tile click (T1.7's "click-to-peek": expand one community's file nodes
+      // in place while the camera stays above the level-0 boundary) puts real
+      // edges on screen without changing `currentLevel` — skipping the budget
+      // whenever `currentLevel === 0` used to skip it then too, letting an
+      // expanded community's edges render uncapped. `expanded.size` is what
+      // actually decides whether node-level edges can be visible right now.
+      if ((currentLevel === 0 && expanded.size === 0) || EDGE_BUDGET <= 0) {{
+        budgetedEdges = null; return;
+      }}
       var candidates = [];
       graph.forEachEdge(function (edge, attrs, source, target, sAttrs, tAttrs) {{
         if (attrs.isTile) return;
@@ -1929,6 +1938,14 @@ def _glue_script(camera_ratio: float) -> str:
     // synchronously, so nothing changes for the non-chunked path.
     function zoomIntoCommunity(cid) {{
       expanded.add(cid);
+      // A newly-expanded community's edges must be considered by the T1.9
+      // budget even when its chunk was already loaded (nothing else marks
+      // this dirty in that case — a repeat ensureChunk() call runs its
+      // callback synchronously without re-merging edges, so addEdgeObj's
+      // markBudgetDirty() side effect never fires). Without this, a second
+      // expanded community sharing the stale candidate set would have every
+      // one of its edges hidden outright instead of merely budget-capped.
+      markBudgetDirty();
       updateZoomHud();
       var tid = tileId(cid);
       ensureChunk(cid, function () {{
@@ -2309,6 +2326,12 @@ def _glue_script(camera_ratio: float) -> str:
     if (resetBtn) {{
       resetBtn.addEventListener('click', function () {{
         expanded.clear();
+        // applyLevel(0) below is a no-op (and skips its own markBudgetDirty)
+        // when the camera is already at level 0 with communities expanded —
+        // exactly the state this button exists to leave. Without this, a
+        // collapsed community's edges linger as budget candidates until
+        // something else happens to dirty them.
+        markBudgetDirty();
         selectedNode = null;
         camera.animate(
           {{ x: 0.5, y: 0.5, ratio: ratio, angle: 0 }}, {{ duration: 500 }}

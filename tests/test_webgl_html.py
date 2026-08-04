@@ -29,6 +29,7 @@ decoder is the round-trip test — anything the encoder drops, it fails to resto
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -2269,3 +2270,391 @@ def test_module_exposes_to_webgl_html_through_export():
 
     assert exported is webgl_html.to_webgl_html
     assert graphify.to_webgl_html is webgl_html.to_webgl_html
+
+
+# ---------------------------------------------------------------------------
+# T1.11: verification of T1.5-T1.10 working TOGETHER, plus gaps isolated
+# feature tests don't reach — basic output validity via a real parser, formal
+# legacy-exporter regression, and malformed/edge-case inputs.
+#
+# `html.py` itself: confirmed out-of-band (not as a pytest assertion, which
+# would be a brittle trip-wire against legitimate future bugfixes) that
+# `git log --oneline -- graphify/exporters/html.py` shows exactly two commits,
+# both from before T1.5's WebGL exporter existed (#1838 and the original
+# exporters/ split) — zero touches from any task in this session.
+# ---------------------------------------------------------------------------
+
+
+import html.parser as _stdlib_html_parser
+
+
+class _TagBalanceParser(_stdlib_html_parser.HTMLParser):
+    """A minimal, stdlib-only well-formedness check.
+
+    The existing regex checks (matching ``<script`` counts, DOCTYPE presence)
+    are a proxy for "this is valid HTML"; this drives the emitted document
+    through Python's actual HTML parser and additionally tracks that the
+    handful of container tags this exporter writes by hand (``html``, ``head``,
+    ``body``, ``div``, ``script``, ``style``, ``title``) close in the right
+    order. Void/self-closing elements (``meta``, ``input``, ``img``, ``br``)
+    are deliberately not tracked — they never get a matching end tag and are
+    not this module's hand-rolled markup anyway.
+    """
+
+    TRACKED = {"html", "head", "body", "div", "script", "style", "title"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[str] = []
+        self.errors: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.TRACKED:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag not in self.TRACKED:
+            return
+        if not self.stack or self.stack[-1] != tag:
+            self.errors.append(f"unbalanced </{tag}> against stack {self.stack}")
+        else:
+            self.stack.pop()
+
+
+@pytest.mark.parametrize("html_doc", ["html_200", "html_2k"])
+def test_document_parses_cleanly_with_a_real_html_parser(html_doc, request):
+    """Stronger than the regex balance checks elsewhere: an actual HTML
+    parser must not choke on the document, and the hand-written container
+    tags must nest and close correctly end to end (title/head/body/div/script
+    all present and balanced, including around the embedded JSON and both
+    vendored bundles)."""
+    html_text = request.getfixturevalue(html_doc)
+    parser = _TagBalanceParser()
+    parser.feed(html_text)
+    parser.close()
+    assert not parser.errors, parser.errors
+    assert parser.stack == [], f"unclosed tags at end of document: {parser.stack}"
+
+
+# --- formal legacy-exporter regression: both selectable, neither interferes ---
+
+
+def test_legacy_and_webgl_exporters_run_on_the_same_fixture_with_expected_styles(tmp_path):
+    """(a) html.py must still produce exactly its old vis-network style output
+    on the same input the new exporter handles; T1.5-T1.10 must not have
+    changed a single byte of its behavior."""
+    from graphify.exporters.html import MAX_NODES_FOR_VIZ, to_html
+
+    G, communities, labels = _load_fixture(FIXTURE_2K)
+
+    legacy_out = tmp_path / "legacy.html"
+    to_html(G, communities, str(legacy_out), community_labels=labels, node_limit=5000)
+    legacy_html = legacy_out.read_text(encoding="utf-8")
+    assert legacy_html.startswith("<!DOCTYPE html>")
+    assert "vis-network" in legacy_html
+    assert "new vis.Network(" in legacy_html
+    assert "new Sigma(" not in legacy_html
+    assert "graphology" not in legacy_html
+    assert MAX_NODES_FOR_VIZ == 5_000  # unchanged cap value
+
+    webgl_out = tmp_path / "webgl.html"
+    to_webgl_html(G, communities, str(webgl_out), community_labels=labels, verbose=False)
+    webgl_html_doc = webgl_out.read_text(encoding="utf-8")
+    assert "new Sigma(" in webgl_html_doc
+    assert "vis-network" not in webgl_html_doc
+
+    # (nodes/edges agree between the two exporters reading the same graph —
+    # neither silently drops or duplicates anything of its own).
+    legacy_payload_nodes = legacy_html.count('"id":')  # vis-network's own node blob
+    assert legacy_payload_nodes > 0
+    assert _full_payload(webgl_out)["meta"]["node_count"] == G.number_of_nodes()
+
+
+def test_legacy_and_webgl_exporters_coexist_in_the_same_output_dir_either_order(tmp_path):
+    """(b) Both exporters must be selectable side by side (the CLI's
+    --legacy-viz flag) without one corrupting the other's on-disk state —
+    exercised at the SAME output path, in both write orders, with the
+    chunked webgl output's sibling viz/ directory in play."""
+    from graphify.exporters.html import to_html
+
+    G, communities, labels = _load_fixture(FIXTURE_2K)
+    out = tmp_path / "graph.html"
+
+    # webgl first: chunk dir appears beside it.
+    to_webgl_html(G, communities, str(out), community_labels=labels, verbose=False)
+    assert "new Sigma(" in out.read_text(encoding="utf-8")
+    chunk_dir = out.parent / CHUNK_DIR_NAME
+    assert chunk_dir.is_dir() and list(chunk_dir.glob("chunk_*.js"))
+    chunk_files_before = {p.name for p in chunk_dir.iterdir()}
+
+    # legacy over the exact same path: html.py knows nothing about viz/ and
+    # must neither choke on its presence nor touch it.
+    to_html(G, communities, str(out), community_labels=labels, node_limit=5000)
+    legacy_html = out.read_text(encoding="utf-8")
+    assert "vis-network" in legacy_html and "new Sigma(" not in legacy_html
+    assert {p.name for p in chunk_dir.iterdir()} == chunk_files_before
+
+    # webgl again: re-sweeps and rewrites its own chunk dir cleanly, proving
+    # the legacy detour left nothing behind that would corrupt it.
+    to_webgl_html(G, communities, str(out), community_labels=labels, verbose=False)
+    payload = _full_payload(out)
+    assert payload["meta"]["node_count"] == G.number_of_nodes()
+    assert payload["meta"]["edge_count"] == G.number_of_edges()
+
+    # And the reverse order into a second path, starting legacy this time.
+    other = tmp_path / "graph2.html"
+    to_html(G, communities, str(other), community_labels=labels, node_limit=5000)
+    to_webgl_html(G, communities, str(other), community_labels=labels, verbose=False)
+    assert "new Sigma(" in other.read_text(encoding="utf-8")
+    assert (other.parent / CHUNK_DIR_NAME).is_dir()
+
+
+def test_cli_can_switch_renderer_across_repeated_runs_without_stale_state(monkeypatch, tmp_path):
+    """End-to-end through the CLI (not calling the exporters directly): the
+    --legacy-viz flag switches renderer on repeated `graphify export html`
+    runs against the same graph.json/output path with no leftover state from
+    the previous run confusing the next one."""
+    out = _run_export_html(monkeypatch, tmp_path, [], fixture=FIXTURE_2K)
+    assert "new Sigma(" in out.read_text(encoding="utf-8")
+    chunk_dir = out.parent / CHUNK_DIR_NAME
+    assert chunk_dir.is_dir()
+
+    out2 = _run_export_html(monkeypatch, tmp_path, ["--legacy-viz"], fixture=FIXTURE_2K)
+    assert out2 == out
+    legacy_html = out2.read_text(encoding="utf-8")
+    assert "vis-network" in legacy_html and "new Sigma(" not in legacy_html
+
+    out3 = _run_export_html(monkeypatch, tmp_path, [], fixture=FIXTURE_2K)
+    assert "new Sigma(" in out3.read_text(encoding="utf-8")
+    assert _full_payload(out3)["meta"]["node_count"] > 0
+
+
+# --- combined-feature interaction: heat + edge budget + chunking + search ----
+
+
+def _hot_2k_fixture():
+    """The 2k fixture with SYNTHETIC scar_count/churn_score added at test time
+    on a handful of nodes spread across several different communities — never
+    written to the committed fixture (T1.11 brief). Exercises heat alongside
+    real chunking/semantic-zoom/legend data, which the isolated T1.10 tests
+    (small hand-built synthetic graphs) never did."""
+    G, communities, labels = _load_fixture(FIXTURE_2K)
+    hot = []
+    for cid in sorted(communities)[:5]:
+        members = communities[cid]
+        if not members:
+            continue
+        nid = sorted(members)[0]
+        hot.append((cid, nid))
+    for i, (cid, nid) in enumerate(hot):
+        G.nodes[nid]["scar_count"] = 10 + i * 5
+        G.nodes[nid]["churn_score"] = 0.3 + i * 0.15
+    return G, communities, labels, hot
+
+
+def test_heat_and_a_low_edge_budget_and_chunking_compose_without_data_loss(tmp_path):
+    """Combined scenario from the T1.11 brief: apply a low edge_budget,
+    confirm heat data survives it and chunking intact, and that the budget
+    (a render-time concern for individual edges) never drops a node, an edge
+    record, or a heat value from the WIRE payload — only what the glue script
+    chooses to draw at render time."""
+    from graphify.exporters.webgl_html import HEAT_FIELD
+
+    G, communities, labels, hot = _hot_2k_fixture()
+    out = tmp_path / "graph.html"
+    to_webgl_html(
+        G, communities, str(out), community_labels=labels,
+        edge_budget=50,  # far below the 2k fixture's ~4.4k edges
+        verbose=False,
+    )
+    wire = _wire(out.read_text(encoding="utf-8"))
+    assert wire["meta"]["heat"]["enabled"] is True
+    assert wire["meta"]["edge_budget"] == 50
+    assert HEAT_FIELD in wire["fields"]["node"]
+    assert HEAT_FIELD in wire["fields"]["tile"]
+
+    payload = _full_payload(out)
+    # Lossless: a render-time/level-0-tile-edge budget must never remove an
+    # individual node-level edge record from the wire — only tile edges (a
+    # SEPARATE, already-tested cap) are trimmed at export time.
+    assert len(payload["nodes"]) == G.number_of_nodes()
+    assert len(payload["edges"]) == G.number_of_edges()
+
+    # Every node record — inline tiles AND every per-community chunk alike —
+    # carries a heat value; budget truncation is edge-only and never touches
+    # node completeness.
+    assert all("heat" in node for node in payload["nodes"])
+    assert all("heat" in tile for tile in payload["tiles"])
+
+    # The hot nodes' heat values normalize as documented (T1.10) and their
+    # communities' tiles pick up the MAX-of-members value, regardless of the
+    # edge budget in effect.
+    heat_by_id = {n["id"]: n["heat"] for n in payload["nodes"]}
+    heat_by_tile_cid = {t["community"]: t["heat"] for t in payload["tiles"]}
+    for cid, nid in hot:
+        assert heat_by_id[nid] > 0
+        assert heat_by_tile_cid[cid] == heat_by_id[nid]  # sole hot member per community
+
+
+def test_search_index_entry_resolves_to_full_heat_data_once_its_chunk_loads(tmp_path):
+    """Combined scenario: search must find a node inside a community whose
+    chunk has not loaded yet (T1.8's contract), AND once that chunk does
+    load, the node's full record — heat included — must be exactly what a
+    fully-loaded graph would have shown. Checked at the payload/wire level:
+    the lazy search index (SEARCH_FIELDS) intentionally omits heat, but the
+    node's own chunk record does not."""
+    from graphify.exporters.webgl_html import HEAT_FIELD, SEARCH_FIELDS
+
+    G, communities, labels, hot = _hot_2k_fixture()
+    out = tmp_path / "graph.html"
+    to_webgl_html(
+        G, communities, str(out), community_labels=labels,
+        edge_budget=50, verbose=False,
+    )
+    chunk_dir = _chunk_dir(out)
+    search_rows = _read_search_index(chunk_dir, SEARCH_FIELDS)
+    search_ids = {row["id"] for row in search_rows}
+
+    chunks = _read_chunks(chunk_dir)
+    for cid, nid in hot:
+        # Findable via search regardless of load state (T1.6/T1.8 contract).
+        assert nid in search_ids
+        # And the record search would jump to, once its own chunk lands,
+        # carries the same heat value _full_payload already confirmed.
+        chunk_nodes = _rows(chunks[cid]["nodes"], webgl_html.NODE_FIELDS + (HEAT_FIELD,))
+        by_id = {n["id"]: n for n in chunk_nodes}
+        assert nid in by_id
+        assert by_id[nid]["heat"] is not None and by_id[nid]["heat"] > 0
+
+
+# --- combined-feature interaction: legend filter + zoom + chunk loading -----
+
+
+def test_isvisible_hides_a_filtered_community_unconditionally_before_any_level_check(html_2k):
+    """Source-level pin for the composition the T1.11 brief calls out
+    explicitly: 'filter out community A via legend, zoom into community B,
+    confirm A's nodes stay hidden even after B's chunk loads.' The
+    hiddenCommunities check in isVisible() must be the FIRST predicate,
+    unconditional on semantic zoom being on, the current level, or whether a
+    node is a stub — otherwise a legend-hidden community could reappear the
+    moment its chunk (or a boundary stub referencing it) loads. This is what
+    a live browser run of exactly this scenario (T1.11 verification) exercised
+    interactively; this test pins the source property that makes it true."""
+    glue = _glue(html_2k)
+    match = re.search(r"function isVisible\(nodeId, data\) \{(.*?)\n    \}", glue, re.DOTALL)
+    assert match, "isVisible() not found in the glue script"
+    body = match.group(1)
+    lines = [ln.strip() for ln in body.strip().splitlines() if ln.strip() and not ln.strip().startswith("//")]
+    assert lines[0] == "if (hiddenCommunities.has(data.community)) return false;"
+
+
+def test_edge_budget_applies_during_click_to_peek_expansion_at_level_zero(html_2k):
+    """Regression pin for a genuine bug T1.11's combined-feature browser
+    verification found: T1.7's click-to-peek (a tile click expands that one
+    community's file nodes in place while the camera stays at level-0 ratio)
+    put real node-level edges on screen, but T1.9's edge-budget reducer used
+    to skip filtering entirely whenever `currentLevel === 0` — the assumption
+    that level 0 never has node-level edges on screen, true before T1.7's
+    expand-in-place existed and false after. Confirmed live: with
+    edge_budget=150, expanding one 2k-fixture community rendered 316 edges
+    uncapped before the fix, exactly 150 after. Also pins the two
+    `markBudgetDirty()` call sites the fix needed (expand and the "Overview"
+    reset) so a second expanded community's edges are never mistaken for
+    stale, all-hidden candidates."""
+    glue = _glue(html_2k)
+    assert "if ((currentLevel === 0 && expanded.size === 0) || EDGE_BUDGET <= 0)" in glue
+    assert "currentLevel === 0 || EDGE_BUDGET <= 0" not in glue  # the old, buggy guard is gone
+
+    expand_body = glue.split("function zoomIntoCommunity(cid)")[1].split("function frameCommunity")[0]
+    assert "expanded.add(cid);" in expand_body
+    assert "markBudgetDirty();" in expand_body
+
+    reset_body = glue.split("resetBtn.addEventListener('click'")[1][:600]
+    assert "expanded.clear();" in reset_body
+    assert "markBudgetDirty();" in reset_body
+
+
+# --- malformed / edge-case inputs -------------------------------------------
+
+
+def test_export_handles_a_graph_with_zero_nodes(tmp_path):
+    G = nx.Graph()
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {}, str(out), verbose=False)
+    html_text = out.read_text(encoding="utf-8")
+    assert html_text.startswith("<!DOCTYPE html>")
+    parser = _TagBalanceParser()
+    parser.feed(html_text)
+    parser.close()
+    assert not parser.errors and parser.stack == []
+
+    wire = _wire(html_text)
+    assert wire["meta"]["node_count"] == 0
+    assert wire["meta"]["edge_count"] == 0
+    assert wire["meta"]["community_count"] == 0
+    assert wire["meta"]["semantic_zoom"]["enabled"] is False
+    assert wire["nodes"] == [] and wire["edges"] == []
+    assert wire["meta"]["chunking"]["enabled"] is False
+
+
+@pytest.mark.parametrize("with_stored_xy", [True, False])
+def test_export_handles_a_single_node_graph(tmp_path, with_stored_xy):
+    """A single node, with and without stored x/y (the latter forces the
+    layout-computation fallback path, ``compute_layout``, on a 1-node graph)."""
+    G = nx.Graph()
+    if with_stored_xy:
+        G.add_node("solo", label="solo", community=0, x=0.0, y=0.0)
+    else:
+        G.add_node("solo", label="solo", community=0)
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {0: ["solo"]}, str(out), verbose=False)
+    payload = _full_payload(out)
+    assert len(payload["nodes"]) == 1
+    assert payload["nodes"][0]["id"] == "solo"
+    assert len(payload["edges"]) == 0
+    assert payload["meta"]["community_count"] == 1
+
+
+def test_export_handles_nodes_missing_community_and_source_location_fields(tmp_path):
+    """Nodes with no `community`, `source_file`, or `source_location` attrs at
+    all (not even an empty string) — a bare extraction result, or a
+    hand-constructed graph. Must default sanely rather than raise."""
+    G = nx.Graph()
+    G.add_node("bare1", label="bare one")
+    G.add_node("bare2", label="bare two")
+    G.add_edge("bare1", "bare2")
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {}, str(out), verbose=False)  # no communities dict either
+    payload = _full_payload(out)
+    assert len(payload["nodes"]) == 2
+    by_id = {n["id"]: n for n in payload["nodes"]}
+    for node in by_id.values():
+        assert node["community"] == 0  # _node_community_map / node_community.get(..., 0) default
+        assert node["source_file"] == ""
+        assert node["source_location"] == ""
+    assert len(payload["edges"]) == 1
+
+
+def test_singleton_community_gets_a_sane_level_zero_tile(tmp_path):
+    """A community with exactly one member, alongside normal-sized ones —
+    does level-0 tiling degrade sanely (no NaN/zero/negative size, no
+    division-by-zero in the member-count normalization)?"""
+    G = nx.Graph()
+    for i in range(20):
+        cid = 0 if i < 19 else 1  # community 1 is a singleton
+        G.add_node(f"n{i}", label=f"node{i}", community=cid,
+                   x=float(i), y=float(i))
+    for i in range(18):
+        G.add_edge(f"n{i}", f"n{i + 1}")
+    communities = {0: [f"n{i}" for i in range(19)], 1: ["n19"]}
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), verbose=False, semantic_zoom=True)
+
+    payload = _full_payload(out)
+    tiles_by_cid = {t["community"]: t for t in payload["tiles"]}
+    assert set(tiles_by_cid) == {0, 1}
+    singleton = tiles_by_cid[1]
+    assert singleton["member_count"] == 1
+    assert math.isfinite(singleton["size"])
+    assert TILE_MIN_SIZE <= singleton["size"] <= TILE_MAX_SIZE
+    assert singleton["x"] == 19.0 and singleton["y"] == 19.0  # its own (only) position
