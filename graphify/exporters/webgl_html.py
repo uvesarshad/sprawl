@@ -34,6 +34,33 @@ further crosses :data:`LEVEL1_MAX_RATIO` and reveals symbol nodes (level 2).
 Clicking a tile expands that one community in place, keeping its neighbours as
 tiles for context. See :func:`semantic_zoom_level` and :func:`_node_zoom_levels`.
 
+**Chunked payload (T1.8).** Only the level-0 data (tiles, tile edges, legend,
+the community colour/name table) is embedded in the HTML. Every community's file
+and symbol nodes, plus its edges, live in a sibling ``viz/chunk_<cid>.js`` file
+that is fetched lazily by injecting a ``<script src>`` tag when the user zooms or
+clicks into that region. ``<script src>`` — not ``fetch()`` — because Chrome
+treats every ``file://`` document as an opaque origin, so a ``fetch()`` of a
+sibling file is a CORS failure the moment someone double-clicks the HTML out of
+Finder (confirmed in T1.4). Each chunk file is therefore JSONP-shaped: it calls
+:data:`CHUNK_REGISTER_FN` with its community id and payload.
+
+Two consequences of clustering that shape the chunk format (T1.7 finding):
+a community is **not** self-contained — a file's hub node and its symbols
+routinely land in different communities, because a symbol's edges point at what
+it *calls*. A chunk therefore carries, besides its own nodes and internal edges,
+every edge with exactly one endpoint inside it (``boundary``) plus a **stub** for
+each remote endpoint of those edges: id, label, position, size, community and
+level — just enough to draw the far end of the edge. A cross-community edge is
+consequently present in *both* chunks and renders as soon as *either* side is
+loaded; it is never silently dropped. When the remote chunk arrives later, its
+full node record upgrades the stub in place.
+
+The wire format is positional: nodes/edges/stubs are arrays ordered by the
+``fields`` header rather than objects, which removes the repeated JSON key names
+that T1.5 measured at ~6 MB of the 25k fixture's 20 MB. Per-node ``color`` and
+``community_name`` are gone as well — both are functions of ``community``, and
+the JS re-derives them from the ``communities`` table.
+
 XSS discipline is carried over verbatim from ``html.py``: labels pass through
 :func:`~graphify.security.sanitize_label`, anything injected into markup is
 ``html.escape``d, and ``</`` is escaped to ``<\\/`` inside the embedded JSON so a
@@ -136,6 +163,81 @@ TILE_ID_PREFIX = "__community:"
 #: of the per-node ``level`` field.
 LEVEL_FILE = 1
 LEVEL_SYMBOL = 2
+
+# --------------------------------------------------------------------------
+# Chunked payload (T1.8 / PRD M1.3)
+# --------------------------------------------------------------------------
+#: Chunk files live in a directory next to the emitted HTML, so
+#: ``graphify-out/graph.html`` gets ``graphify-out/viz/`` — the path PRD M1.3
+#: names. The ``<script src>`` is written relative to the document, which is what
+#: keeps the pair portable: copy both and it still opens from ``file://``.
+CHUNK_DIR_NAME = "viz"
+#: ``{cid}`` is substituted in Python *and* mirrored to the JS through
+#: ``meta.chunking.file_template``, so the naming scheme lives in one place.
+CHUNK_FILE_TEMPLATE = "chunk_{cid}.js"
+SEARCH_INDEX_FILENAME = "search_index.js"
+#: The JSONP entry points. Chunk files call these; the glue script defines them
+#: before it ever injects a tag, so a chunk can never arrive before its handler.
+CHUNK_REGISTER_FN = "SPRAWL_REGISTER_CHUNK"
+SEARCH_REGISTER_FN = "SPRAWL_REGISTER_SEARCH_INDEX"
+
+#: Positional wire format. The field lists are emitted as a ``fields`` header and
+#: read back by the JS, so adding a field is a one-line change on both sides and
+#: an old chunk file never silently mis-decodes (a stale chunk decodes with the
+#: header it was written against only if it is regenerated — hence the stale-file
+#: sweep in :func:`_write_chunk_files`).
+#:
+#: ``color`` and ``community_name`` are deliberately absent: both are pure
+#: functions of ``community``, and repeating them per node cost ~1.5 MB on the
+#: 25k fixture. The JS derives them from ``payload["communities"]``.
+NODE_FIELDS = (
+    "id", "label", "x", "y", "size", "community",
+    "source_file", "source_location", "file_type", "degree", "level",
+)
+#: Edge ``size`` is likewise derived — it was only ever a two-valued function of
+#: ``confidence`` (see :data:`EDGE_SIZE_EXTRACTED`).
+EDGE_FIELDS = ("source", "target", "relation", "confidence")
+#: A stub is the far end of a cross-community edge: enough to place and label the
+#: endpoint, nothing else. ``source_file``/``degree`` are omitted on purpose —
+#: they arrive with the real chunk, and a stub that pretended to have them would
+#: show a half-empty info panel as if it were complete data.
+STUB_FIELDS = ("id", "label", "x", "y", "size", "community", "level")
+#: The lazy search index: every node in the graph, so search stays whole-graph
+#: even when almost nothing is loaded (T1.6's contract). Loaded on first use of
+#: the search box rather than inlined, because at 25k nodes it is ~1 MB.
+SEARCH_FIELDS = ("id", "label", "community")
+
+#: Level-0 data is the part that stays *inline*, so it is the part that decides
+#: whether the initial payload meets PRD M1.3's <2 MB-at-100k-nodes budget. It is
+#: O(communities), and communities grow with the graph (~28 nodes each on the
+#: montrai fixture), so it gets the same positional treatment as the chunks —
+#: measured, this is a 5.6x cut of the inline JSON (654 KB -> 116 KB at 25k).
+#: A tile's id, label and colour are all derivable from its community id, so
+#: none of the three is transmitted.
+TILE_FIELDS = ("community", "x", "y", "size", "member_count")
+#: ``cu``/``cv`` are community ids, not tile node ids: the JS rebuilds
+#: ``<prefix><cid>`` itself rather than shipping the prefix 2x per edge.
+TILE_EDGE_FIELDS = ("cu", "cv", "weight", "size")
+#: Colour and label come from the palette and the community-name table.
+LEGEND_FIELDS = ("cid", "count")
+
+#: Hard ceiling on the inline tile-edge list, kept by descending weight.
+#:
+#: This is the one term in the initial payload that is not linear in the
+#: community count: two communities are joined by a tile edge whenever *any*
+#: node pair between them is, so a graph with diffuse cross-community wiring
+#: approaches O(C^2). Measured, real graphs are nowhere near it (the montrai
+#: fixture's 918 communities produce 4,256 tile edges — 1% of the complete
+#: graph's 421k), but "the budget holds unless your graph is unusual" is not a
+#: budget. 6,000 x ~20 B caps this at ~120 KB whatever the input looks like, and
+#: keeps a level-0 view that is a map rather than a hairball. The strongest
+#: connections are the ones an overview should show, hence top-by-weight.
+#: T1.9's configurable per-level edge budget should subsume this.
+LEVEL0_MAX_TILE_EDGES = 6_000
+
+#: Edge thickness by confidence, mirrored into ``meta.edge_size``.
+EDGE_SIZE_EXTRACTED = 0.6
+EDGE_SIZE_DEFAULT = 0.3
 
 
 def semantic_zoom_level(
@@ -284,16 +386,27 @@ def _community_tiles(
         weights[key] = weights.get(key, 0) + 1
 
     max_weight = max(weights.values(), default=1) or 1
+    # Heaviest first, id order as the tie-break so the truncation is stable
+    # run-to-run (5W D5 again: a tile edge should not appear and disappear
+    # between rebuilds of an unchanged graph).
+    kept = sorted(weights.items(), key=lambda item: (-item[1], item[0]))
+    total_tile_edges = len(kept)
+    kept = sorted(kept[:LEVEL0_MAX_TILE_EDGES], key=lambda item: item[0])
     tile_edges = [
         {
             "source": f"{prefix}{cu}",
             "target": f"{prefix}{cv}",
+            # The community ids the endpoints stand for. Kept alongside the
+            # rendered node ids so the wire format can ship two ints instead of
+            # two prefixed strings (T1.8).
+            "cu": cu,
+            "cv": cv,
             "weight": weight,
             "size": round(0.5 + 3.5 * math.sqrt(weight / max_weight), 2),
         }
-        for (cu, cv), weight in sorted(weights.items())
+        for (cu, cv), weight in kept
     ]
-    return tiles, tile_edges
+    return tiles, tile_edges, total_tile_edges
 
 
 def _safe_camera_ratio(ratio: float | None = None) -> float:
@@ -416,13 +529,11 @@ def _build_payload(
                 "x": round(float(position[0]), COORD_PRECISION),
                 "y": round(float(position[1]), COORD_PRECISION),
                 "size": round(size, 2),
-                "color": COMMUNITY_COLORS[cid % len(COMMUNITY_COLORS)],
                 # First-class per-node community id — this is the partition key
-                # T1.8 will chunk on. Do not fold it into a nested object.
+                # T1.8 chunks on. Do not fold it into a nested object. Colour and
+                # community name are NOT stored per node: they are functions of
+                # this id, looked up from ``payload["communities"]`` by the JS.
                 "community": cid,
-                "community_name": sanitize_label(
-                    labels_map.get(cid, f"Community {cid}")
-                ),
                 "source_file": sanitize_label(str(data.get("source_file") or "")),
                 "source_location": sanitize_label(str(data.get("source_location") or "")),
                 "file_type": data.get("file_type", ""),
@@ -450,8 +561,19 @@ def _build_payload(
                 "target": tgt,
                 "relation": sanitize_label(str(data.get("relation", ""))),
                 "confidence": sanitize_label(str(confidence)),
-                "size": 0.6 if confidence == "EXTRACTED" else 0.3,
             }
+        )
+
+    # Community colour/name table. Every cid that appears on a node or in the
+    # caller's labels gets an entry, so the renderer can colour and name a node
+    # from its `community` alone — including on graphs exported with no
+    # `community_labels` at all, where `legend` below is empty.
+    # The colour is a pure function of the id through COMMUNITY_COLORS, which
+    # the renderer gets once as `meta.palette`, so only the name is stored.
+    communities_meta = {}
+    for cid in sorted({node["community"] for node in nodes} | set(labels_map)):
+        communities_meta[str(cid)] = sanitize_label(
+            labels_map.get(cid, f"Community {cid}")
         )
 
     legend = []
@@ -487,9 +609,12 @@ def _build_payload(
 
     tiles: list[dict] = []
     tile_edges: list[dict] = []
+    total_tile_edges = 0
     prefix = _tile_prefix(node["id"] for node in nodes)
     if enabled:
-        tiles, tile_edges = _community_tiles(nodes, edges, labels_map, prefix)
+        tiles, tile_edges, total_tile_edges = _community_tiles(
+            nodes, edges, labels_map, prefix
+        )
 
     symbol_count = sum(1 for node in nodes if node["level"] == LEVEL_SYMBOL)
     max_level = LEVEL_SYMBOL if symbol_count else LEVEL_FILE
@@ -516,19 +641,215 @@ def _build_payload(
                     "1": len(nodes) - symbol_count,
                     "2": symbol_count,
                 },
+                # Emitted vs. aggregated, so a truncated overview is visible in
+                # the data rather than being a silent omission.
+                "tile_edge_count": len(tile_edges),
+                "tile_edge_total": total_tile_edges,
+                "tile_edge_cap": LEVEL0_MAX_TILE_EDGES,
             },
             # Read by the glue script instead of being hardcoded there, so the
             # regression test can assert on parsed data rather than on a regex
             # over minified JS. Guarded on both sides regardless.
             "camera_ratio": camera_ratio,
             "renderer": "sigma-v3",
+            # One copy of the community palette for the whole document: node,
+            # tile and legend colour are all `palette[cid % len(palette)]`.
+            "palette": list(COMMUNITY_COLORS),
+            # Edge thickness is a function of confidence; emitting the two values
+            # here keeps the tuning in Python instead of hardcoded in the glue.
+            "edge_size": {
+                "extracted": EDGE_SIZE_EXTRACTED,
+                "default": EDGE_SIZE_DEFAULT,
+            },
         },
         "nodes": nodes,
         "edges": edges,
         "tiles": tiles,
         "tile_edges": tile_edges,
         "legend": legend,
+        "communities": communities_meta,
     }
+
+
+# --------------------------------------------------------------------------
+# Wire encoding + per-community chunking (T1.8)
+# --------------------------------------------------------------------------
+
+
+def _encode_rows(items, fields) -> list[list]:
+    """Objects -> positional arrays ordered by ``fields``.
+
+    The single biggest payload win available (T1.5): at 72k edges the repeated
+    ``"source":``/``"target":``/``"relation":``/``"confidence":`` key names cost
+    more bytes than the values they label.
+    """
+    return [[item.get(field) for field in fields] for item in items]
+
+
+def _partition_by_community(nodes: list[dict], edges: list[dict]) -> dict[int, dict]:
+    """Split nodes/edges into one self-*renderable* bucket per community.
+
+    Self-renderable, not self-contained — the distinction is the whole point.
+    Clustering routinely puts a file's hub node and its symbols in different
+    communities (T1.7), so a bucket that held only its own nodes would lose every
+    edge crossing its boundary the moment the neighbour's chunk was not loaded:
+    an edge silently vanishing on zoom-in, which is exactly the M1.2/T1.7
+    regression T1.8 must not introduce.
+
+    So each bucket carries:
+
+    ``nodes``     its own nodes, in full.
+    ``edges``     edges with *both* endpoints inside it.
+    ``boundary``  edges with *exactly one* endpoint inside it. Such an edge lands
+                  in both of the buckets it touches, so it renders as soon as
+                  either side is loaded.
+    ``stubs``     the far endpoints of those boundary edges, reduced to
+                  :data:`STUB_FIELDS`. Enough to draw and label the endpoint;
+                  upgraded in place when the owning chunk eventually loads.
+    """
+    node_by_id = {node["id"]: node for node in nodes}
+    community_of = {node["id"]: node["community"] for node in nodes}
+
+    buckets: dict[int, dict] = {}
+
+    def bucket(cid: int) -> dict:
+        return buckets.setdefault(
+            cid, {"nodes": [], "edges": [], "boundary": [], "stub_ids": set()}
+        )
+
+    for node in nodes:
+        bucket(node["community"])["nodes"].append(node)
+
+    for edge in edges:
+        cu = community_of.get(edge["source"])
+        cv = community_of.get(edge["target"])
+        if cu is None or cv is None:  # pragma: no cover - filtered upstream
+            continue
+        if cu == cv:
+            bucket(cu)["edges"].append(edge)
+            continue
+        bucket(cu)["boundary"].append(edge)
+        bucket(cu)["stub_ids"].add(edge["target"])
+        bucket(cv)["boundary"].append(edge)
+        bucket(cv)["stub_ids"].add(edge["source"])
+
+    for cid, data in buckets.items():
+        data["stubs"] = [
+            node_by_id[nid] for nid in sorted(data.pop("stub_ids"))
+        ]
+    return buckets
+
+
+def _chunk_js(cid: int, chunk: dict) -> str:
+    """One chunk file: a JSONP-style call, not JSON.
+
+    ``fetch()`` of a sibling file fails under ``file://`` — Chrome gives every
+    ``file://`` document an opaque origin, so the sibling is cross-origin and the
+    request is blocked before it starts (T1.4 confirmed this on the real build).
+    ``<script src>`` has no such restriction, so the chunk has to *be* code. The
+    same ``</`` escaping as the inline payload is applied for good measure; it is
+    legal JavaScript inside a string literal either way.
+    """
+    return f"{CHUNK_REGISTER_FN}({int(cid)}, {_js_safe(chunk)});\n"
+
+
+def _wire_payload(payload: dict, chunked: bool) -> tuple[dict, dict[str, str]]:
+    """Convert the dict payload into what actually goes on the wire.
+
+    Returns ``(inline, files)``: ``inline`` is the JSON embedded in the HTML,
+    ``files`` maps a filename inside ``viz/`` to its JavaScript source.
+
+    When ``chunked`` is false everything stays inline (still positionally
+    encoded, so there is exactly one wire format to read on the JS side).
+    """
+    meta = dict(payload["meta"])
+    inline = {
+        "meta": meta,
+        # The decoder header. Emitted whether or not chunking is on, because the
+        # inline arrays use the same encoding as the chunks.
+        "fields": {
+            "node": list(NODE_FIELDS),
+            "edge": list(EDGE_FIELDS),
+            "stub": list(STUB_FIELDS),
+            "search": list(SEARCH_FIELDS),
+            "tile": list(TILE_FIELDS),
+            "tile_edge": list(TILE_EDGE_FIELDS),
+            "legend": list(LEGEND_FIELDS),
+        },
+        "communities": payload["communities"],
+        "tiles": _encode_rows(payload["tiles"], TILE_FIELDS),
+        "tile_edges": _encode_rows(payload["tile_edges"], TILE_EDGE_FIELDS),
+        "legend": _encode_rows(payload["legend"], LEGEND_FIELDS),
+        "nodes": [],
+        "edges": [],
+    }
+    files: dict[str, str] = {}
+
+    if not chunked:
+        meta["chunking"] = {"enabled": False, "dir": CHUNK_DIR_NAME,
+                            "communities": [], "chunk_count": 0,
+                            "search_index": None}
+        inline["nodes"] = _encode_rows(payload["nodes"], NODE_FIELDS)
+        inline["edges"] = _encode_rows(payload["edges"], EDGE_FIELDS)
+        return inline, files
+
+    buckets = _partition_by_community(payload["nodes"], payload["edges"])
+    for cid in sorted(buckets):
+        data = buckets[cid]
+        files[CHUNK_FILE_TEMPLATE.format(cid=cid)] = _chunk_js(
+            cid,
+            {
+                "nodes": _encode_rows(data["nodes"], NODE_FIELDS),
+                "edges": _encode_rows(data["edges"], EDGE_FIELDS),
+                "boundary": _encode_rows(data["boundary"], EDGE_FIELDS),
+                "stubs": _encode_rows(data["stubs"], STUB_FIELDS),
+            },
+        )
+
+    search_rows = _encode_rows(payload["nodes"], SEARCH_FIELDS)
+    files[SEARCH_INDEX_FILENAME] = (
+        f"{SEARCH_REGISTER_FN}({_js_safe(search_rows)});\n"
+    )
+
+    meta["chunking"] = {
+        "enabled": True,
+        "dir": CHUNK_DIR_NAME,
+        "file_template": CHUNK_FILE_TEMPLATE,
+        "register_fn": CHUNK_REGISTER_FN,
+        "search_register_fn": SEARCH_REGISTER_FN,
+        "search_index": SEARCH_INDEX_FILENAME,
+        "communities": sorted(buckets),
+        "chunk_count": len(buckets),
+    }
+    return inline, files
+
+
+def _write_chunk_files(output_path: str, files: dict[str, str]) -> Path:
+    """Write ``viz/`` beside the HTML, sweeping stale chunks from earlier runs.
+
+    A previous export of a bigger graph leaves ``chunk_<cid>.js`` files for
+    communities that no longer exist; left in place they would be dead weight at
+    best and — after a re-clustering that reuses the id — a chunk decoded against
+    a stale ``fields`` header at worst. The sweep is scoped to the two filename
+    shapes this module writes, so nothing else in ``viz/`` is touched.
+    """
+    chunk_dir = Path(output_path).parent / CHUNK_DIR_NAME
+    if chunk_dir.exists():
+        stale = list(chunk_dir.glob("chunk_*.js"))
+        index = chunk_dir / SEARCH_INDEX_FILENAME
+        if index.exists():
+            stale.append(index)
+        for path in stale:
+            try:
+                path.unlink()
+            except OSError:  # pragma: no cover - permissions, not a code path
+                pass
+    if not files:
+        return chunk_dir
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        (chunk_dir / name).write_text(content, encoding="utf-8")  # nosec
+    return chunk_dir
 
 
 def _styles() -> str:
@@ -627,6 +948,8 @@ def _glue_script(camera_ratio: float) -> str:
     constant apart from the fallback ratio, so it stays greppable and diffable.
     """
     fallback_ratio = repr(_safe_camera_ratio(camera_ratio))
+    register_fn = CHUNK_REGISTER_FN
+    search_register_fn = SEARCH_REGISTER_FN
     return f"""<script>
 (function () {{
   'use strict';
@@ -656,25 +979,86 @@ def _glue_script(camera_ratio: float) -> str:
     var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
     var DATA = JSON.parse(document.getElementById('graph-data').textContent);
 
+    // ---------------------------------------------------------------------
+    // T1.8 wire format. Nodes/edges/stubs arrive as positional arrays ordered
+    // by DATA.fields — the repeated JSON key names were ~6 MB of the 25k
+    // fixture's 20 MB (T1.5). Colour and community name are not transmitted per
+    // node at all; they are functions of `community`, resolved through COMM.
+    // ---------------------------------------------------------------------
+    var FIELDS = DATA.fields || {{}};
+    var COMM = DATA.communities || {{}};
+    var PALETTE = (DATA.meta && DATA.meta.palette) || ['#4E79A7'];
+    var EDGE_SIZE = (DATA.meta && DATA.meta.edge_size) || {{ extracted: 0.6, default: 0.3 }};
+
+    function rowsToObjects(rows, fields) {{
+      var out = new Array(rows.length), k, j, row, obj;
+      for (k = 0; k < rows.length; k++) {{
+        row = rows[k];
+        obj = {{}};
+        for (j = 0; j < fields.length; j++) obj[fields[j]] = row[j];
+        out[k] = obj;
+      }}
+      return out;
+    }}
+    // Colour and name are functions of the community id, not per-node data.
+    // Mirrors exporters/base.COMMUNITY_COLORS indexing exactly (the double
+    // modulo only guards a hypothetical negative id).
+    function commColor(cid) {{
+      return PALETTE[((Number(cid) % PALETTE.length) + PALETTE.length) % PALETTE.length];
+    }}
+    function commName(cid) {{
+      var name = COMM[cid];
+      return name === undefined ? ('Community ' + cid) : name;
+    }}
+
     var graph = new graphology.Graph({{ type: 'mixed', multi: false }});
     var i, n, e;
-    for (i = 0; i < DATA.nodes.length; i++) {{
-      n = DATA.nodes[i];
-      graph.addNode(n.id, {{
-        label: n.label, x: n.x, y: n.y, size: n.size, color: n.color,
-        community: n.community, community_name: n.community_name,
-        source_file: n.source_file, source_location: n.source_location,
-        file_type: n.file_type, degree: n.degree, level: n.level
+
+    function nodeAttrs(o) {{
+      return {{
+        label: o.label, x: o.x, y: o.y, size: o.size, color: commColor(o.community),
+        community: o.community, community_name: commName(o.community),
+        source_file: o.source_file || '', source_location: o.source_location || '',
+        file_type: o.file_type || '', degree: o.degree || 0, level: o.level,
+        isStub: false
+      }};
+    }}
+    // A real node always wins over a stub of the same id: this is how a chunk
+    // arriving later upgrades a boundary stub in place rather than duplicating
+    // it or leaving a half-empty info panel behind.
+    function addFullNode(o) {{
+      if (graph.hasNode(o.id)) graph.mergeNodeAttributes(o.id, nodeAttrs(o));
+      else graph.addNode(o.id, nodeAttrs(o));
+    }}
+    // The far end of a cross-community edge, drawn from a chunk that does not
+    // own it. Never overwrites anything already present.
+    function addStubNode(o) {{
+      if (graph.hasNode(o.id)) return;
+      graph.addNode(o.id, {{
+        label: o.label, x: o.x, y: o.y, size: o.size, color: commColor(o.community),
+        community: o.community, community_name: commName(o.community),
+        source_file: '', source_location: '', file_type: '', degree: 0,
+        level: o.level, isStub: true
       }});
     }}
-    for (i = 0; i < DATA.edges.length; i++) {{
-      e = DATA.edges[i];
-      // mergeEdge, not addEdge: parallel/duplicate pairs collapse instead of
-      // throwing and aborting the whole render.
-      graph.mergeEdge(e.source, e.target, {{
-        size: e.size, color: '#2f3350', relation: e.relation, confidence: e.confidence
+    function addEdgeObj(o) {{
+      // Both endpoints are guaranteed present within a chunk (its own nodes plus
+      // a stub for every remote boundary endpoint), but a defensive check beats
+      // graphology throwing and blanking the canvas mid-load.
+      if (!graph.hasNode(o.source) || !graph.hasNode(o.target)) return;
+      // mergeEdge, not addEdge: a boundary edge is shipped in BOTH of the chunks
+      // it touches, so the second copy must collapse rather than throw.
+      graph.mergeEdge(o.source, o.target, {{
+        size: o.confidence === 'EXTRACTED' ? EDGE_SIZE.extracted : EDGE_SIZE.default,
+        color: '#2f3350', relation: o.relation, confidence: o.confidence
       }});
     }}
+
+    // Inline nodes/edges: the whole graph when chunking is off, empty when on.
+    var inlineNodes = rowsToObjects(DATA.nodes || [], FIELDS.node || []);
+    for (i = 0; i < inlineNodes.length; i++) addFullNode(inlineNodes[i]);
+    var inlineEdges = rowsToObjects(DATA.edges || [], FIELDS.edge || []);
+    for (i = 0; i < inlineEdges.length; i++) addEdgeObj(inlineEdges[i]);
 
     // ---------------------------------------------------------------------
     // T1.7 semantic zoom — level-0 community tiles live in the SAME graphology
@@ -685,7 +1069,16 @@ def _glue_script(camera_ratio: float) -> str:
     // cannot move anything already on screen.
     // ---------------------------------------------------------------------
     var SZ = (DATA.meta && DATA.meta.semantic_zoom) || {{ enabled: false }};
-    var tiles = DATA.tiles || [];
+    // Tile id/label/colour are all derived from the community id — see
+    // TILE_FIELDS in webgl_html.py for why none of the three is transmitted.
+    var TILE_PREFIX = SZ.tile_prefix || '__community:';
+    function tileId(cid) {{ return TILE_PREFIX + cid; }}
+    var tiles = rowsToObjects(DATA.tiles || [], FIELDS.tile || []);
+    for (i = 0; i < tiles.length; i++) {{
+      tiles[i].id = tileId(tiles[i].community);
+      tiles[i].label = commName(tiles[i].community);
+      tiles[i].color = commColor(tiles[i].community);
+    }}
     if (SZ.enabled) {{
       for (i = 0; i < tiles.length; i++) {{
         n = tiles[i];
@@ -695,13 +1088,19 @@ def _glue_script(camera_ratio: float) -> str:
           member_count: n.member_count, isTile: true, level: 0
         }});
       }}
-      var tileEdges = DATA.tile_edges || [];
+      var tileEdges = rowsToObjects(DATA.tile_edges || [], FIELDS.tile_edge || []);
       for (i = 0; i < tileEdges.length; i++) {{
         e = tileEdges[i];
-        graph.mergeEdge(e.source, e.target, {{
+        graph.mergeEdge(tileId(e.cu), tileId(e.cv), {{
           size: e.size, color: '#39406b', weight: e.weight, isTile: true
         }});
       }}
+    }}
+
+    var LEGEND = rowsToObjects(DATA.legend || [], FIELDS.legend || []);
+    for (i = 0; i < LEGEND.length; i++) {{
+      LEGEND[i].color = commColor(LEGEND[i].cid);
+      LEGEND[i].label = commName(LEGEND[i].cid);
     }}
 
     var renderer = new Sigma(graph, document.getElementById('graph'), {{
@@ -751,6 +1150,131 @@ def _glue_script(camera_ratio: float) -> str:
     var currentLevel = SZ.enabled ? (SZ.initial_level || 0) : (SZ.max_level || 2);
     var expanded = new Set();
 
+    // -----------------------------------------------------------------------
+    // T1.8 chunk loading.
+    //
+    // Only level-0 data ships inside this file. A community's nodes and edges
+    // live in viz/chunk_<cid>.js and are pulled in by injecting a script tag
+    // with a src — deliberately NOT the fetch API, which Chrome refuses across
+    // file:// siblings (opaque origin => cross-origin). Each chunk file calls
+    // SPRAWL_REGISTER_CHUNK below, so a chunk can never land before its handler.
+    // -----------------------------------------------------------------------
+    var CH = (DATA.meta && DATA.meta.chunking) || {{ enabled: false }};
+    var chunkAvailable = new Set(CH.communities || []);
+    var chunkLoaded = new Set();
+    var chunkPending = new Set();
+    var chunkFailed = new Set();
+    var chunkWaiters = {{}};
+
+    function chunkUrl(cid) {{
+      return CH.dir + '/' + String(CH.file_template).replace('{{cid}}', String(cid));
+    }}
+
+    function applyChunk(chunk) {{
+      var objs, k;
+      // Own nodes first, so a stub shipped by a neighbour is upgraded rather
+      // than the other way round.
+      objs = rowsToObjects(chunk.nodes || [], FIELDS.node || []);
+      for (k = 0; k < objs.length; k++) addFullNode(objs[k]);
+      objs = rowsToObjects(chunk.stubs || [], FIELDS.stub || []);
+      for (k = 0; k < objs.length; k++) addStubNode(objs[k]);
+      objs = rowsToObjects(chunk.edges || [], FIELDS.edge || []);
+      for (k = 0; k < objs.length; k++) addEdgeObj(objs[k]);
+      objs = rowsToObjects(chunk.boundary || [], FIELDS.edge || []);
+      for (k = 0; k < objs.length; k++) addEdgeObj(objs[k]);
+    }}
+
+    window.{register_fn} = function (cid, chunk) {{
+      cid = Number(cid);
+      chunkPending.delete(cid);
+      if (chunkLoaded.has(cid)) return;
+      chunkLoaded.add(cid);
+      try {{
+        applyChunk(chunk);
+      }} catch (err) {{
+        chunkFailed.add(cid);
+      }}
+      var waiters = chunkWaiters[cid] || [];
+      chunkWaiters[cid] = [];
+      renderer.refresh();
+      for (var k = 0; k < waiters.length; k++) {{
+        try {{ waiters[k](); }} catch (err) {{ /* one waiter must not kill the rest */ }}
+      }}
+    }};
+
+    // Loads community `cid` if it is not already here, then calls `cb`. Calling
+    // it for an already-loaded or non-existent community is a synchronous no-op,
+    // so callers never need to know whether chunking is on.
+    function ensureChunk(cid, cb) {{
+      cid = Number(cid);
+      if (!CH.enabled || chunkLoaded.has(cid) || !chunkAvailable.has(cid)) {{
+        if (cb) cb();
+        return;
+      }}
+      if (cb) {{
+        if (!chunkWaiters[cid]) chunkWaiters[cid] = [];
+        chunkWaiters[cid].push(cb);
+      }}
+      if (chunkPending.has(cid)) return;
+      chunkPending.add(cid);
+      chunkFailed.delete(cid);
+      var el = document.createElement('script');
+      el.src = chunkUrl(cid);
+      el.async = true;
+      el.onerror = function () {{
+        chunkPending.delete(cid);
+        chunkFailed.add(cid);
+        // Waiters are dropped, not run: they exist to act on data that is not
+        // coming. The tile label and the info panel report the failure instead
+        // of spinning forever.
+        chunkWaiters[cid] = [];
+        if (selectedTile === tileId(cid)) showTileInfo(selectedTile);
+        renderer.refresh();
+      }};
+      document.head.appendChild(el);
+      // Immediate repaint so the tile picks up its "loading..." label instead of
+      // the click looking dead while the file is in flight.
+      renderer.refresh();
+    }}
+
+    // Anything whose tile is on (or near) screen gets its chunk, so panning at
+    // level 1 fills in as you go. The half-viewport margin covers communities
+    // whose centroid is just off-screen while their members are not.
+    function ensureVisibleChunks() {{
+      if (!CH.enabled || !tiles.length) return;
+      var dims = renderer.getDimensions();
+      var mx = dims.width * 0.5, my = dims.height * 0.5, t, p;
+      for (var k = 0; k < tiles.length; k++) {{
+        t = tiles[k];
+        if (chunkLoaded.has(t.community) || chunkPending.has(t.community)) continue;
+        if (hiddenCommunities && hiddenCommunities.has(t.community)) continue;
+        p = renderer.graphToViewport({{ x: t.x, y: t.y }});
+        if (p.x >= -mx && p.x <= dims.width + mx &&
+            p.y >= -my && p.y <= dims.height + my) {{
+          ensureChunk(t.community);
+        }}
+      }}
+    }}
+
+    var chunkSweepTimer = null;
+    function scheduleChunkSweep() {{
+      if (!CH.enabled || chunkSweepTimer) return;
+      chunkSweepTimer = setTimeout(function () {{
+        chunkSweepTimer = null;
+        // Level 0 is the tile view: it needs no chunk at all, which is what
+        // keeps the initial payload small.
+        if (currentLevel >= 1) ensureVisibleChunks();
+      }}, 120);
+    }}
+
+    // Defensive: chunking without semantic zoom would leave the graph empty with
+    // nothing to trigger a load. The exporter never emits that combination, but
+    // a hand-edited payload must degrade to "load everything", not to a blank
+    // canvas.
+    if (CH.enabled && !SZ.enabled) {{
+      (CH.communities || []).forEach(function (cid) {{ ensureChunk(cid); }});
+    }}
+
     // Mirror of webgl_html.semantic_zoom_level() — the Python reference
     // implementation that the tests pin. Constants come from SZ, never from
     // literals here, so the tuning lives in exactly one place.
@@ -778,7 +1302,16 @@ def _glue_script(camera_ratio: float) -> str:
       if (nodeId === selectedNode) return true;
       if (searchMatches && searchMatches.has(nodeId)) return true;
       var lvl = levelOf(data.community);
-      if (data.isTile) return lvl === 0;
+      if (data.isTile) {{
+        // A tile normally belongs to level 0 only, but it survives past that
+        // while its chunk is in flight (or failed): it is the loading indicator,
+        // and it sits exactly where the missing detail will appear.
+        return lvl === 0 ||
+          chunkPending.has(data.community) || chunkFailed.has(data.community);
+      }}
+      // Stubs obey the same rule as the real node they stand in for, so a
+      // partially-loaded graph draws its cross-community edges exactly the way
+      // a fully-loaded one does — never a vanished edge (T1.7 finding).
       return data.level <= lvl;
     }}
 
@@ -786,12 +1319,14 @@ def _glue_script(camera_ratio: float) -> str:
       if (next === currentLevel) return;
       currentLevel = next;
       updateZoomHud();
+      scheduleChunkSweep();
       renderer.refresh();
     }}
 
     camera.on('updated', function (state) {{
       if (state.ratio === 1) camera.setState({{ ratio: 1.0000001 }});
       if (SZ.enabled) applyLevel(levelForRatio(state.ratio, currentLevel));
+      scheduleChunkSweep();
     }});
 
     // -----------------------------------------------------------------------
@@ -800,6 +1335,9 @@ def _glue_script(camera_ratio: float) -> str:
     // hide/highlight is purely a render-time concern and never touches DATA.
     // -----------------------------------------------------------------------
     var selectedNode = null;
+    // The tile whose info panel is currently open, if any — so a chunk landing
+    // can refresh the panel it is described in rather than leaving it stale.
+    var selectedTile = null;
     var searchMatches = null; // Set<nodeId> | null (null == no active search)
     var hiddenCommunities = new Set();
 
@@ -829,7 +1367,9 @@ def _glue_script(camera_ratio: float) -> str:
       var sourceText = a.source_file || '-';
       if (a.source_location) sourceText += ':' + a.source_location;
 
-      [['Type', a.file_type || 'unknown'],
+      // A stub carries only id/label/position — its real fields arrive with its
+      // own chunk. Say so rather than rendering "unknown" as if it were known.
+      [['Type', a.isStub ? '(loading full record...)' : (a.file_type || 'unknown')],
        ['Community', a.community_name],
        ['Source', sourceText],
        ['Degree', a.degree]].forEach(function (pair) {{
@@ -864,14 +1404,15 @@ def _glue_script(camera_ratio: float) -> str:
       }}
 
       selectedNode = nodeId;
+      selectedTile = null;
       renderer.refresh();
     }}
 
     // The level-0 counterpart of showInfo: a tile stands for a whole community,
     // so it gets member/edge counts instead of a source location. Same
     // createElement/textContent discipline — the label is graph-derived.
-    function showTileInfo(tileId) {{
-      var a = graph.getNodeAttributes(tileId);
+    function showTileInfo(tid) {{
+      var a = graph.getNodeAttributes(tid);
       if (!a) return;
       infoEl.textContent = '';
 
@@ -882,9 +1423,14 @@ def _glue_script(camera_ratio: float) -> str:
       nameRow.appendChild(b);
       infoEl.appendChild(nameRow);
 
+      var loadState = !CH.enabled || chunkLoaded.has(a.community) ? 'loaded'
+        : (chunkFailed.has(a.community) ? 'failed to load'
+          : (chunkPending.has(a.community) ? 'loading...' : 'not loaded yet'));
+
       [['Type', 'community region'],
        ['Members', a.member_count],
-       ['Neighbor regions', graph.neighbors(tileId).length]].forEach(function (pair) {{
+       ['Detail', loadState],
+       ['Neighbor regions', graph.neighbors(tid).length]].forEach(function (pair) {{
         var row = document.createElement('div');
         row.className = 'field';
         row.textContent = pair[0] + ': ' + pair[1];
@@ -892,6 +1438,7 @@ def _glue_script(camera_ratio: float) -> str:
       }});
 
       selectedNode = null;
+      selectedTile = tid;
     }}
 
     // Neighbor links use a data attribute + one delegated listener, mirroring
@@ -908,6 +1455,12 @@ def _glue_script(camera_ratio: float) -> str:
     // and opens its info panel.
     function goToNode(nodeId) {{
       var display = renderer.getNodeDisplayData(nodeId);
+      if (!display) {{
+        // A node added by a chunk that landed microseconds ago has no display
+        // data until Sigma reprocesses. One refresh, one retry, then give up.
+        renderer.refresh();
+        display = renderer.getNodeDisplayData(nodeId);
+      }}
       if (!display) return;
       // Reveal on the way in: a search hit three levels down must not land the
       // camera on a node the level rule is still hiding. Expanding its
@@ -935,9 +1488,29 @@ def _glue_script(camera_ratio: float) -> str:
     // region", and it should leave the neighbouring regions as tiles for
     // context rather than exploding the whole graph. Explode-everything is what
     // the wheel does — two affordances, two outcomes.
+    // Two steps because the community's nodes may not be here yet: ask for the
+    // chunk (which paints the tile as "loading..." immediately), then frame the
+    // region once it has arrived. Already-loaded communities take the callback
+    // synchronously, so nothing changes for the non-chunked path.
     function zoomIntoCommunity(cid) {{
+      expanded.add(cid);
+      updateZoomHud();
+      var tid = tileId(cid);
+      ensureChunk(cid, function () {{
+        frameCommunity(cid);
+        // Repaint the panel if it is still showing this tile, so "Detail:
+        // loading..." becomes "loaded" instead of lying until the next click.
+        if (selectedTile === tid) showTileInfo(tid);
+      }});
+      // ... and repaint it now too, so the state it reports is post-request.
+      // (For an already-loaded community the callback above ran synchronously
+      // and this is a harmless second identical render.)
+      if (selectedTile === tid) showTileInfo(tid);
+    }}
+
+    function frameCommunity(cid) {{
       var members = graph.filterNodes(function (nid, data) {{
-        return !data.isTile && data.community === cid;
+        return !data.isTile && !data.isStub && data.community === cid;
       }});
       var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       members.forEach(function (nid) {{
@@ -948,8 +1521,6 @@ def _glue_script(camera_ratio: float) -> str:
         if (d.y < minY) minY = d.y;
         if (d.y > maxY) maxY = d.y;
       }});
-      expanded.add(cid);
-      updateZoomHud();
       renderer.refresh();
       if (!isFinite(minX)) return;
       var span = Math.max(maxX - minX, maxY - minY, 0.01) * 1.25;
@@ -971,12 +1542,22 @@ def _glue_script(camera_ratio: float) -> str:
         zoomIntoCommunity(attrs.community);
         return;
       }}
+      // Clicking the far end of a cross-community edge is a request for that
+      // community: pull its chunk, then show the real record rather than the
+      // stub's placeholder fields.
+      if (attrs && attrs.isStub) {{
+        var stubId = ev.node, stubCid = attrs.community;
+        showInfo(stubId);
+        ensureChunk(stubCid, function () {{ showInfo(stubId); }});
+        return;
+      }}
       showInfo(ev.node);
     }});
     renderer.on('enterNode', function () {{ document.body.style.cursor = 'pointer'; }});
     renderer.on('leaveNode', function () {{ document.body.style.cursor = 'default'; }});
     renderer.on('clickStage', function () {{
       selectedNode = null;
+      selectedTile = null;
       renderer.refresh();
     }});
 
@@ -988,6 +1569,58 @@ def _glue_script(camera_ratio: float) -> str:
     var searchInput = document.getElementById('search');
     var searchResults = document.getElementById('search-results');
 
+    // -------------------------------------------------------------------
+    // Search index. Search spans EVERY node in the graph, loaded or not — the
+    // contract T1.6 established and T1.8 must not quietly narrow. At 25k nodes
+    // an inline id+label table is ~1 MB, so it ships as one more lazy chunk
+    // (viz/search_index.js) pulled on first use of the box. Until it lands the
+    // dropdown says so instead of returning a truthful-looking empty result.
+    // -------------------------------------------------------------------
+    var SEARCH_ROWS = null;
+    var searchIndexPending = false;
+    var searchIndexWaiters = [];
+
+    window.{search_register_fn} = function (rows) {{
+      SEARCH_ROWS = rowsToObjects(rows || [], FIELDS.search || []);
+      searchIndexPending = false;
+      var waiters = searchIndexWaiters;
+      searchIndexWaiters = [];
+      for (var k = 0; k < waiters.length; k++) {{
+        try {{ waiters[k](); }} catch (err) {{ /* keep the rest alive */ }}
+      }}
+    }};
+
+    function ensureSearchIndex(cb) {{
+      if (SEARCH_ROWS) {{ if (cb) cb(); return; }}
+      if (!CH.enabled || !CH.search_index) {{
+        // Not chunked: every node is already inline, so the index is free.
+        SEARCH_ROWS = inlineNodes;
+        if (cb) cb();
+        return;
+      }}
+      if (cb) searchIndexWaiters.push(cb);
+      if (searchIndexPending) return;
+      searchIndexPending = true;
+      var el = document.createElement('script');
+      el.src = CH.dir + '/' + CH.search_index;
+      el.async = true;
+      el.onerror = function () {{
+        searchIndexPending = false;
+        // Degrade to what is loaded rather than to nothing, and stay honest
+        // about it in the dropdown (renderSearch's footer).
+        SEARCH_ROWS = [];
+        graph.forEachNode(function (nid, data) {{
+          if (!data.isTile) SEARCH_ROWS.push({{ id: nid, label: data.label, community: data.community }});
+        }});
+        var waiters = searchIndexWaiters;
+        searchIndexWaiters = [];
+        for (var k = 0; k < waiters.length; k++) waiters[k]();
+      }};
+      document.head.appendChild(el);
+    }}
+    // Warm it on focus so the first keystroke is usually instant.
+    searchInput.addEventListener('focus', function () {{ ensureSearchIndex(); }});
+
     function clearSearch() {{
       searchInput.value = '';
       searchResults.textContent = '';
@@ -996,17 +1629,34 @@ def _glue_script(camera_ratio: float) -> str:
       renderer.refresh();
     }}
 
-    searchInput.addEventListener('input', function () {{
-      var q = searchInput.value.toLowerCase().trim();
+    function searchNotice(text) {{
       searchResults.textContent = '';
+      var el = document.createElement('div');
+      el.className = 'search-item';
+      el.style.color = '#666';
+      el.style.fontStyle = 'italic';
+      el.textContent = text;
+      searchResults.appendChild(el);
+      searchResults.style.display = 'block';
+    }}
+
+    function renderSearch() {{
+      var q = searchInput.value.toLowerCase().trim();
       if (!q) {{
+        searchResults.textContent = '';
         searchResults.style.display = 'none';
         searchMatches = null;
         renderer.refresh();
         return;
       }}
-      var matches = DATA.nodes.filter(function (n) {{
-        return n.label.toLowerCase().indexOf(q) !== -1;
+      if (!SEARCH_ROWS) {{
+        searchNotice('Loading search index...');
+        ensureSearchIndex(renderSearch);
+        return;
+      }}
+      searchResults.textContent = '';
+      var matches = SEARCH_ROWS.filter(function (n) {{
+        return String(n.label).toLowerCase().indexOf(q) !== -1;
       }}).slice(0, 20);
       searchMatches = new Set(matches.map(function (n) {{ return n.id; }}));
       renderer.refresh();
@@ -1019,15 +1669,19 @@ def _glue_script(camera_ratio: float) -> str:
         var el = document.createElement('div');
         el.className = 'search-item';
         el.textContent = n.label;
-        el.style.borderLeft = '3px solid ' + n.color;
+        el.style.borderLeft = '3px solid ' + commColor(n.community);
         el.style.paddingLeft = '8px';
         el.addEventListener('click', function () {{
-          goToNode(n.id);
+          // The hit may live in a community that has never been loaded; pull it
+          // first so the camera lands on a real node, not on nothing.
+          ensureChunk(n.community, function () {{ goToNode(n.id); }});
           clearSearch();
         }});
         searchResults.appendChild(el);
       }});
-    }});
+    }}
+
+    searchInput.addEventListener('input', renderSearch);
     document.addEventListener('click', function (e) {{
       if (!searchResults.contains(e.target) && e.target !== searchInput) {{
         searchResults.style.display = 'none';
@@ -1044,13 +1698,13 @@ def _glue_script(camera_ratio: float) -> str:
     var selectAllCb = document.getElementById('select-all-cb');
 
     function updateSelectAllState() {{
-      var total = DATA.legend.length;
+      var total = LEGEND.length;
       var hidden = hiddenCommunities.size;
       selectAllCb.checked = hidden === 0;
       selectAllCb.indeterminate = hidden > 0 && hidden < total;
     }}
 
-    DATA.legend.forEach(function (c) {{
+    LEGEND.forEach(function (c) {{
       var item = document.createElement('div');
       item.className = 'legend-item';
 
@@ -1105,7 +1759,7 @@ def _glue_script(camera_ratio: float) -> str:
       document.querySelectorAll('.legend-cb').forEach(function (cb) {{
         cb.checked = !hide;
       }});
-      DATA.legend.forEach(function (c) {{
+      LEGEND.forEach(function (c) {{
         if (hide) hiddenCommunities.add(c.cid); else hiddenCommunities.delete(c.cid);
       }});
       updateSelectAllState();
@@ -1129,6 +1783,10 @@ def _glue_script(camera_ratio: float) -> str:
         // naming the regions is the entire point of level 0.
         res.forceLabel = true;
         res.zIndex = 1;
+        // T1.8 loading UX: the tile IS the progress indicator, in place, where
+        // the detail is about to appear. Beats a dead click.
+        if (chunkPending.has(data.community)) res.label = data.label + ' (loading...)';
+        else if (chunkFailed.has(data.community)) res.label = data.label + ' (load failed)';
         return res;
       }}
       if (searchMatches) {{
@@ -1196,10 +1854,19 @@ def _glue_script(camera_ratio: float) -> str:
       if (firstFrame === null) {{
         firstFrame = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
         if (loadingEl) loadingEl.classList.add('hidden');
-        window.SPRAWL.firstRenderMs = firstFrame;
-        window.SPRAWL.ready = true;
       }}
+      // T1.8 added synchronous renderer.refresh() calls (chunk requests) that
+      // could in principle run before window.SPRAWL exists a few lines below.
+      // Guarded here and re-armed after the assignment, so `ready` flips
+      // exactly once either way rather than a TypeError blanking the render.
+      markReady();
     }});
+
+    function markReady() {{
+      if (firstFrame === null || !window.SPRAWL || window.SPRAWL.ready) return;
+      window.SPRAWL.firstRenderMs = firstFrame;
+      window.SPRAWL.ready = true;
+    }}
 
     // T1.10's heat overlay hook lands in the reducers above (extend, don't
     // duplicate). window.SPRAWL is the test/automation surface for T1.6.
@@ -1208,6 +1875,29 @@ def _glue_script(camera_ratio: float) -> str:
       esc: esc, showInfo: showInfo, goToNode: goToNode, ready: false, firstRenderMs: null,
       levelForRatio: levelForRatio, zoomIntoCommunity: zoomIntoCommunity,
       isVisible: isVisible,
+      // T1.8 chunk surface — what a browser test needs to prove lazy loading
+      // actually happened rather than everything having shipped inline.
+      chunks: {{
+        config: CH,
+        url: chunkUrl,
+        ensure: ensureChunk,
+        ensureVisible: ensureVisibleChunks,
+        ensureSearchIndex: ensureSearchIndex,
+        get loaded() {{ return chunkLoaded; }},
+        get pending() {{ return chunkPending; }},
+        get failed() {{ return chunkFailed; }},
+        get available() {{ return chunkAvailable; }},
+        get searchRows() {{ return SEARCH_ROWS; }},
+        counts: function () {{
+          var out = {{ nodes: 0, stubs: 0, edges: graph.size, tiles: 0 }};
+          graph.forEachNode(function (nid, data) {{
+            if (data.isTile) out.tiles++;
+            else if (data.isStub) out.stubs++;
+            else out.nodes++;
+          }});
+          return out;
+        }}
+      }},
       // Counts what is actually on the canvas right now — the assertion surface
       // a browser test needs to tell "level 0" from "level 1 that looks empty".
       visibleCounts: function () {{
@@ -1229,6 +1919,7 @@ def _glue_script(camera_ratio: float) -> str:
         get semanticZoom() {{ return SZ; }}
       }}
     }};
+    markReady();  // in case the first frame beat this assignment
   }} catch (err) {{
     fail(err);
   }}
@@ -1246,12 +1937,17 @@ def to_webgl_html(
     camera_ratio: float | None = None,
     verbose: bool = True,
     semantic_zoom: bool | None = None,
+    chunked: bool | None = None,
 ) -> None:
-    """Write a single self-contained WebGL visualization of ``G``.
+    """Write a WebGL visualization of ``G`` (plus its lazy chunks, if any).
 
-    The output is one ``.html`` file with both JS bundles and the whole graph
-    payload inlined: double-click it in Finder and it renders, with no server,
-    no CDN and no build step.
+    The ``.html`` file carries both JS bundles inline, so it renders by
+    double-click from Finder with no server, no CDN and no build step. Above the
+    semantic-zoom threshold it also writes a sibling ``viz/`` directory holding
+    one ``chunk_<cid>.js`` per community plus ``search_index.js``; the HTML pulls
+    those in on demand via injected ``<script src>`` tags, which is the one
+    sibling-file mechanism that survives ``file://`` (T1.4: ``fetch()`` does
+    not). Keep the two together when moving the output.
 
     Args:
         G: the graph. Nodes carrying ``x``/``y`` (written by
@@ -1272,6 +1968,11 @@ def to_webgl_html(
             (default) decides from the graph: on above
             :data:`SEMANTIC_ZOOM_MIN_NODES` nodes with at least
             :data:`SEMANTIC_ZOOM_MIN_COMMUNITIES` communities.
+        chunked: force per-community chunk files on or off. ``None`` (default)
+            follows semantic zoom, which is the only thing that makes chunking
+            safe: level 0 is what stands in for a community whose detail has not
+            been fetched. Forcing it on without tiles is honoured but degrades to
+            loading every chunk immediately.
     """
     del node_limit  # documented no-op; see the docstring
 
@@ -1280,6 +1981,11 @@ def to_webgl_html(
         G, communities, community_labels, member_counts, ratio, verbose,
         semantic_zoom=semantic_zoom,
     )
+
+    zoom_enabled = bool(payload["meta"]["semantic_zoom"]["enabled"])
+    do_chunk = zoom_enabled if chunked is None else bool(chunked)
+    inline, chunk_files = _wire_payload(payload, do_chunk)
+    _write_chunk_files(output_path, chunk_files)
 
     title = _html.escape(sanitize_label(str(output_path)))
     stats = (
@@ -1325,7 +2031,7 @@ def to_webgl_html(
   </div>
   <div id="stats">{stats}</div>
 </div>
-<script type="application/json" id="graph-data">{_js_safe(payload)}</script>
+<script type="application/json" id="graph-data">{_js_safe(inline)}</script>
 <script>{_read_bundle(GRAPHOLOGY_BUNDLE)}</script>
 <script>{_read_bundle(SIGMA_BUNDLE)}</script>
 {GLUE_START_MARKER}

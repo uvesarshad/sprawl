@@ -15,6 +15,16 @@ Covers the four things that can silently break this exporter:
    (spatial memory, 5W D5), carry the same community colours as the nodes they
    replace, and stay out of the way entirely on graphs small enough to render
    whole.
+6. **Chunked payload (T1.8).** Only level-0 data is inline; per-community detail
+   lives in ``viz/chunk_<cid>.js`` and is pulled in with injected ``<script
+   src>`` tags (``fetch()`` cannot cross ``file://`` siblings). The wire format
+   is positional, and a chunk must carry the boundary edges + stubs that keep a
+   cross-community edge from vanishing when only one side is loaded.
+
+Most assertions below read a *decoded* payload: :func:`_payload` reverses the
+positional encoding and :func:`_full_payload` additionally reassembles the chunk
+files, so both return the plain-dict shape the exporter builds internally. That
+decoder is the round-trip test — anything the encoder drops, it fails to restore.
 """
 from __future__ import annotations
 
@@ -30,7 +40,11 @@ from graphify.build import build_from_json
 from graphify.exporters import webgl_html
 from graphify.exporters.webgl_html import (
     CAMERA_RATIO_NUDGE,
+    CHUNK_DIR_NAME,
+    CHUNK_FILE_TEMPLATE,
+    CHUNK_REGISTER_FN,
     DEFAULT_CAMERA_RATIO,
+    EDGE_FIELDS,
     FORBIDDEN_CAMERA_RATIO,
     GLUE_END_MARKER,
     GLUE_START_MARKER,
@@ -39,12 +53,17 @@ from graphify.exporters.webgl_html import (
     LEVEL1_MAX_RATIO,
     LEVEL_FILE,
     LEVEL_SYMBOL,
+    NODE_FIELDS,
+    SEARCH_INDEX_FILENAME,
+    SEARCH_REGISTER_FN,
     SEMANTIC_ZOOM_MIN_NODES,
     SIGMA_BUNDLE,
+    STUB_FIELDS,
     TILE_MAX_SIZE,
     TILE_MIN_SIZE,
     ZOOM_HYSTERESIS,
     _node_zoom_levels,
+    _partition_by_community,
     _safe_camera_ratio,
     _tile_prefix,
     semantic_zoom_level,
@@ -84,11 +103,126 @@ def _load_fixture(path: Path):
     return G, communities, labels
 
 
-def _payload(html: str) -> dict:
-    """Parse the embedded JSON blob back out of the emitted document."""
+_CHUNK_CALL_RE = re.compile(
+    rf"^{CHUNK_REGISTER_FN}\((\d+),\s*(.*)\);\s*$", re.DOTALL
+)
+_SEARCH_CALL_RE = re.compile(rf"^{SEARCH_REGISTER_FN}\((.*)\);\s*$", re.DOTALL)
+
+
+def _wire(html: str) -> dict:
+    """The raw embedded JSON, exactly as it sits on disk."""
     match = _DATA_BLOCK_RE.search(html)
     assert match, "no <script type=application/json id=graph-data> block found"
     return json.loads(match.group(1))
+
+
+def _rows(rows, fields) -> list[dict]:
+    return [dict(zip(fields, row)) for row in rows]
+
+
+def _read_chunks(chunk_dir: Path) -> dict[int, dict]:
+    """Parse every ``chunk_<cid>.js`` back into ``{cid: chunk}``.
+
+    Doubles as a format assertion: each file must be exactly one JSONP call, so
+    a chunk that is not loadable by a plain ``<script src>`` fails here.
+    """
+    chunks: dict[int, dict] = {}
+    for path in sorted(chunk_dir.glob("chunk_*.js")):
+        match = _CHUNK_CALL_RE.match(path.read_text(encoding="utf-8"))
+        assert match, f"{path.name} is not a single {CHUNK_REGISTER_FN}(...) call"
+        chunks[int(match.group(1))] = json.loads(match.group(2))
+    return chunks
+
+
+def _read_search_index(chunk_dir: Path, fields) -> list[dict]:
+    path = chunk_dir / SEARCH_INDEX_FILENAME
+    match = _SEARCH_CALL_RE.match(path.read_text(encoding="utf-8"))
+    assert match, f"{path.name} is not a single {SEARCH_REGISTER_FN}(...) call"
+    return _rows(json.loads(match.group(1)), fields)
+
+
+def _decode(wire: dict, chunk_dir: Path | None = None) -> dict:
+    """Reverse the T1.8 wire encoding back into the exporter's dict shape.
+
+    This is deliberately a full inverse — positional rows back to objects, plus
+    the fields the encoder *derives* rather than transmits (node/tile/legend
+    colour and community name, tile ids, tile-edge endpoint ids). If the encoder
+    ever drops something the renderer needs, this cannot put it back and the
+    assertions built on it fail.
+
+    With ``chunk_dir``, the per-community chunks are reassembled into one whole
+    graph, so a chunked export compares equal to an unchunked one. Boundary edges
+    are shipped in *both* chunks they touch (that is the point); each is counted
+    once here, from the side that owns its source.
+    """
+    fields = wire["fields"]
+    meta = wire["meta"]
+    palette = meta["palette"]
+    names = wire["communities"]
+
+    def color(cid):
+        return palette[cid % len(palette)]
+
+    def name(cid):
+        return names.get(str(cid), f"Community {cid}")
+
+    nodes = _rows(wire["nodes"], fields["node"])
+    edges = _rows(wire["edges"], fields["edge"])
+    chunks: dict[int, dict] = {}
+    if meta["chunking"]["enabled"] and chunk_dir is not None:
+        chunks = _read_chunks(chunk_dir)
+        for cid in sorted(chunks):
+            nodes.extend(_rows(chunks[cid]["nodes"], fields["node"]))
+            edges.extend(_rows(chunks[cid]["edges"], fields["edge"]))
+        owner = {node["id"]: node["community"] for node in nodes}
+        for cid in sorted(chunks):
+            for edge in _rows(chunks[cid]["boundary"], fields["edge"]):
+                if owner[edge["source"]] == cid:
+                    edges.append(edge)
+
+    for node in nodes:
+        node["color"] = color(node["community"])
+        node["community_name"] = name(node["community"])
+
+    prefix = meta["semantic_zoom"]["tile_prefix"]
+    tiles = _rows(wire["tiles"], fields["tile"])
+    for tile in tiles:
+        tile["id"] = f"{prefix}{tile['community']}"
+        tile["label"] = name(tile["community"])
+        tile["color"] = color(tile["community"])
+
+    tile_edges = _rows(wire["tile_edges"], fields["tile_edge"])
+    for edge in tile_edges:
+        edge["source"] = f"{prefix}{edge['cu']}"
+        edge["target"] = f"{prefix}{edge['cv']}"
+
+    legend = _rows(wire["legend"], fields["legend"])
+    for entry in legend:
+        entry["color"] = color(entry["cid"])
+        entry["label"] = name(entry["cid"])
+
+    return {
+        "meta": meta,
+        "fields": fields,
+        "communities": names,
+        "nodes": nodes,
+        "edges": edges,
+        "tiles": tiles,
+        "tile_edges": tile_edges,
+        "legend": legend,
+        "chunks": chunks,
+    }
+
+
+def _payload(html: str) -> dict:
+    """Decoded payload from the HTML alone — inline data only, no chunks."""
+    return _decode(_wire(html))
+
+
+def _full_payload(html_path: Path) -> dict:
+    """Decoded payload with every chunk file merged back in."""
+    html = html_path.read_text(encoding="utf-8")
+    return _decode(_wire(html), html_path.parent / CHUNK_DIR_NAME)
 
 
 def _glue(html: str) -> str:
@@ -103,20 +237,41 @@ def _glue(html: str) -> str:
     return html[start:end]
 
 
-@pytest.fixture(scope="module")
-def html_200(tmp_path_factory) -> str:
-    G, communities, labels = _load_fixture(FIXTURE_200)
-    out = tmp_path_factory.mktemp("webgl200") / "graph.html"
-    to_webgl_html(G, communities, str(out), community_labels=labels, verbose=False)
-    return out.read_text(encoding="utf-8")
+def _export(path: Path, fixture: Path) -> Path:
+    G, communities, labels = _load_fixture(fixture)
+    to_webgl_html(G, communities, str(path), community_labels=labels, verbose=False)
+    return path
 
 
 @pytest.fixture(scope="module")
-def html_2k(tmp_path_factory) -> str:
-    G, communities, labels = _load_fixture(FIXTURE_2K)
-    out = tmp_path_factory.mktemp("webgl2k") / "graph.html"
-    to_webgl_html(G, communities, str(out), community_labels=labels, verbose=False)
-    return out.read_text(encoding="utf-8")
+def export_200(tmp_path_factory) -> Path:
+    return _export(tmp_path_factory.mktemp("webgl200") / "graph.html", FIXTURE_200)
+
+
+@pytest.fixture(scope="module")
+def export_2k(tmp_path_factory) -> Path:
+    return _export(tmp_path_factory.mktemp("webgl2k") / "graph.html", FIXTURE_2K)
+
+
+@pytest.fixture(scope="module")
+def html_200(export_200) -> str:
+    return export_200.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def html_2k(export_2k) -> str:
+    return export_2k.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def payload_200(export_200) -> dict:
+    return _full_payload(export_200)
+
+
+@pytest.fixture(scope="module")
+def payload_2k(export_2k) -> dict:
+    """The 2k fixture reassembled from its chunks — one whole graph again."""
+    return _full_payload(export_2k)
 
 
 # ---------------------------------------------------------------------------
@@ -164,8 +319,12 @@ def test_vendor_bundles_cannot_close_their_own_script_tag():
 
 
 def test_embedded_json_is_wellformed(html_200):
-    payload = _payload(html_200)
-    assert set(payload) == {"meta", "nodes", "edges", "tiles", "tile_edges", "legend"}
+    wire = _wire(html_200)
+    assert set(wire) == {
+        "meta", "fields", "communities", "nodes", "edges",
+        "tiles", "tile_edges", "legend",
+    }
+    payload = _decode(wire)
     assert payload["nodes"] and payload["edges"]
     for node in payload["nodes"][:20]:
         assert isinstance(node["x"], (int, float))
@@ -208,11 +367,13 @@ def test_script_close_sequence_in_label_cannot_break_out(tmp_path):
     # The escaped form is what's on disk; the literal end tag is not.
     assert "</script" not in raw_block.lower()
     assert "<\\/script" in raw_block
-    # Still valid JSON, and the label survives byte-for-byte.
-    payload = json.loads(raw_block)
+    # Still valid JSON, and the label survives byte-for-byte through both the
+    # </script escaping and the positional wire encoding.
+    payload = _decode(json.loads(raw_block))
     labels = {n["label"] for n in payload["nodes"]}
     assert hostile in labels
     assert payload["legend"][0]["label"] == hostile
+    assert payload["communities"]["0"] == hostile
     # Script tags stay balanced despite the hostile content.
     assert len(re.findall(r"<script\b", html)) == html.count("</script>")
     # And the injected <img> never becomes markup.
@@ -240,10 +401,11 @@ def test_output_path_is_html_escaped_in_the_title(tmp_path):
 
 @pytest.mark.parametrize("fixture", [FIXTURE_200, FIXTURE_2K])
 def test_node_and_edge_counts_match_the_graph(fixture, tmp_path):
+    """Chunking must be lossless: reassembled chunks == the original graph."""
     G, communities, labels = _load_fixture(fixture)
     out = tmp_path / "graph.html"
     to_webgl_html(G, communities, str(out), community_labels=labels, verbose=False)
-    payload = _payload(out.read_text(encoding="utf-8"))
+    payload = _full_payload(out)
     assert len(payload["nodes"]) == G.number_of_nodes()
     assert len(payload["edges"]) == G.number_of_edges()
     assert payload["meta"]["node_count"] == G.number_of_nodes()
@@ -260,7 +422,7 @@ def test_node_and_edge_counts_match_the_graph(fixture, tmp_path):
 
 
 def test_stats_footer_matches_the_payload(html_2k):
-    payload = _payload(html_2k)
+    payload = _payload(html_2k)  # meta only; counts are whole-graph
     assert f"{payload['meta']['node_count']} nodes" in html_2k
     assert f"{payload['meta']['edge_count']} edges" in html_2k
     assert f"{payload['meta']['community_count']} communities" in html_2k
@@ -303,7 +465,7 @@ def test_sidebar_markup_has_search_and_legend_mounts(html_2k):
 def test_glue_script_implements_label_search(html_2k):
     glue = _glue(html_2k)
     assert "getElementById('search')" in glue
-    assert "DATA.nodes.filter(" in glue
+    assert "SEARCH_ROWS.filter(" in glue
     assert "searchMatches" in glue
     # Selecting a result jumps the camera the same way a neighbor click does.
     assert "goToNode(n.id)" in glue
@@ -362,7 +524,7 @@ def test_glue_script_builds_legend_dom_without_innerhtml(html_2k):
     innerHTML for graph-derived content). The legend must be createElement +
     textContent, matching the info panel's existing discipline."""
     glue = _glue(html_2k)
-    assert "DATA.legend.forEach(" in glue
+    assert "LEGEND.forEach(" in glue
     assert "createElement('div')" in glue
     assert "label.textContent = c.label" in glue
     assert ".innerHTML" not in glue
@@ -511,8 +673,8 @@ def test_node_zoom_levels_split_file_hubs_from_their_symbols():
     assert levels["idea"] == LEVEL_FILE
 
 
-def test_every_node_carries_a_zoom_level(html_2k):
-    payload = _payload(html_2k)
+def test_every_node_carries_a_zoom_level(payload_2k):
+    payload = payload_2k
     assert {n["level"] for n in payload["nodes"]} == {LEVEL_FILE, LEVEL_SYMBOL}
     counts = payload["meta"]["semantic_zoom"]["level_counts"]
     assert counts["1"] == sum(1 for n in payload["nodes"] if n["level"] == LEVEL_FILE)
@@ -520,16 +682,16 @@ def test_every_node_carries_a_zoom_level(html_2k):
     assert counts["0"] == len(payload["tiles"])
 
 
-def test_level0_emits_one_tile_per_community(html_2k):
-    payload = _payload(html_2k)
+def test_level0_emits_one_tile_per_community(payload_2k):
+    payload = payload_2k
     tiles = _tiles(payload)
     node_communities = {n["community"] for n in payload["nodes"]}
     assert set(tiles) == node_communities
     assert len(tiles) == payload["meta"]["community_count"]
 
 
-def test_level0_tile_sizes_follow_member_count(html_2k):
-    payload = _payload(html_2k)
+def test_level0_tile_sizes_follow_member_count(payload_2k):
+    payload = payload_2k
     tiles = list(_tiles(payload).values())
     counts = {}
     for node in payload["nodes"]:
@@ -547,10 +709,10 @@ def test_level0_tile_sizes_follow_member_count(html_2k):
     assert min(t["size"] for t in tiles) > max(n["size"] for n in payload["nodes"])
 
 
-def test_level0_tile_sits_on_its_members_centroid(html_2k):
+def test_level0_tile_sits_on_its_members_centroid(payload_2k):
     """5W D5, spatial memory: zooming into a tile must land the user where the
     detail actually is, so the tile has to be *at* the detail's centroid."""
-    payload = _payload(html_2k)
+    payload = payload_2k
     sums: dict[int, list[float]] = {}
     for node in payload["nodes"]:
         acc = sums.setdefault(node["community"], [0.0, 0.0, 0])
@@ -568,12 +730,12 @@ def test_level0_tile_sits_on_its_members_centroid(html_2k):
         assert min(ys) <= tile["y"] <= max(ys)
 
 
-def test_level0_tiles_reuse_the_shared_community_palette(html_2k):
+def test_level0_tiles_reuse_the_shared_community_palette(payload_2k):
     """One colour table for the whole exporter — a tile must match both the
     legend entry and the nodes it stands for (T1.6)."""
     from graphify.exporters.base import COMMUNITY_COLORS
 
-    payload = _payload(html_2k)
+    payload = payload_2k
     legend = {entry["cid"]: entry for entry in payload["legend"]}
     node_color = {n["community"]: n["color"] for n in payload["nodes"]}
     for tile in payload["tiles"]:
@@ -585,8 +747,8 @@ def test_level0_tiles_reuse_the_shared_community_palette(html_2k):
         assert tile["label"] == legend[cid]["label"]
 
 
-def test_level0_tile_ids_cannot_collide_with_real_node_ids(html_2k):
-    payload = _payload(html_2k)
+def test_level0_tile_ids_cannot_collide_with_real_node_ids(payload_2k):
+    payload = payload_2k
     prefix = payload["meta"]["semantic_zoom"]["tile_prefix"]
     node_ids = {n["id"] for n in payload["nodes"]}
     tile_ids = {t["id"] for t in payload["tiles"]}
@@ -606,11 +768,11 @@ def test_tile_prefix_grows_until_it_is_unambiguous():
     assert grown.endswith(TILE_ID_PREFIX)
 
 
-def test_level0_tile_edges_aggregate_cross_community_edges(html_2k):
+def test_level0_tile_edges_aggregate_cross_community_edges(payload_2k):
     """Level 0's edges are the old `html.py` meta-graph: one weighted edge per
     pair of communities that talk to each other, and none for pairs that
     don't."""
-    payload = _payload(html_2k)
+    payload = payload_2k
     node_community = {n["id"]: n["community"] for n in payload["nodes"]}
     expected: dict[tuple[int, int], int] = {}
     for edge in payload["edges"]:
@@ -635,11 +797,11 @@ def test_level0_tile_edges_aggregate_cross_community_edges(html_2k):
         assert edge["source"] != edge["target"]
 
 
-def test_level1_reveals_exactly_that_communitys_file_nodes(html_2k):
+def test_level1_reveals_exactly_that_communitys_file_nodes(payload_2k):
     """The payload has to let the renderer answer "which nodes belong to
     community C at level 1" from per-node fields alone — no lookup table, so
     T1.8 can chunk it per community."""
-    payload = _payload(html_2k)
+    payload = payload_2k
     tiles = _tiles(payload)
     biggest = max(tiles.values(), key=lambda t: t["member_count"])
     cid = biggest["community"]
@@ -656,7 +818,7 @@ def test_level1_reveals_exactly_that_communitys_file_nodes(html_2k):
     assert all(n["community"] == cid for n in level1)
 
 
-def test_every_file_keeps_a_representative_at_level_one(html_2k):
+def test_every_file_keeps_a_representative_at_level_one(payload_2k):
     """The invariant that makes level 1 a map rather than a lossy filter: no
     source file may be *entirely* demoted to level 2, or zooming to level 1
     would silently lose it.
@@ -666,7 +828,7 @@ def test_every_file_keeps_a_representative_at_level_one(html_2k):
     another (verified on the 2k fixture), because a symbol's edges point at what
     it calls, not at the file it lives in.
     """
-    payload = _payload(html_2k)
+    payload = payload_2k
     files_at_level1 = {
         n["source_file"] for n in payload["nodes"]
         if n["level"] == LEVEL_FILE and n["source_file"]
@@ -678,8 +840,8 @@ def test_every_file_keeps_a_representative_at_level_one(html_2k):
     assert files_at_level2 <= files_at_level1
 
 
-def test_semantic_zoom_is_enabled_for_a_large_multi_community_graph(html_2k):
-    payload = _payload(html_2k)
+def test_semantic_zoom_is_enabled_for_a_large_multi_community_graph(payload_2k):
+    payload = payload_2k
     zoom = payload["meta"]["semantic_zoom"]
     assert zoom["enabled"] is True
     assert zoom["initial_level"] == 0, "large graphs must open on the tile view"
@@ -833,8 +995,9 @@ def test_search_still_spans_every_node_at_level_zero(html_2k):
     # The jump expands the target's community rather than landing on a hidden
     # node.
     assert "expanded.add(attrs.community)" in glue
-    # And search still runs over the full node list, not a level-filtered one.
-    assert "DATA.nodes.filter(" in glue
+    # And search still runs over the full whole-graph index, not a
+    # level-filtered or chunk-filtered subset.
+    assert "SEARCH_ROWS.filter(" in glue
 
 
 def test_tile_info_panel_avoids_innerhtml_like_the_node_panel(html_2k):
@@ -867,6 +1030,624 @@ def test_hostile_community_label_is_safe_on_a_level_zero_tile(tmp_path):
     assert all(tile["label"] == hostile for tile in payload["tiles"])
     assert '<img src=x onerror="alert(1)">' not in html
     assert len(re.findall(r"<script\b", html)) == html.count("</script>")
+
+
+# ---------------------------------------------------------------------------
+# T1.8: chunked payload — positional wire format, per-community chunk files,
+# cross-community boundary edges/stubs, initial-payload budget, script-tag
+# lazy loading that survives file://
+# ---------------------------------------------------------------------------
+
+
+#: PRD M1.3's budget is "<2 MB initial payload for a 100k-node graph". The
+#: inline part is O(communities), not O(nodes), so the synthetic graph below
+#: uses a community count comparable to a real 100k-node graph's (the 25k
+#: montrai fixture clusters into 918 communities, ~28 nodes each, so 100k lands
+#: near 3.6k communities). See test_initial_payload_stays_under_budget.
+INITIAL_PAYLOAD_BUDGET_BYTES = 2 * 1024 * 1024
+
+
+def _chunk_dir(html_path: Path) -> Path:
+    return html_path.parent / CHUNK_DIR_NAME
+
+
+def _synthetic(nodes: int, communities: int, seed: int = 7):
+    """A pre-positioned graph with a realistic amount of cross-community wiring.
+
+    Every node is wired to its predecessor (so a fixed share of edges land
+    across a community boundary) plus a deterministic long-range edge, which is
+    what produces boundary edges and stubs to assert on.
+    """
+    import random
+
+    rng = random.Random(seed)
+    G = nx.Graph()
+    groups: dict[int, list[str]] = {}
+    for i in range(nodes):
+        nid = f"n{i}"
+        cid = i % communities
+        G.add_node(nid, label=f"pkg/mod{i}.py", source_file=f"pkg/mod{i}.py",
+                   community=cid, x=float(i % 200), y=float(i // 200))
+        groups.setdefault(cid, []).append(nid)
+    for i in range(1, nodes):
+        G.add_edge(f"n{i - 1}", f"n{i}", relation="calls", confidence="EXTRACTED")
+        G.add_edge(f"n{i}", f"n{rng.randrange(nodes)}", relation="imports",
+                   confidence="INFERRED")
+    G.remove_edges_from(nx.selfloop_edges(G))
+    return G, groups
+
+
+# --- chunk files are generated per community -------------------------------
+
+
+def test_chunk_files_are_written_one_per_community(export_2k, payload_2k):
+    chunk_dir = _chunk_dir(export_2k)
+    assert chunk_dir.is_dir()
+    assert chunk_dir.name == CHUNK_DIR_NAME, "PRD M1.3 names graphify-out/viz/"
+
+    communities = {node["community"] for node in payload_2k["nodes"]}
+    on_disk = {
+        int(path.stem.split("_")[1]) for path in chunk_dir.glob("chunk_*.js")
+    }
+    assert on_disk == communities
+    # And the payload advertises exactly what is on disk, so the renderer never
+    # asks for a file that is not there.
+    assert set(payload_2k["meta"]["chunking"]["communities"]) == communities
+    assert payload_2k["meta"]["chunking"]["chunk_count"] == len(communities)
+    for cid in communities:
+        assert (chunk_dir / CHUNK_FILE_TEMPLATE.format(cid=cid)).exists()
+
+
+def test_chunk_files_are_script_loadable_jsonp_not_json(export_2k):
+    """The whole point of the .js-not-.json decision (T1.4's file:// trap).
+
+    A chunk has to be *executable*, because a script tag is the only sibling-file
+    mechanism Chrome allows from file://. So each file is exactly one call to the
+    registration function, with an integer community id.
+    """
+    chunk_dir = _chunk_dir(export_2k)
+    assert not list(chunk_dir.glob("*.json")), "JSON chunks cannot load from file://"
+    for path in sorted(chunk_dir.glob("chunk_*.js")):
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith(f"{CHUNK_REGISTER_FN}(")
+        assert text.rstrip().endswith(");")
+        match = _CHUNK_CALL_RE.match(text)
+        assert match and match.group(1) == path.stem.split("_")[1]
+        chunk = json.loads(match.group(2))
+        assert set(chunk) == {"nodes", "edges", "boundary", "stubs"}
+    index = chunk_dir / SEARCH_INDEX_FILENAME
+    assert index.read_text(encoding="utf-8").startswith(f"{SEARCH_REGISTER_FN}(")
+
+
+def test_no_data_is_left_inline_when_chunked(html_2k):
+    """If the nodes were still inline the chunks would be pure overhead."""
+    wire = _wire(html_2k)
+    assert wire["meta"]["chunking"]["enabled"] is True
+    assert wire["nodes"] == []
+    assert wire["edges"] == []
+    # Level-0 data stays inline — it is needed on the first frame.
+    assert wire["tiles"] and wire["tile_edges"] and wire["legend"]
+
+
+def test_small_graphs_are_not_chunked_at_all(export_200, html_200):
+    """Below the semantic-zoom threshold there is no level 0 to stand in for a
+    missing community, so everything must ship inline — and no viz/ directory
+    should appear next to the file."""
+    wire = _wire(html_200)
+    assert wire["meta"]["chunking"]["enabled"] is False
+    assert wire["nodes"] and wire["edges"]
+    chunk_dir = _chunk_dir(export_200)
+    assert not chunk_dir.exists() or not list(chunk_dir.glob("chunk_*.js"))
+
+
+def test_chunking_follows_semantic_zoom_and_can_be_forced(tmp_path):
+    G, groups = _synthetic(800, 6)
+
+    forced_off = tmp_path / "off" / "graph.html"
+    forced_off.parent.mkdir()
+    to_webgl_html(G, groups, str(forced_off), chunked=False, verbose=False)
+    off = _wire(forced_off.read_text(encoding="utf-8"))
+    assert off["meta"]["chunking"]["enabled"] is False
+    assert off["nodes"] and off["edges"]
+    assert not _chunk_dir(forced_off).exists()
+
+    forced_on = tmp_path / "on" / "graph.html"
+    forced_on.parent.mkdir()
+    to_webgl_html(G, groups, str(forced_on), chunked=True, semantic_zoom=False,
+                  verbose=False)
+    on = _wire(forced_on.read_text(encoding="utf-8"))
+    assert on["meta"]["chunking"]["enabled"] is True
+    assert on["nodes"] == []
+    assert len(list(_chunk_dir(forced_on).glob("chunk_*.js"))) == len(groups)
+
+
+def test_stale_chunk_files_from_a_previous_export_are_swept(tmp_path):
+    """A re-export of a smaller graph must not leave the old chunks behind:
+    a stale file would be decoded against the current `fields` header."""
+    out = tmp_path / "graph.html"
+    big, big_groups = _synthetic(800, 12)
+    to_webgl_html(big, big_groups, str(out), verbose=False)
+    assert len(list(_chunk_dir(out).glob("chunk_*.js"))) == 12
+    intruder = _chunk_dir(out) / "notes.txt"
+    intruder.write_text("not ours", encoding="utf-8")
+
+    small, small_groups = _synthetic(800, 4)
+    to_webgl_html(small, small_groups, str(out), verbose=False)
+    assert len(list(_chunk_dir(out).glob("chunk_*.js"))) == 4
+    assert intruder.exists(), "the sweep must only touch files this module writes"
+
+
+# --- positional edge/node encoding round-trips -----------------------------
+
+
+def test_edges_are_positional_tuples_with_a_field_header(export_2k, html_2k):
+    """T1.5's biggest single payload win: no repeated JSON key names.
+
+    Edges go on the wire as arrays ordered by `fields.edge`, node ids stay
+    strings (they are the chunking join key).
+    """
+    wire = _wire(html_2k)
+    assert wire["fields"]["edge"] == list(EDGE_FIELDS)
+    assert wire["fields"]["node"] == list(NODE_FIELDS)
+    assert wire["fields"]["stub"] == list(STUB_FIELDS)
+
+    chunks = _read_chunks(_chunk_dir(export_2k))
+    seen_edge = seen_node = False
+    for chunk in chunks.values():
+        for row in chunk["edges"] + chunk["boundary"]:
+            assert isinstance(row, list) and len(row) == len(EDGE_FIELDS)
+            assert isinstance(row[0], str) and isinstance(row[1], str)
+            assert not isinstance(row, dict)
+            seen_edge = True
+        for row in chunk["nodes"]:
+            assert isinstance(row, list) and len(row) == len(NODE_FIELDS)
+            assert isinstance(row[0], str)
+            seen_node = True
+    assert seen_edge and seen_node
+    # The key names the tuples exist to remove are gone from the chunk bytes.
+    sample = max(_chunk_dir(export_2k).glob("chunk_*.js"),
+                 key=lambda p: p.stat().st_size).read_text(encoding="utf-8")
+    for key in ('"source":', '"target":', '"relation":', '"confidence":'):
+        assert key not in sample
+
+
+def test_edge_encoding_round_trips_through_the_wire(tmp_path):
+    """Every edge comes back with its endpoints, relation and confidence
+    intact — including the direction build.py stashes in _src/_tgt."""
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", community=0, x=0.0, y=0.0)
+    G.add_node("b", label="b.py", source_file="b.py", community=1, x=1.0, y=1.0)
+    G.add_node("c", label="c.py", source_file="c.py", community=1, x=2.0, y=2.0)
+    G.add_edge("a", "b", relation="calls", confidence="EXTRACTED")
+    G.add_edge("b", "c", relation="rationale_for", confidence="INFERRED")
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {0: ["a"], 1: ["b", "c"]}, str(out), chunked=True,
+                  semantic_zoom=True, verbose=False)
+    edges = {
+        (e["source"], e["target"]): e for e in _full_payload(out)["edges"]
+    }
+    assert edges[("a", "b")]["relation"] == "calls"
+    assert edges[("a", "b")]["confidence"] == "EXTRACTED"
+    assert edges[("b", "c")]["relation"] == "rationale_for"
+    assert edges[("b", "c")]["confidence"] == "INFERRED"
+    assert len(edges) == 2
+
+
+def test_node_encoding_round_trips_through_the_wire(tmp_path):
+    G = nx.Graph()
+    G.add_node("hub", label="mod.py", source_file="pkg/mod.py",
+               source_location="L1", file_type="code", community=0, x=-3.5, y=9.25)
+    G.add_node("sym", label="do_thing()", source_file="pkg/mod.py",
+               source_location="L42", file_type="code", community=1, x=4.0, y=-1.0)
+    G.add_edge("hub", "sym", relation="contains", confidence="EXTRACTED")
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {0: ["hub"], 1: ["sym"]}, str(out),
+                  community_labels={0: "Core", 1: "Edge"}, chunked=True,
+                  semantic_zoom=True, verbose=False)
+    nodes = {n["id"]: n for n in _full_payload(out)["nodes"]}
+    assert nodes["sym"]["label"] == "do_thing()"
+    assert nodes["sym"]["source_file"] == "pkg/mod.py"
+    assert nodes["sym"]["source_location"] == "L42"
+    assert nodes["sym"]["file_type"] == "code"
+    assert nodes["sym"]["level"] == LEVEL_SYMBOL
+    assert (nodes["hub"]["x"], nodes["hub"]["y"]) == (-3.5, 9.25)
+    # Colour/community name are derived, not transmitted — but they must come
+    # back correct, because that is what the renderer paints with.
+    assert nodes["hub"]["community_name"] == "Core"
+    assert nodes["sym"]["community_name"] == "Edge"
+    from graphify.exporters.base import COMMUNITY_COLORS
+
+    assert nodes["hub"]["color"] == COMMUNITY_COLORS[0]
+    assert nodes["sym"]["color"] == COMMUNITY_COLORS[1]
+
+
+def test_derived_fields_are_not_transmitted_per_node(export_2k):
+    """The savings are only real if the derived fields are actually absent."""
+    sample = max(_chunk_dir(export_2k).glob("chunk_*.js"),
+                 key=lambda p: p.stat().st_size).read_text(encoding="utf-8")
+    assert '"color"' not in sample
+    assert '"community_name"' not in sample
+    assert "#" not in sample.split("(", 1)[1], "no hex colours inside a chunk"
+
+
+def test_chunked_and_unchunked_exports_carry_identical_data(tmp_path):
+    """The wire format change must be a pure representation change."""
+    G, groups = _synthetic(700, 5)
+    labels = {cid: f"Community {cid}" for cid in groups}
+
+    flat = tmp_path / "flat" / "graph.html"
+    flat.parent.mkdir()
+    to_webgl_html(G, groups, str(flat), community_labels=labels, chunked=False,
+                  verbose=False)
+    split = tmp_path / "split" / "graph.html"
+    split.parent.mkdir()
+    to_webgl_html(G, groups, str(split), community_labels=labels, chunked=True,
+                  verbose=False)
+
+    a, b = _full_payload(flat), _full_payload(split)
+    key = lambda n: n["id"]  # noqa: E731
+    assert sorted(a["nodes"], key=key) == sorted(b["nodes"], key=key)
+    ekey = lambda e: (e["source"], e["target"])  # noqa: E731
+    assert sorted(a["edges"], key=ekey) == sorted(b["edges"], key=ekey)
+    assert a["tiles"] == b["tiles"] and a["tile_edges"] == b["tile_edges"]
+
+
+# --- cross-community boundary edges + stubs --------------------------------
+
+
+def test_partition_puts_a_cross_community_edge_in_both_chunks():
+    """The T1.7 finding, made concrete: a community chunk is NOT self-contained,
+    so an edge leaving it has to live on both sides or it disappears whenever
+    only one of the two is loaded."""
+    nodes = [
+        {"id": "a", "community": 0, "label": "a", "x": 0, "y": 0, "size": 2, "level": 1},
+        {"id": "b", "community": 1, "label": "b", "x": 1, "y": 1, "size": 2, "level": 1},
+        {"id": "c", "community": 0, "label": "c", "x": 2, "y": 2, "size": 2, "level": 2},
+    ]
+    edges = [
+        {"source": "a", "target": "c", "relation": "contains", "confidence": "EXTRACTED"},
+        {"source": "a", "target": "b", "relation": "calls", "confidence": "EXTRACTED"},
+    ]
+    buckets = _partition_by_community(nodes, edges)
+    assert set(buckets) == {0, 1}
+
+    # The internal edge lives only in its own bucket.
+    assert [(e["source"], e["target"]) for e in buckets[0]["edges"]] == [("a", "c")]
+    assert buckets[1]["edges"] == []
+    # The crossing edge lives in both.
+    assert [(e["source"], e["target"]) for e in buckets[0]["boundary"]] == [("a", "b")]
+    assert [(e["source"], e["target"]) for e in buckets[1]["boundary"]] == [("a", "b")]
+    # ... each with a stub for the endpoint it does not own, and no stub for
+    # nodes it does own.
+    assert [s["id"] for s in buckets[0]["stubs"]] == ["b"]
+    assert [s["id"] for s in buckets[1]["stubs"]] == ["a"]
+
+
+def test_every_boundary_edge_endpoint_is_resolvable_from_one_chunk(export_2k, payload_2k):
+    """The regression this whole design exists to prevent: load exactly one
+    community's chunk and every edge it ships must still have two drawable
+    endpoints. A missing endpoint is an edge that silently vanishes on zoom-in.
+    """
+    chunks = _read_chunks(_chunk_dir(export_2k))
+    fields = payload_2k["fields"]
+    crossed = 0
+    for cid, chunk in chunks.items():
+        own = {row[0] for row in chunk["nodes"]}
+        stubs = {row[0] for row in chunk["stubs"]}
+        known = own | stubs
+        for row in chunk["edges"]:
+            assert row[0] in own and row[1] in own
+        for row in chunk["boundary"]:
+            assert row[0] in known and row[1] in known, (
+                f"chunk {cid} ships an edge it cannot draw"
+            )
+            assert (row[0] in own) != (row[1] in own), "boundary edge must cross"
+            crossed += 1
+    assert crossed, "the 2k fixture has cross-community edges — assert on them"
+    # A stub is a stub: the heavy fields are not duplicated into it.
+    assert set(fields["stub"]) < set(fields["node"])
+    assert "source_file" not in fields["stub"]
+
+
+def test_stubs_carry_enough_to_draw_and_place_the_endpoint(export_2k, payload_2k):
+    """A stub must be positioned and labelled — an endpoint at (undefined,
+    undefined) is a crash, and an unlabelled one is a mystery dot."""
+    chunks = _read_chunks(_chunk_dir(export_2k))
+    real = {node["id"]: node for node in payload_2k["nodes"]}
+    checked = 0
+    for cid, chunk in chunks.items():
+        for stub in _rows(chunk["stubs"], payload_2k["fields"]["stub"]):
+            source = real[stub["id"]]
+            # Same coordinates, size, label and level as the real node, so a
+            # chunk arriving later changes nothing visible about the endpoint.
+            assert stub["x"] == source["x"] and stub["y"] == source["y"]
+            assert stub["size"] == source["size"]
+            assert stub["label"] == source["label"]
+            assert stub["level"] == source["level"]
+            # And it belongs to somebody else — never to the chunk shipping it.
+            assert stub["community"] == source["community"] != cid
+            checked += 1
+    assert checked > 10
+
+
+def test_no_edge_is_lost_or_duplicated_across_the_partition(payload_2k, export_2k):
+    G, communities, _labels = _load_fixture(FIXTURE_2K)
+    chunks = _read_chunks(_chunk_dir(export_2k))
+    internal = sum(len(c["edges"]) for c in chunks.values())
+    boundary = sum(len(c["boundary"]) for c in chunks.values())
+    # Every crossing edge is shipped exactly twice, once per side.
+    assert boundary % 2 == 0
+    assert internal + boundary // 2 == G.number_of_edges()
+    assert len(payload_2k["edges"]) == G.number_of_edges()
+
+
+def test_the_2k_fixture_really_does_split_files_across_communities(payload_2k):
+    """Guards the premise of the boundary/stub design (T1.7's finding). If this
+    ever stops being true the stub machinery is still correct, but the comment
+    explaining why it exists would be a lie."""
+    by_file: dict[str, set[int]] = {}
+    for node in payload_2k["nodes"]:
+        if node["source_file"]:
+            by_file.setdefault(node["source_file"], set()).add(node["community"])
+    split = [f for f, cids in by_file.items() if len(cids) > 1]
+    assert split, "expected at least one source file spanning >1 community"
+
+
+# --- initial payload budget ------------------------------------------------
+
+
+def test_initial_payload_stays_under_budget(tmp_path):
+    """PRD M1.3: <2 MB initial payload for a 100k-node graph.
+
+    The inline part is O(communities) — tiles, tile edges, legend and the
+    community-name table — plus a fixed ~300 KB of vendored JS and CSS. The
+    montrai 25k fixture clusters into 918 communities (~28 nodes each), so a
+    100k-node graph of the same shape lands near 3.6k communities; this graph
+    uses 4,000, i.e. slightly worse than that extrapolation, with 100k nodes and
+    ~200k edges behind them.
+    """
+    G, groups = _synthetic(100_000, 4_000)
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, groups, str(out), verbose=False)
+
+    initial = out.stat().st_size
+    assert initial < INITIAL_PAYLOAD_BUDGET_BYTES, (
+        f"initial payload {initial / 1e6:.2f} MB exceeds the 2 MB budget"
+    )
+    # And it is small *because* the detail moved out, not because it vanished.
+    payload = _full_payload(out)
+    assert len(payload["nodes"]) == 100_000
+    chunk_bytes = sum(p.stat().st_size for p in _chunk_dir(out).iterdir())
+    assert chunk_bytes > initial * 5
+
+
+def test_level0_tile_edges_are_capped_by_weight(tmp_path):
+    """The one inline term that is not linear in the community count.
+
+    Two communities get a tile edge as soon as *any* node pair between them is
+    connected, so diffuse cross-community wiring drives it toward O(C^2). The
+    cap keeps the initial payload bounded whatever the graph looks like, and
+    keeps the heaviest connections (an overview of the strongest links beats a
+    complete hairball).
+    """
+    from graphify.exporters.webgl_html import LEVEL0_MAX_TILE_EDGES, _community_tiles
+
+    communities = 200
+    nodes = [
+        {"id": f"n{i}", "community": i % communities, "x": float(i), "y": 0.0}
+        for i in range(communities * 3)
+    ]
+    # Densely cross-wired: every community pair is joined, so the uncapped
+    # aggregation would emit communities*(communities-1)/2 = 19,900 tile edges.
+    edges = []
+    for a in range(communities):
+        for b in range(a + 1, communities):
+            edges.append({"source": f"n{a}", "target": f"n{b}"})
+    # A handful of extra-heavy pairs that must survive the truncation.
+    heavy = [(0, 1), (2, 3), (4, 5)]
+    for a, b in heavy:
+        for _ in range(50):
+            edges.append({"source": f"n{a + communities}", "target": f"n{b + communities}"})
+
+    tiles, tile_edges, total = _community_tiles(nodes, edges, {}, "__c:")
+    assert len(tiles) == communities
+    assert total == communities * (communities - 1) // 2
+    assert total > LEVEL0_MAX_TILE_EDGES
+    assert len(tile_edges) == LEVEL0_MAX_TILE_EDGES
+    kept = {(e["source"], e["target"]) for e in tile_edges}
+    for a, b in heavy:
+        assert (f"__c:{a}", f"__c:{b}") in kept, "heaviest pairs must survive"
+    # Deterministic: the same input truncates the same way every time.
+    again = _community_tiles(nodes, edges, {}, "__c:")[1]
+    assert [e["source"] for e in again] == [e["source"] for e in tile_edges]
+
+
+def test_tile_edge_truncation_is_visible_in_the_payload(html_2k):
+    """A truncated overview must be discoverable in the data, not silent."""
+    zoom = _wire(html_2k)["meta"]["semantic_zoom"]
+    assert zoom["tile_edge_count"] == len(_wire(html_2k)["tile_edges"])
+    # The 2k fixture is well under the cap, so nothing is dropped there.
+    assert zoom["tile_edge_total"] == zoom["tile_edge_count"]
+    assert zoom["tile_edge_cap"] >= zoom["tile_edge_total"]
+
+
+def test_initial_payload_does_not_grow_with_node_count(tmp_path):
+    """The property that makes the budget hold at any scale: doubling the nodes
+    inside a fixed set of communities must not move the initial payload."""
+    small = tmp_path / "small" / "graph.html"
+    small.parent.mkdir()
+    big = tmp_path / "big" / "graph.html"
+    big.parent.mkdir()
+    G1, g1 = _synthetic(4_000, 40)
+    G2, g2 = _synthetic(16_000, 40)
+    to_webgl_html(G1, g1, str(small), verbose=False)
+    to_webgl_html(G2, g2, str(big), verbose=False)
+
+    assert G2.number_of_nodes() == 4 * G1.number_of_nodes()
+    growth = big.stat().st_size / small.stat().st_size
+    assert growth < 1.15, f"initial payload grew {growth:.2f}x for 4x the nodes"
+
+
+def test_chunking_is_what_shrinks_the_payload(tmp_path):
+    """Same graph, chunked vs not — the difference is the whole feature."""
+    G, groups = _synthetic(6_000, 40)
+    flat = tmp_path / "flat" / "graph.html"
+    flat.parent.mkdir()
+    split = tmp_path / "split" / "graph.html"
+    split.parent.mkdir()
+    to_webgl_html(G, groups, str(flat), chunked=False, verbose=False)
+    to_webgl_html(G, groups, str(split), chunked=True, verbose=False)
+    assert split.stat().st_size < flat.stat().st_size / 4
+
+
+# --- lazy loading: the generated HTML/JS structure --------------------------
+
+
+def test_glue_loads_chunks_with_script_tags_never_fetch(html_2k):
+    """T1.4's confirmed file:// trap. fetch()/XHR of a sibling file is a CORS
+    failure the moment the HTML is double-clicked out of Finder; a script tag
+    is not. Nothing in the generated code may reach for the former."""
+    glue = _glue(html_2k)
+    assert "createElement('script')" in glue
+    assert "el.src = chunkUrl(cid)" in glue
+    assert "document.head.appendChild(el)" in glue
+    assert "fetch(" not in glue
+    assert "XMLHttpRequest" not in glue
+    assert "import(" not in glue
+    # The static document must still have zero external references — the tags
+    # are created at runtime, so nothing loads until the user asks for it.
+    assert not re.search(r"<script[^>]*\bsrc\s*=", html_2k)
+
+
+def test_glue_defines_the_registration_functions_chunks_call(html_2k, export_2k):
+    """A chunk file calls into the page. If the names drifted apart, every
+    chunk would be a silent no-op (or a ReferenceError)."""
+    glue = _glue(html_2k)
+    assert f"window.{CHUNK_REGISTER_FN} = function (cid, chunk)" in glue
+    assert f"window.{SEARCH_REGISTER_FN} = function (rows)" in glue
+    wire = _wire(html_2k)
+    assert wire["meta"]["chunking"]["register_fn"] == CHUNK_REGISTER_FN
+    assert wire["meta"]["chunking"]["search_register_fn"] == SEARCH_REGISTER_FN
+    # And the file the page will construct a URL for is the file on disk.
+    template = wire["meta"]["chunking"]["file_template"]
+    a_cid = wire["meta"]["chunking"]["communities"][0]
+    assert (_chunk_dir(export_2k) / template.format(cid=a_cid)).exists()
+    assert "String(CH.file_template).replace('{cid}'" in glue
+    assert wire["meta"]["chunking"]["dir"] == CHUNK_DIR_NAME
+
+
+def test_glue_wires_every_path_that_needs_a_chunk(html_2k):
+    glue = _glue(html_2k)
+    # Clicking a tile asks for its chunk before framing the region ...
+    assert "function zoomIntoCommunity(cid)" in glue
+    assert "ensureChunk(cid, function () {" in glue
+    assert "frameCommunity(cid);" in glue
+    # ... and the tile's info panel is repainted when the chunk lands, so its
+    # "Detail: loading..." row does not stay stale forever.
+    assert "if (selectedTile === tid) showTileInfo(tid);" in glue
+    # Zooming past level 0 sweeps whatever is in the viewport.
+    assert "function ensureVisibleChunks(" in glue
+    assert "renderer.graphToViewport(" in glue
+    assert "scheduleChunkSweep" in glue
+    assert "if (currentLevel >= 1) ensureVisibleChunks();" in glue
+    # A search hit in an unloaded community is fetched before the camera moves.
+    assert "ensureChunk(n.community, function () { goToNode(n.id); });" in glue
+    # Clicking a stub pulls the community it really belongs to.
+    assert "ensureChunk(stubCid, function () { showInfo(stubId); });" in glue
+
+
+def test_glue_shows_a_loading_indicator_rather_than_a_dead_click(html_2k):
+    glue = _glue(html_2k)
+    # The tile itself is the indicator — in place, where the detail will appear.
+    assert "(loading...)" in glue
+    assert "(load failed)" in glue
+    assert "chunkPending.has(data.community)" in glue
+    # It survives past level 0 while the fetch is in flight, so the region does
+    # not go blank between the click and the data.
+    assert "chunkPending.has(data.community) || chunkFailed.has(data.community)" in glue
+    # A failed load is reported, not swallowed into a permanent spinner.
+    assert "el.onerror = function ()" in glue
+
+
+def test_glue_upgrades_stubs_and_never_duplicates_a_boundary_edge(html_2k):
+    glue = _glue(html_2k)
+    assert "function addStubNode(" in glue
+    assert "function addFullNode(" in glue
+    # A real record overwrites a stub in place ...
+    assert "graph.mergeNodeAttributes(o.id, nodeAttrs(o))" in glue
+    # ... a stub never overwrites anything ...
+    assert "if (graph.hasNode(o.id)) return;" in glue
+    # ... and the same boundary edge arriving from both sides collapses.
+    assert "graph.mergeEdge(o.source, o.target" in glue
+    assert "isStub: true" in glue
+
+
+def test_glue_decodes_the_positional_wire_format(html_2k):
+    glue = _glue(html_2k)
+    assert "function rowsToObjects(rows, fields)" in glue
+    assert "FIELDS.node" in glue and "FIELDS.edge" in glue and "FIELDS.stub" in glue
+    # Derived fields are reconstructed, not read off the node.
+    assert "function commColor(" in glue and "function commName(" in glue
+    assert "color: commColor(o.community)" in glue
+
+
+def test_search_index_is_a_lazy_chunk_covering_every_node(export_2k, payload_2k, html_2k):
+    """Search must span the whole graph even before any chunk is loaded (T1.6's
+    contract). At 25k nodes an inline id+label table is ~1 MB, so it ships as
+    one more lazily-loaded file — not as a silently narrowed search."""
+    rows = _read_search_index(_chunk_dir(export_2k), payload_2k["fields"]["search"])
+    assert len(rows) == len(payload_2k["nodes"])
+    assert {r["id"] for r in rows} == {n["id"] for n in payload_2k["nodes"]}
+    by_id = {n["id"]: n for n in payload_2k["nodes"]}
+    for row in rows[:50]:
+        assert row["label"] == by_id[row["id"]]["label"]
+        assert row["community"] == by_id[row["id"]]["community"]
+    # It is NOT inline ...
+    assert SEARCH_INDEX_FILENAME not in _wire(html_2k).get("nodes", [])
+    assert _wire(html_2k)["meta"]["chunking"]["search_index"] == SEARCH_INDEX_FILENAME
+    # ... it is fetched on demand, and the UI says so while it is in flight
+    # rather than returning a truthful-looking empty result.
+    glue = _glue(html_2k)
+    assert "function ensureSearchIndex(" in glue
+    assert "'Loading search index...'" in glue
+    assert "el.src = CH.dir + '/' + CH.search_index" in glue
+
+
+def test_tile_info_panel_reports_chunk_load_state(html_2k):
+    """A tile is the only handle on an unloaded community, so its panel has to
+    say whether the detail is here, coming, or gone."""
+    glue = _glue(html_2k)
+    assert "'loading...'" in glue
+    assert "'failed to load'" in glue
+    assert "'not loaded yet'" in glue
+    assert "['Detail', loadState]" in glue
+    # A stub's info panel is honest that its real record has not arrived.
+    assert "'(loading full record...)'" in glue
+
+
+def test_no_innerhtml_survives_the_chunking_rewrite(html_2k):
+    """T1.6's XSS discipline, re-asserted over the T1.8 code paths: chunk data
+    is graph-derived and reaches the DOM through the same reducers/panels."""
+    assert re.search(r"\.innerHTML\s*=", html_2k) is None
+    assert ".innerHTML" not in _glue(html_2k)
+
+
+def test_hostile_labels_survive_the_chunk_files_too(tmp_path):
+    """A node label carrying `</script>` now also travels through a .js file
+    that is loaded by a script tag — the escaping has to hold there as well."""
+    hostile = '</script><img src=x onerror="alert(1)">'
+    G, groups = _synthetic(600, 4)
+    nx.set_node_attributes(G, {"n0": hostile, "n1": hostile}, "label")
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, groups, str(out),
+                  community_labels={cid: hostile for cid in groups}, verbose=False)
+    for path in sorted(_chunk_dir(out).glob("chunk_*.js")):
+        text = path.read_text(encoding="utf-8")
+        assert "</script" not in text.lower()
+    index = (_chunk_dir(out) / SEARCH_INDEX_FILENAME).read_text(encoding="utf-8")
+    assert "</script" not in index.lower()
+    labels = {n["label"] for n in _full_payload(out)["nodes"]}
+    assert hostile in labels
 
 
 # ---------------------------------------------------------------------------
@@ -959,7 +1740,7 @@ def test_no_node_cap_on_the_webgl_path(tmp_path):
     out = tmp_path / "graph.html"
     # node_limit is accepted for drop-in compatibility and deliberately ignored.
     to_webgl_html(G, communities, str(out), node_limit=10, verbose=False)
-    payload = _payload(out.read_text(encoding="utf-8"))
+    payload = _full_payload(out)
     assert len(payload["nodes"]) == n
     assert len(payload["edges"]) == n - 1
 
@@ -989,9 +1770,9 @@ def test_legacy_exporter_is_untouched_and_still_functional(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _run_export_html(monkeypatch, tmp_path, extra_argv):
+def _run_export_html(monkeypatch, tmp_path, extra_argv, fixture=FIXTURE_200):
     graph_path = tmp_path / "graph.json"
-    graph_path.write_text(FIXTURE_200.read_text(encoding="utf-8"), encoding="utf-8")
+    graph_path.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
     monkeypatch.setattr(
         mainmod.sys, "argv",
@@ -1007,6 +1788,24 @@ def test_cli_export_html_defaults_to_the_webgl_renderer(monkeypatch, tmp_path):
     assert "new Sigma(" in html
     assert "vis-network" not in html
     assert _payload(html)["meta"]["renderer"] == "sigma-v3"
+
+
+def test_cli_export_html_writes_the_chunk_directory_beside_the_html(
+    monkeypatch, tmp_path
+):
+    """End-to-end through the CLI: PRD M1.3 puts the chunks in
+    ``graphify-out/viz/`` — i.e. a ``viz/`` directory next to ``graph.html``,
+    which is what the exported HTML's relative script srcs resolve against."""
+    out = _run_export_html(monkeypatch, tmp_path, [], fixture=FIXTURE_2K)
+    chunk_dir = out.parent / CHUNK_DIR_NAME
+    assert chunk_dir.is_dir()
+    wire = _wire(out.read_text(encoding="utf-8"))
+    assert wire["meta"]["chunking"]["enabled"] is True
+    for cid in wire["meta"]["chunking"]["communities"]:
+        assert (chunk_dir / CHUNK_FILE_TEMPLATE.format(cid=cid)).is_file()
+    assert (chunk_dir / SEARCH_INDEX_FILENAME).is_file()
+    # And the graph survives the trip intact.
+    assert len(_full_payload(out)["nodes"]) == wire["meta"]["node_count"]
 
 
 def test_cli_legacy_viz_flag_selects_the_old_renderer(monkeypatch, tmp_path):
