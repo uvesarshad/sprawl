@@ -107,6 +107,43 @@ there:
   mean two chunks sharing a boundary edge could each decide differently
   whether to keep it — silently breaking the "an edge renders as soon as
   either side is loaded" invariant T1.8 built stubs to guarantee.
+
+**Heat overlay (T1.10 / PRD M1.4).** A rendering hook for data that does not
+exist yet: M2 (a future module) mines git history into two optional node
+attrs, ``scar_count`` (incident-worthy fixes/reverts on that node) and
+``churn_score`` (commit frequency x recency decay). Neither is in
+``validate.py`` and neither is required — this module only *reads* them if a
+caller's graph happens to carry them (synthetic test data today; M2's
+excavation pass later).
+
+* **Absent -> true no-op.** :func:`_node_heat_values` returns ``None`` unless
+  at least one node in the graph carries ``scar_count`` or ``churn_score``.
+  When it does not, the ``"heat"`` field is never added to the node/tile wire
+  format (see ``node_fields``/``tile_fields`` in :func:`_wire_payload`), the
+  toggle checkbox is never emitted (:func:`_heat_toggle`), and
+  ``meta.heat.enabled`` is ``false`` — the one flag every heat code path in
+  the glue script checks before doing anything. No fixture in this repo
+  carries either field today, so every existing export's rendered node/tile
+  colours are unaffected; ``tests/test_webgl_html.py`` pins this explicitly
+  rather than trusting it.
+* **Present -> additive blend, not a replacement.** Each node/tile's heat is
+  normalised to ``[0, 1]`` in Python (scar/churn each scaled by their own max
+  across the graph, averaged when a node has both) and shipped as one extra
+  float. The glue script blends the node's existing community colour toward
+  :data:`HEAT_HOT_COLOR` by at most :data:`HEAT_BLEND_MAX` of the way (70%),
+  so a maximally scarred node still visibly belongs to its community — the
+  PRD's "shade... rather than replacing" instruction taken literally.
+* **Tile heat = max of member heat, not sum.** A tile already encodes member
+  count through its size (:data:`TILE_MIN_SIZE`-:data:`TILE_MAX_SIZE`);
+  summing heat would just re-derive that from a different number. Max instead
+  answers the question a tile's colour needs to answer — "does this region
+  contain something worth zooming into?" — which one severely scarred file in
+  an otherwise calm community should still surface, not get diluted by its
+  neighbours. See :func:`_community_tiles`.
+* **User-controlled, not always-on.** A checkbox next to the legend
+  (:func:`_heat_toggle`) toggles the overlay; it defaults to
+  :data:`HEAT_DEFAULT_ON` when heat data is present and does not exist in the
+  DOM at all when it is not.
 """
 from __future__ import annotations
 
@@ -305,6 +342,33 @@ EDGE_BUDGET_DEFAULT = 2_000
 EDGE_SIZE_EXTRACTED = 0.6
 EDGE_SIZE_DEFAULT = 0.3
 
+# --------------------------------------------------------------------------
+# Heat overlay (T1.10 / PRD M1.4) — stub now, data later (M2)
+# --------------------------------------------------------------------------
+#: The two optional node attrs M2's excavation pass will populate. Absent from
+#: every graph.json today (M2 hasn't shipped) and absent from `validate.py` on
+#: purpose — see the module docstring's "Heat overlay" section.
+HEAT_SCAR_FIELD = "scar_count"
+HEAT_CHURN_FIELD = "churn_score"
+#: Wire-format field name for the derived, normalised [0, 1] heat value. Only
+#: ever added to `NODE_FIELDS`/`TILE_FIELDS` when at least one node in the
+#: graph carries `HEAT_SCAR_FIELD`/`HEAT_CHURN_FIELD` — see `_wire_payload`.
+HEAT_FIELD = "heat"
+#: Colour the overlay blends toward as heat rises. Warm red/orange, chosen to
+#: be visually distinct from every entry in COMMUNITY_COLORS so a hot node
+#: never reads as "just another community".
+HEAT_HOT_COLOR = "#ff3b30"
+#: Ceiling on how much of the blend is HEAT_HOT_COLOR, even at heat == 1.0.
+#: Deliberately < 1.0: PRD M1.4 asks for an overlay that shades intensity, not
+#: one that replaces the community colour outright — a maximally-scarred node
+#: must still read as belonging to its community at a glance.
+HEAT_BLEND_MAX = 0.70
+#: Whether the toggle starts checked the first time a graph WITH heat data
+#: opens. On is the more useful default here — a graph with no heat data at
+#: all (every fixture in this repo today) never shows the toggle in the first
+#: place, so this constant has zero effect on anything shipped so far.
+HEAT_DEFAULT_ON = True
+
 
 def _top_by_weight(items, budget: int) -> list:
     """Keep the ``budget`` heaviest ``(item, weight)`` pairs, heaviest first.
@@ -420,24 +484,36 @@ def _community_tiles(
     labels_map: dict,
     prefix: str,
     edge_budget: int = EDGE_BUDGET_DEFAULT,
+    heat_enabled: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Aggregate the emitted nodes/edges into one tile per community.
 
     This is ``html.py``'s community meta-graph — the old above-the-cap
-    consolation prize — promoted to level 0, with two additions it never had:
+    consolation prize — promoted to level 0, with additions it never had:
     a position (the centroid of the community's members, so zooming in lands
-    the user where the tile was: 5W D5, spatial memory) and a size.
+    the user where the tile was: 5W D5, spatial memory), a size, and —
+    when ``heat_enabled`` — a heat value.
 
     ``edge_budget`` caps the tile-edge list, kept by descending weight — see
     :data:`EDGE_BUDGET_DEFAULT`.
+
+    ``heat_enabled`` (T1.10): a tile's heat is the MAX of its members' heat,
+    not the sum or mean — see the module docstring's "Heat overlay" section
+    for why (in short: size already encodes member count, so heat should
+    answer a different question — "is anything in here worth a closer look" —
+    which max preserves and averaging would dilute away).
     """
     groups: dict[int, dict] = {}
     for node in nodes:
         cid = node["community"]
-        group = groups.setdefault(cid, {"count": 0, "x": 0.0, "y": 0.0})
+        group = groups.setdefault(
+            cid, {"count": 0, "x": 0.0, "y": 0.0, "heat_max": 0.0}
+        )
         group["count"] += 1
         group["x"] += node["x"]
         group["y"] += node["y"]
+        if heat_enabled:
+            group["heat_max"] = max(group["heat_max"], float(node.get("heat") or 0.0))
 
     max_count = max((g["count"] for g in groups.values()), default=1) or 1
     tiles = []
@@ -447,18 +523,19 @@ def _community_tiles(
         size = TILE_MIN_SIZE + (TILE_MAX_SIZE - TILE_MIN_SIZE) * math.sqrt(
             count / max_count
         )
-        tiles.append(
-            {
-                "id": f"{prefix}{cid}",
-                "label": sanitize_label(labels_map.get(cid, f"Community {cid}")),
-                "x": round(group["x"] / count, COORD_PRECISION),
-                "y": round(group["y"] / count, COORD_PRECISION),
-                "size": round(size, 2),
-                "color": COMMUNITY_COLORS[cid % len(COMMUNITY_COLORS)],
-                "community": cid,
-                "member_count": count,
-            }
-        )
+        tile = {
+            "id": f"{prefix}{cid}",
+            "label": sanitize_label(labels_map.get(cid, f"Community {cid}")),
+            "x": round(group["x"] / count, COORD_PRECISION),
+            "y": round(group["y"] / count, COORD_PRECISION),
+            "size": round(size, 2),
+            "color": COMMUNITY_COLORS[cid % len(COMMUNITY_COLORS)],
+            "community": cid,
+            "member_count": count,
+        }
+        if heat_enabled:
+            tile["heat"] = round(group["heat_max"], 4)
+        tiles.append(tile)
 
     node_community = {node["id"]: node["community"] for node in nodes}
     weights: dict[tuple[int, int], int] = {}
@@ -527,6 +604,69 @@ def _safe_edge_weight(value, default: float = 1.0) -> float:
     if not math.isfinite(weight) or weight < 0:
         return default
     return round(weight, 4)
+
+
+def _heat_component(value) -> float | None:
+    """Coerce one raw ``scar_count``/``churn_score`` attr, or ``None``.
+
+    ``None`` covers "absent" (the attr isn't set) and "unusable" (non-numeric,
+    negative, or non-finite) identically — both mean this node contributes
+    nothing to the heat computation, same as if the attr had never been
+    written. This is what lets a partially-populated graph (some nodes tagged,
+    some not) degrade gracefully instead of erroring.
+    """
+    if value is None:
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    return parsed
+
+
+def _node_heat_values(G: nx.Graph) -> dict | None:
+    """``{node_id: heat}`` in ``[0, 1]``, or ``None`` if no node has heat data.
+
+    ``None`` is the signal :func:`_build_payload` and :func:`_wire_payload`
+    both key off to skip the overlay entirely (module docstring, "Absent ->
+    true no-op") — returning an all-zero dict instead would look identical in
+    every value but would still turn the overlay "on" with nothing to show,
+    which is not the same guarantee.
+
+    Each present component (``scar_count``, ``churn_score``) is min-max
+    normalised against its own maximum across the graph, independently — they
+    are different units (a count vs. a decayed rate) and cannot be compared on
+    a shared scale without one. A node's heat is the mean of whichever
+    components it has; a node with neither is simply not hot (0.0) but does
+    not disable the overlay for the rest of the graph.
+    """
+    raw: dict = {}
+    any_present = False
+    for node_id, data in G.nodes(data=True):
+        scar = _heat_component(data.get(HEAT_SCAR_FIELD))
+        churn = _heat_component(data.get(HEAT_CHURN_FIELD))
+        if scar is not None or churn is not None:
+            any_present = True
+        raw[node_id] = (scar, churn)
+
+    if not any_present:
+        return None
+
+    max_scar = max((s for s, _ in raw.values() if s is not None), default=0.0)
+    max_churn = max((c for _, c in raw.values() if c is not None), default=0.0)
+
+    heat: dict = {}
+    for node_id, (scar, churn) in raw.items():
+        parts = []
+        if scar is not None:
+            parts.append(scar / max_scar if max_scar > 0 else 0.0)
+        if churn is not None:
+            parts.append(churn / max_churn if max_churn > 0 else 0.0)
+        value = sum(parts) / len(parts) if parts else 0.0
+        heat[node_id] = round(min(1.0, max(0.0, value)), 4)
+    return heat
 
 
 def _js_safe(obj) -> str:
@@ -606,6 +746,11 @@ def _build_payload(
     max_mc = (max(member_counts.values(), default=1) or 1) if member_counts else 1
     labels_map = community_labels or {}
     node_levels = _node_zoom_levels(G)
+    # T1.10: None on every graph until M2 ships scar_count/churn_score onto
+    # nodes — see _node_heat_values and the module docstring's "Heat overlay"
+    # section. heat_enabled gates every other heat code path below.
+    heat_values = _node_heat_values(G)
+    heat_enabled = heat_values is not None
 
     nodes = []
     for node_id, data in G.nodes(data=True):
@@ -625,27 +770,31 @@ def _build_payload(
             size = MIN_NODE_SIZE + (MAX_NODE_SIZE - MIN_NODE_SIZE) * math.sqrt(
                 deg / max_deg
             )
-        nodes.append(
-            {
-                "id": str(node_id),
-                "label": sanitize_label(data.get("label", node_id)),
-                "x": round(float(position[0]), COORD_PRECISION),
-                "y": round(float(position[1]), COORD_PRECISION),
-                "size": round(size, 2),
-                # First-class per-node community id — this is the partition key
-                # T1.8 chunks on. Do not fold it into a nested object. Colour and
-                # community name are NOT stored per node: they are functions of
-                # this id, looked up from ``payload["communities"]`` by the JS.
-                "community": cid,
-                "source_file": sanitize_label(str(data.get("source_file") or "")),
-                "source_location": sanitize_label(str(data.get("source_location") or "")),
-                "file_type": data.get("file_type", ""),
-                "degree": deg,
-                # Semantic-zoom detail level: 1 == shown from level 1 onward
-                # (file/concept), 2 == symbol inside a file, revealed at level 2.
-                "level": node_levels.get(node_id, LEVEL_FILE),
-            }
-        )
+        node_record = {
+            "id": str(node_id),
+            "label": sanitize_label(data.get("label", node_id)),
+            "x": round(float(position[0]), COORD_PRECISION),
+            "y": round(float(position[1]), COORD_PRECISION),
+            "size": round(size, 2),
+            # First-class per-node community id — this is the partition key
+            # T1.8 chunks on. Do not fold it into a nested object. Colour and
+            # community name are NOT stored per node: they are functions of
+            # this id, looked up from ``payload["communities"]`` by the JS.
+            "community": cid,
+            "source_file": sanitize_label(str(data.get("source_file") or "")),
+            "source_location": sanitize_label(str(data.get("source_location") or "")),
+            "file_type": data.get("file_type", ""),
+            "degree": deg,
+            # Semantic-zoom detail level: 1 == shown from level 1 onward
+            # (file/concept), 2 == symbol inside a file, revealed at level 2.
+            "level": node_levels.get(node_id, LEVEL_FILE),
+        }
+        if heat_enabled:
+            # Only added to the dict when the graph has heat data anywhere —
+            # keeps a heat-less export's node records identical in shape to
+            # before T1.10, not just identical in the fields that get shipped.
+            node_record[HEAT_FIELD] = heat_values.get(node_id, 0.0)
+        nodes.append(node_record)
 
     present = {n["id"] for n in nodes}
     edges = []
@@ -720,7 +869,8 @@ def _build_payload(
     prefix = _tile_prefix(node["id"] for node in nodes)
     if enabled:
         tiles, tile_edges, total_tile_edges = _community_tiles(
-            nodes, edges, labels_map, prefix, edge_budget=budget
+            nodes, edges, labels_map, prefix, edge_budget=budget,
+            heat_enabled=heat_enabled,
         )
 
     symbol_count = sum(1 for node in nodes if node["level"] == LEVEL_SYMBOL)
@@ -780,6 +930,18 @@ def _build_payload(
             # T1.9: camera ratio above which no label renders, tiles included —
             # see :data:`LABEL_MAX_RATIO`.
             "label_max_ratio": LABEL_MAX_RATIO,
+            # T1.10: always present so the glue script has one flag to check
+            # rather than a key that sometimes doesn't exist; `enabled` is the
+            # only field every heat code path (reducer, toggle) looks at, and
+            # it is `false` on every graph.json in this repo today (M2 hasn't
+            # shipped scar_count/churn_score) — see the module docstring's
+            # "Heat overlay" section.
+            "heat": {
+                "enabled": heat_enabled,
+                "hot_color": HEAT_HOT_COLOR,
+                "blend_max": HEAT_BLEND_MAX,
+                "default_on": HEAT_DEFAULT_ON if heat_enabled else False,
+            },
         },
         "nodes": nodes,
         "edges": edges,
@@ -882,21 +1044,28 @@ def _wire_payload(payload: dict, chunked: bool) -> tuple[dict, dict[str, str]]:
     encoded, so there is exactly one wire format to read on the JS side).
     """
     meta = dict(payload["meta"])
+    # T1.10: "heat" only joins the wire format when the graph actually has
+    # heat data anywhere (module docstring, "Absent -> true no-op") — a
+    # heat-less export's `fields.node`/`fields.tile` are byte-identical to
+    # before this feature existed.
+    heat_enabled = bool(meta.get("heat", {}).get("enabled"))
+    node_fields = NODE_FIELDS + (HEAT_FIELD,) if heat_enabled else NODE_FIELDS
+    tile_fields = TILE_FIELDS + (HEAT_FIELD,) if heat_enabled else TILE_FIELDS
     inline = {
         "meta": meta,
         # The decoder header. Emitted whether or not chunking is on, because the
         # inline arrays use the same encoding as the chunks.
         "fields": {
-            "node": list(NODE_FIELDS),
+            "node": list(node_fields),
             "edge": list(EDGE_FIELDS),
             "stub": list(STUB_FIELDS),
             "search": list(SEARCH_FIELDS),
-            "tile": list(TILE_FIELDS),
+            "tile": list(tile_fields),
             "tile_edge": list(TILE_EDGE_FIELDS),
             "legend": list(LEGEND_FIELDS),
         },
         "communities": payload["communities"],
-        "tiles": _encode_rows(payload["tiles"], TILE_FIELDS),
+        "tiles": _encode_rows(payload["tiles"], tile_fields),
         "tile_edges": _encode_rows(payload["tile_edges"], TILE_EDGE_FIELDS),
         "legend": _encode_rows(payload["legend"], LEGEND_FIELDS),
         "nodes": [],
@@ -908,7 +1077,7 @@ def _wire_payload(payload: dict, chunked: bool) -> tuple[dict, dict[str, str]]:
         meta["chunking"] = {"enabled": False, "dir": CHUNK_DIR_NAME,
                             "communities": [], "chunk_count": 0,
                             "search_index": None}
-        inline["nodes"] = _encode_rows(payload["nodes"], NODE_FIELDS)
+        inline["nodes"] = _encode_rows(payload["nodes"], node_fields)
         inline["edges"] = _encode_rows(payload["edges"], EDGE_FIELDS)
         return inline, files
 
@@ -918,7 +1087,7 @@ def _wire_payload(payload: dict, chunked: bool) -> tuple[dict, dict[str, str]]:
         files[CHUNK_FILE_TEMPLATE.format(cid=cid)] = _chunk_js(
             cid,
             {
-                "nodes": _encode_rows(data["nodes"], NODE_FIELDS),
+                "nodes": _encode_rows(data["nodes"], node_fields),
                 "edges": _encode_rows(data["edges"], EDGE_FIELDS),
                 "boundary": _encode_rows(data["boundary"], EDGE_FIELDS),
                 "stubs": _encode_rows(data["stubs"], STUB_FIELDS),
@@ -1024,6 +1193,12 @@ def _styles() -> str:
   .zoom-sep { color: #3a3a5e; }
   #zoom-reset { background: #0f0f1a; border: 1px solid #3a3a5e; color: #aaa; font: inherit; padding: 3px 9px; border-radius: 5px; cursor: pointer; }
   #zoom-reset:hover { border-color: #4E79A7; color: #e0e0e0; }
+  #heat-wrap { padding: 10px 12px; border-bottom: 1px solid #2a2a4e; }
+  #heat-wrap label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: #aaa; user-select: none; }
+  #heat-wrap label:hover { color: #e0e0e0; }
+  #heat-toggle { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; border: 1.5px solid #3a3a5e; border-radius: 3px; background: #0f0f1a; cursor: pointer; position: relative; flex-shrink: 0; }
+  #heat-toggle:checked { background: #ff3b30; border-color: #ff3b30; }
+  #heat-toggle:checked::after { content: ''; position: absolute; left: 3.5px; top: 1px; width: 4px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 </style>"""
 
 
@@ -1057,6 +1232,28 @@ def _zoom_hud(meta: dict) -> str:
         f'    <div id="zoom-levels">{"".join(rendered)}</div>\n'
         '    <button id="zoom-reset" type="button">Overview</button>\n'
         "  </div>\n"
+    )
+
+
+def _heat_toggle(meta: dict) -> str:
+    """The heat-overlay checkbox, or nothing (T1.10 / PRD M1.4).
+
+    Emitted only when the graph actually carries ``scar_count``/
+    ``churn_score`` on at least one node — every ``graph.json`` in this repo
+    until M2 ships (module docstring), so this returns ``""`` for every
+    fixture today and the sidebar gets no extra DOM at all. Placed next to the
+    legend (:func:`_zoom_hud` covers the top-of-canvas HUD; this is sidebar
+    chrome, matching where T1.6 put search/legend controls).
+    """
+    heat = meta.get("heat", {})
+    if not heat.get("enabled"):
+        return ""
+    checked = " checked" if heat.get("default_on") else ""
+    return (
+        '    <div id="heat-wrap">\n'
+        f'      <label><input type="checkbox" id="heat-toggle"{checked}>'
+        "Heat overlay (scar/churn)</label>\n"
+        "    </div>\n"
     )
 
 
@@ -1132,6 +1329,45 @@ def _glue_script(camera_ratio: float) -> str:
       return name === undefined ? ('Community ' + cid) : name;
     }}
 
+    // -----------------------------------------------------------------------
+    // T1.10 heat overlay (PRD M1.4) — stub now, data later (M2 mines git
+    // history into scar_count/churn_score). HEAT.enabled is false on every
+    // graph.json in this repo today, and every function below is a no-op
+    // whenever it is: blendToHot returns its input unchanged, and nothing
+    // calls it at all once heatOverlayOn (below) is false. See the Python
+    // module docstring's "Heat overlay" section for the full design.
+    // -----------------------------------------------------------------------
+    var HEAT = (DATA.meta && DATA.meta.heat) || {{ enabled: false }};
+    var HEAT_HOT = HEAT.hot_color || '#ff3b30';
+    var HEAT_BLEND_MAX = typeof HEAT.blend_max === 'number' ? HEAT.blend_max : 0.7;
+
+    function hexToRgb(hex) {{
+      var m = /^#?([0-9a-f]{{6}})$/i.exec(String(hex || ''));
+      if (!m) return null;
+      var n = parseInt(m[1], 16);
+      return {{ r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 }};
+    }}
+    function toHex2(v) {{
+      var b = v < 0 ? 0 : (v > 255 ? 255 : Math.round(v));
+      var s = b.toString(16);
+      return s.length === 1 ? '0' + s : s;
+    }}
+    // Blends `hex` toward HEAT_HOT by `t * HEAT_BLEND_MAX` (t clamped to
+    // [0, 1]). Additive, never a replacement: HEAT_BLEND_MAX < 1 guarantees
+    // the base community colour is still visible at t == 1 (PRD M1.4 — "shade
+    // intensity" not "recolour"). Returns `hex` unchanged for any input that
+    // is not a real heat value, which is what makes this a true no-op when
+    // heat data is absent (t is then always undefined).
+    function blendToHot(hex, t) {{
+      if (typeof t !== 'number' || !isFinite(t) || t <= 0) return hex;
+      var c1 = hexToRgb(hex), c2 = hexToRgb(HEAT_HOT);
+      if (!c1 || !c2) return hex;
+      var f = (t > 1 ? 1 : t) * HEAT_BLEND_MAX;
+      return '#' + toHex2(c1.r + (c2.r - c1.r) * f)
+                 + toHex2(c1.g + (c2.g - c1.g) * f)
+                 + toHex2(c1.b + (c2.b - c1.b) * f);
+    }}
+
     var graph = new graphology.Graph({{ type: 'mixed', multi: false }});
     var i, n, e;
 
@@ -1141,6 +1377,10 @@ def _glue_script(camera_ratio: float) -> str:
         community: o.community, community_name: commName(o.community),
         source_file: o.source_file || '', source_location: o.source_location || '',
         file_type: o.file_type || '', degree: o.degree || 0, level: o.level,
+        // Undefined whenever HEAT.enabled is false (the field isn't even in
+        // FIELDS.node then) — the reducer's typeof check treats that exactly
+        // like "no heat", which is the point.
+        heat: o.heat,
         isStub: false
       }};
     }}
@@ -1210,7 +1450,10 @@ def _glue_script(camera_ratio: float) -> str:
         graph.addNode(n.id, {{
           label: n.label, x: n.x, y: n.y, size: n.size, color: n.color,
           community: n.community, community_name: n.label,
-          member_count: n.member_count, isTile: true, level: 0
+          member_count: n.member_count, isTile: true, level: 0,
+          // T1.10: MAX of member heat, not sum/mean — see _community_tiles.
+          // Undefined when HEAT.enabled is false, same as a real node.
+          heat: n.heat
         }});
       }}
       var tileEdges = rowsToObjects(DATA.tile_edges || [], FIELDS.tile_edge || []);
@@ -1961,6 +2204,23 @@ def _glue_script(camera_ratio: float) -> str:
     }});
 
     // -------------------------------------------------------------------
+    // T1.10 heat overlay toggle. The checkbox only exists in the DOM when
+    // HEAT.enabled (see _heat_toggle in webgl_html.py), so heatToggle is null
+    // — and heatOverlayOn stays permanently false — on every graph without
+    // heat data. That is the whole no-op guarantee for this block: nothing
+    // here can turn heatOverlayOn true unless the checkbox exists, and the
+    // checkbox cannot exist unless the payload actually carries heat.
+    // -------------------------------------------------------------------
+    var heatToggle = document.getElementById('heat-toggle');
+    var heatOverlayOn = !!(HEAT.enabled && heatToggle && heatToggle.checked);
+    if (heatToggle) {{
+      heatToggle.addEventListener('change', function () {{
+        heatOverlayOn = heatToggle.checked;
+        renderer.refresh();
+      }});
+    }}
+
+    // -------------------------------------------------------------------
     // Reducers — the single place hide/highlight state actually reaches the
     // canvas. Sigma calls these per node/edge on every render, so toggling
     // `hiddenCommunities`/`searchMatches`/`selectedNode` above and calling
@@ -1977,12 +2237,20 @@ def _glue_script(camera_ratio: float) -> str:
         // naming the regions is the entire point of level 0.
         res.forceLabel = true;
         res.zIndex = 1;
+        // T1.10: additive tint, applied before the loading-label text below
+        // so a "(loading...)" tile can still be hot. No-op unless the toggle
+        // is on AND this tile has a numeric heat.
+        if (heatOverlayOn) res.color = blendToHot(res.color, data.heat);
         // T1.8 loading UX: the tile IS the progress indicator, in place, where
         // the detail is about to appear. Beats a dead click.
         if (chunkPending.has(data.community)) res.label = data.label + ' (loading...)';
         else if (chunkFailed.has(data.community)) res.label = data.label + ' (load failed)';
         return res;
       }}
+      // T1.10: same additive tint for real nodes, applied before search
+      // dimming so a dimmed (non-matching) node still reads as dimmed rather
+      // than fighting the overlay for its colour.
+      if (heatOverlayOn) res.color = blendToHot(res.color, data.heat);
       if (searchMatches) {{
         if (searchMatches.has(node)) {{
           res.zIndex = 1;
@@ -2071,13 +2339,21 @@ def _glue_script(camera_ratio: float) -> str:
       window.SPRAWL.ready = true;
     }}
 
-    // T1.10's heat overlay hook lands in the reducers above (extend, don't
-    // duplicate). window.SPRAWL is the test/automation surface for T1.6.
+    // window.SPRAWL is the test/automation surface, first built for T1.6.
     window.SPRAWL = {{
       graph: graph, renderer: renderer, camera: camera, data: DATA,
       esc: esc, showInfo: showInfo, goToNode: goToNode, ready: false, firstRenderMs: null,
       levelForRatio: levelForRatio, zoomIntoCommunity: zoomIntoCommunity,
       isVisible: isVisible,
+      // T1.10 heat-overlay surface: what a browser test needs to prove the
+      // overlay tints a hot node/tile and, critically, that it does nothing
+      // at all when HEAT.enabled is false.
+      heat: {{
+        enabled: HEAT.enabled,
+        get on() {{ return heatOverlayOn; }},
+        set on(v) {{ heatOverlayOn = !!v; renderer.refresh(); }},
+        blend: blendToHot
+      }},
       // T1.8 chunk surface — what a browser test needs to prove lazy loading
       // actually happened rather than everything having shipped inline.
       chunks: {{
@@ -2202,6 +2478,13 @@ def to_webgl_html(
             mechanism T1.8 shipped as ``LEVEL0_MAX_TILE_EDGES``) and at levels
             1/2 as a render-time cap the glue script enforces — see the module
             docstring's "Render budget" section.
+
+    No parameter controls the heat overlay (T1.10): it is entirely
+    data-driven. ``G`` nodes carrying ``scar_count``/``churn_score`` turn it on
+    automatically (toggle defaults to :data:`HEAT_DEFAULT_ON`); a graph with
+    neither, which is every graph.json in this repo until M2 ships, gets no
+    overlay, no toggle, and no extra bytes on the wire — see the module
+    docstring's "Heat overlay" section.
     """
     del node_limit  # documented no-op; see the docstring
 
@@ -2257,7 +2540,7 @@ def to_webgl_html(
       </div>
       <div id="legend"></div>
     </div>
-  </div>
+{_heat_toggle(payload["meta"])}  </div>
   <div id="stats">{stats}</div>
 </div>
 <script type="application/json" id="graph-data">{_js_safe(inline)}</script>

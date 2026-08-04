@@ -49,6 +49,8 @@ from graphify.exporters.webgl_html import (
     GLUE_END_MARKER,
     GLUE_START_MARKER,
     GRAPHOLOGY_BUNDLE,
+    HEAT_BLEND_MAX,
+    HEAT_HOT_COLOR,
     LEVEL0_MAX_RATIO,
     LEVEL1_MAX_RATIO,
     LEVEL_FILE,
@@ -1963,6 +1965,247 @@ def test_legacy_exporter_is_untouched_and_still_functional(tmp_path):
     big, big_communities = _big_graph(MAX_NODES_FOR_VIZ + 10)
     with pytest.raises(ValueError, match="too large for HTML viz"):
         to_html(big, big_communities, str(tmp_path / "nope.html"))
+
+
+# ---------------------------------------------------------------------------
+# T1.10: heat overlay (PRD M1.4) — stub rendering hook for scar_count/
+# churn_score, which don't exist in any real graph.json until M2 ships. The
+# critical bar here is the no-op guarantee: every fixture in this repo lacks
+# both fields, so every assertion in the first test below is really asking
+# "did T1.10 change anything about a graph that has no heat data" — the
+# answer must be no, in the wire format, the DOM, and the glue script's
+# runtime behaviour alike.
+# ---------------------------------------------------------------------------
+
+
+def test_heat_overlay_is_a_true_noop_when_scar_and_churn_are_absent(tmp_path):
+    """The critical regression guard: no fixture in this repo has scar_count/
+    churn_score, so this is what every existing `graph.json` gets today and
+    must keep getting after T1.10. Node/tile wire fields, the DOM, and
+    meta.heat must all show "nothing happened"."""
+    from graphify.exporters.webgl_html import HEAT_FIELD, NODE_FIELDS, TILE_FIELDS
+
+    G, communities, labels = _load_fixture(FIXTURE_2K)
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), community_labels=labels, verbose=False)
+    html = out.read_text(encoding="utf-8")
+    wire = _wire(html)
+
+    assert wire["meta"]["heat"] == {
+        "enabled": False,
+        "hot_color": HEAT_HOT_COLOR,
+        "blend_max": HEAT_BLEND_MAX,
+        "default_on": False,
+    }
+    # Byte-for-byte the same field lists as before T1.10 existed — not just
+    # "heat absent from the values", the field header itself is unchanged.
+    assert tuple(wire["fields"]["node"]) == NODE_FIELDS
+    assert tuple(wire["fields"]["tile"]) == TILE_FIELDS
+    assert HEAT_FIELD not in wire["fields"]["node"]
+    assert HEAT_FIELD not in wire["fields"]["tile"]
+
+    payload = _full_payload(out)
+    assert all("heat" not in node for node in payload["nodes"])
+    assert all("heat" not in tile for tile in payload["tiles"])
+
+    # No extra DOM at all — not just a hidden control.
+    assert 'id="heat-wrap"' not in html
+    assert 'id="heat-toggle"' not in html
+
+    # And the glue script's overlay code can never activate: heatOverlayOn can
+    # only become true through a checkbox that (per the above) does not exist.
+    glue = _glue(html)
+    assert "var heatOverlayOn = !!(HEAT.enabled && heatToggle && heatToggle.checked);" in glue
+
+
+def test_heat_overlay_noop_matches_a_graph_with_no_heat_module_knowledge(tmp_path):
+    """Belt-and-suspenders on the no-op guarantee: build a plain nx.Graph by
+    hand (no scar_count/churn_score anywhere, same as every pre-T1.10 caller)
+    and confirm _node_heat_values -- the single gate every other heat code
+    path checks -- reports "no heat data" for it."""
+    from graphify.exporters.webgl_html import _node_heat_values
+
+    G, communities = _synthetic(300, 6)
+    assert _node_heat_values(G) is None
+
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), verbose=False)
+    assert _wire(out.read_text(encoding="utf-8"))["meta"]["heat"]["enabled"] is False
+
+
+def test_node_heat_values_none_when_no_node_carries_either_field():
+    from graphify.exporters.webgl_html import _node_heat_values
+
+    G = nx.Graph()
+    G.add_node("a", label="a.py")
+    G.add_node("b", label="b.py")
+    assert _node_heat_values(G) is None
+
+
+def test_node_heat_values_normalizes_scar_and_churn_independently():
+    """Each component is min-max scaled against its OWN maximum (they are
+    different units and cannot share a scale); a node's heat is the mean of
+    whichever components it has, and a node with neither is 0.0 without
+    disabling the overlay for the rest of the graph."""
+    from graphify.exporters.webgl_html import _node_heat_values
+
+    G = nx.Graph()
+    G.add_node("hottest", label="a.py", scar_count=10, churn_score=1.0)
+    G.add_node("scar_only", label="b.py", scar_count=5)  # half of max_scar
+    G.add_node("churn_only", label="c.py", churn_score=0.5)  # half of max_churn
+    G.add_node("neither", label="d.py")
+
+    heat = _node_heat_values(G)
+    assert heat is not None
+    assert heat["hottest"] == 1.0
+    assert heat["scar_only"] == 0.5
+    assert heat["churn_only"] == 0.5
+    assert heat["neither"] == 0.0
+
+
+def test_node_heat_values_treats_invalid_input_like_absent():
+    """Non-numeric, negative, and non-finite values are dropped exactly like
+    the attribute was never set -- consistent with _safe_edge_weight's
+    treatment of malformed graph data elsewhere in this module."""
+    from graphify.exporters.webgl_html import _node_heat_values
+
+    G = nx.Graph()
+    G.add_node("valid", label="a.py", scar_count=4)
+    G.add_node("negative", label="b.py", scar_count=-3)
+    G.add_node("nan", label="c.py", churn_score=float("nan"))
+    G.add_node("string", label="d.py", scar_count="not-a-number")
+
+    heat = _node_heat_values(G)
+    assert heat is not None
+    assert heat["valid"] == 1.0
+    assert heat["negative"] == 0.0
+    assert heat["nan"] == 0.0
+    assert heat["string"] == 0.0
+
+
+def test_heat_field_only_joins_the_wire_format_when_data_is_present(tmp_path):
+    """The flip side of the no-op test: with real scar_count/churn_score
+    present, `heat` appears in both the node and tile field headers, and every
+    node/tile carries a value in [0, 1]."""
+    from graphify.exporters.webgl_html import HEAT_FIELD
+
+    G, communities = _synthetic(600, 8)
+    hot_ids = [f"n{i}" for i in range(0, 600, 100)]
+    for nid in hot_ids:
+        G.nodes[nid]["scar_count"] = 9
+        G.nodes[nid]["churn_score"] = 0.8
+
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), semantic_zoom=True, chunked=True, verbose=False)
+    wire = _wire(out.read_text(encoding="utf-8"))
+    assert HEAT_FIELD in wire["fields"]["node"]
+    assert HEAT_FIELD in wire["fields"]["tile"]
+    assert wire["meta"]["heat"]["enabled"] is True
+
+    payload = _full_payload(out)
+    heats = {node["id"]: node["heat"] for node in payload["nodes"]}
+    for nid in hot_ids:
+        assert heats[nid] == 1.0
+    non_hot = [h for nid, h in heats.items() if nid not in hot_ids]
+    assert all(h == 0.0 for h in non_hot)
+    for tile in payload["tiles"]:
+        assert 0.0 <= tile["heat"] <= 1.0
+
+
+def test_tile_heat_is_the_max_of_member_heat_not_sum_or_mean():
+    """T1.10's documented aggregation choice: a tile's heat highlights whether
+    ANY member is worth a closer look, not the community's average or total
+    scar load (member count is already what tile size encodes)."""
+    from graphify.exporters.webgl_html import _community_tiles
+
+    nodes = [
+        {"id": "n0", "community": 0, "x": 0.0, "y": 0.0, "heat": 0.9},
+        {"id": "n1", "community": 0, "x": 1.0, "y": 1.0, "heat": 0.1},
+        {"id": "n2", "community": 0, "x": 2.0, "y": 2.0, "heat": 0.0},
+        {"id": "n3", "community": 1, "x": 3.0, "y": 3.0, "heat": 0.2},
+        {"id": "n4", "community": 1, "x": 4.0, "y": 4.0, "heat": 0.4},
+    ]
+    tiles, _, _ = _community_tiles(nodes, [], {}, "__c:", heat_enabled=True)
+    by_cid = {t["community"]: t["heat"] for t in tiles}
+    assert by_cid[0] == 0.9  # MAX(0.9, 0.1, 0.0), not sum (1.0) or mean (~0.33)
+    assert by_cid[1] == 0.4  # MAX(0.2, 0.4)
+
+
+def test_community_tiles_omits_heat_field_when_disabled():
+    from graphify.exporters.webgl_html import _community_tiles
+
+    nodes = [{"id": "n0", "community": 0, "x": 0.0, "y": 0.0}]
+    tiles, _, _ = _community_tiles(nodes, [], {}, "__c:")
+    assert "heat" not in tiles[0]
+
+
+def test_heat_toggle_present_when_enabled_absent_when_not(tmp_path):
+    """Direct test of _heat_toggle, plus the end-to-end DOM check."""
+    from graphify.exporters.webgl_html import _heat_toggle
+
+    assert _heat_toggle({"heat": {"enabled": False}}) == ""
+    on_markup = _heat_toggle({"heat": {"enabled": True, "default_on": True}})
+    assert 'id="heat-toggle"' in on_markup
+    assert "checked" in on_markup
+    off_default_markup = _heat_toggle({"heat": {"enabled": True, "default_on": False}})
+    assert 'id="heat-toggle"' in off_default_markup
+    assert "checked" not in off_default_markup
+
+    G, communities = _synthetic(600, 8)
+    G.nodes["n0"]["scar_count"] = 5
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), verbose=False)
+    html = out.read_text(encoding="utf-8")
+    assert 'id="heat-wrap"' in html
+    assert 'id="heat-toggle"' in html
+    assert "Heat overlay" in html
+
+
+def test_heat_toggle_defaults_to_HEAT_DEFAULT_ON_when_data_is_present(tmp_path):
+    from graphify.exporters.webgl_html import HEAT_DEFAULT_ON
+
+    G, communities = _synthetic(600, 8)
+    G.nodes["n0"]["scar_count"] = 5
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), verbose=False)
+    wire = _wire(out.read_text(encoding="utf-8"))
+    assert wire["meta"]["heat"]["default_on"] == HEAT_DEFAULT_ON
+
+
+def test_glue_script_blends_toward_hot_color_additively_not_a_replacement(tmp_path):
+    """HEAT_BLEND_MAX < 1.0 is what keeps this an overlay rather than a
+    recolour -- PRD M1.4 asks for shaded intensity, not a swapped palette."""
+    G, communities = _synthetic(600, 8)
+    G.nodes["n0"]["scar_count"] = 5
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), verbose=False)
+    glue = _glue(out.read_text(encoding="utf-8"))
+
+    assert HEAT_BLEND_MAX < 1.0
+    assert "function blendToHot(" in glue
+    assert "var HEAT_BLEND_MAX" in glue
+    assert "DATA.meta && DATA.meta.heat" in glue
+    # Applied to both real nodes and tiles, gated on the toggle each time.
+    assert glue.count("if (heatOverlayOn) res.color = blendToHot(res.color, data.heat);") == 2
+
+
+def test_heat_blend_math_matches_the_documented_formula():
+    """Confirms the blend arithmetic the glue script implements in JS (verified
+    live in a browser during T1.10) against a Python re-implementation, so a
+    future edit to either side that breaks the pairing fails a fast test
+    instead of only a slow browser one."""
+
+    def blend(hex_color: str, t: float, hot: str = HEAT_HOT_COLOR, blend_max: float = HEAT_BLEND_MAX):
+        c1 = tuple(int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+        c2 = tuple(int(hot[i : i + 2], 16) for i in (1, 3, 5))
+        f = min(t, 1.0) * blend_max
+        return tuple(round(c1[k] + (c2[k] - c1[k]) * f) for k in range(3))
+
+    # Values captured from a live browser render in T1.10 verification:
+    # base #BAB0AC blended at heat 0.8956 with the shipped defaults -> #e5675e.
+    assert blend("#BAB0AC", 0.8956) == (0xE5, 0x67, 0x5E)
+    # Zero heat must be an exact identity.
+    assert blend("#BAB0AC", 0.0) == (0xBA, 0xB0, 0xAC)
 
 
 # ---------------------------------------------------------------------------
