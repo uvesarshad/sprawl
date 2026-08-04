@@ -228,16 +228,37 @@ class _SSRFGuardedHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_SSRFGuardedHTTPSConnection, req)
 
 
+# Headers that must never survive a cross-origin redirect. urllib copies a
+# Request's headers onto the redirected request verbatim, so without this an
+# API host that redirects to a third party would hand that third party the
+# caller's credentials.
+_SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie"}
+
+
 class _NoFileRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Redirect handler that re-validates every redirect target.
 
     Prevents open-redirect SSRF attacks where an http:// URL redirects
-    to file:// or an internal address.
+    to file:// or an internal address. Also strips credential headers when the
+    redirect crosses to a different origin, so an ``Authorization`` header set
+    by the caller (see :func:`safe_fetch`'s ``headers``) cannot leak.
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_url(newurl)          # raises ValueError if scheme is wrong
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old = urllib.parse.urlparse(req.full_url)
+        new = urllib.parse.urlparse(newurl)
+        if (old.scheme.lower(), old.hostname, old.port) != (new.scheme.lower(), new.hostname, new.port):
+            for name in list(new_req.headers):
+                if name.lower() in _SENSITIVE_HEADERS:
+                    new_req.headers.pop(name, None)
+            for name in list(getattr(new_req, "unredirected_hdrs", {})):
+                if name.lower() in _SENSITIVE_HEADERS:
+                    new_req.unredirected_hdrs.pop(name, None)
+        return new_req
 
 
 def _build_opener() -> urllib.request.OpenerDirector:
@@ -255,7 +276,12 @@ def _build_opener() -> urllib.request.OpenerDirector:
 # Safe fetch
 # ---------------------------------------------------------------------------
 
-def safe_fetch(url: str, max_bytes: int = _MAX_FETCH_BYTES, timeout: int = 30) -> bytes:
+def safe_fetch(
+    url: str,
+    max_bytes: int = _MAX_FETCH_BYTES,
+    timeout: int = 30,
+    headers: Mapping[str, str] | None = None,
+) -> bytes:
     """Fetch *url* and return raw bytes.
 
     Protections applied:
@@ -265,6 +291,14 @@ def safe_fetch(url: str, max_bytes: int = _MAX_FETCH_BYTES, timeout: int = 30) -
     - Non-2xx status raises urllib.error.HTTPError
     - Network errors propagate as urllib.error.URLError / OSError
 
+    ``headers`` (optional, default None → byte-identical behaviour to before)
+    adds request headers on top of the default User-Agent, so callers that must
+    authenticate — the GitHub REST enrichment in ``github_enrich.py`` — can do
+    so *through* this function rather than around it, keeping the SSRF guard,
+    the redirect re-validation and the size cap on the authenticated path too.
+    Credential headers are stripped on a cross-origin redirect by
+    :class:`_NoFileRedirectHandler`.
+
     Raises:
         ValueError        - disallowed scheme or redirect target
         urllib.error.HTTPError  - non-2xx HTTP status
@@ -273,7 +307,10 @@ def safe_fetch(url: str, max_bytes: int = _MAX_FETCH_BYTES, timeout: int = 30) -
     """
     validate_url(url)
     opener = _build_opener()
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 graphify/1.0"})
+    request_headers = {"User-Agent": "Mozilla/5.0 graphify/1.0"}
+    if headers:
+        request_headers.update({str(k): str(v) for k, v in headers.items()})
+    req = urllib.request.Request(url, headers=request_headers)
 
     with opener.open(req, timeout=timeout) as resp:
         # urllib raises HTTPError for non-2xx when using urlopen directly;

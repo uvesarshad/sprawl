@@ -757,7 +757,12 @@ graphify excavate ./my-repo                       # excavate a specific repo (gr
 graphify excavate --no-llm                        # deterministic pass only: churn_score, scar_count, summary — no network/LLM calls at all
 graphify excavate --backend claude-cli            # force a specific distiller backend (claude-cli/codex-cli need no API key; also accepts any `graphify extract --backend` name, or ollama)
 graphify excavate --limit 50                      # cap how many file-level nodes are processed (cost control while testing)
-graphify excavate --github                        # NOT YET IMPLEMENTED (T2.3, blocked on `gh auth login`) — exits with an error, does not run
+graphify excavate --github                        # also mine the GitHub remote: commits → PRs → review threads → linked issues (PR/issue text is the strongest "why" signal; commit messages are the fallback)
+graphify excavate --github --no-llm               # GitHub without an LLM: writes PR-backed scars[] citing real PR numbers, entirely from PR/issue titles
+#   auth: GITHUB_TOKEN (or GH_TOKEN), else an authenticated `gh` CLI (`gh auth login` once — no env var needed)
+#   cache: every API response is cached in graphify-out/cache/github/ keyed by (repo, endpoint); a re-run re-fetches nothing
+#   resume: completed nodes are recorded in graphify-out/cache/github/_progress.json and skipped on the next run
+#   no remote / no credentials / rate-limited → warns and falls back to git-only mode, never fails the run
 
 graphify export callflow-html                       # graphify-out/<project>-callflow.html
 graphify export callflow-html --max-sections 8      # cap generated architecture sections

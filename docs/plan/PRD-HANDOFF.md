@@ -60,6 +60,12 @@
 - **AGENT NOTE:** PR/issue threads are the primary signal, commit messages secondary — "keystrokes, not intent" (5W Finding C, R1). Build the GitHub path as core, not optional polish; git-only mode is the degraded fallback.
 - **AVOID:** unbounded API usage. Cache every response keyed by (repo, sha/PR#/issue#) — extend `cache.py`'s semantic-cache pattern; excavation must be resumable (write progress manifest; re-run skips completed nodes). Respect rate limits with backoff.
 - **SEE:** `graphify/prs.py` and `graphify/ingest.py` — check for reusable GitHub/HTTP plumbing before writing new; all fetches through `security.safe_fetch`.
+- **Corrected in T2.3 (26-08-04)**, all verified against the live API:
+  - **Forks need a parent fallback.** `/commits/{sha}/pulls` answers for a fork (it searches the whole fork network), but `/pulls/{n}`, `/pulls/{n}/reviews`, `/pulls/{n}/comments` and `/issues/{n}` all **404** on one. This repo's own remote is a fork, so without resolving `parent.full_name` (one cached `GET /repos/{owner}/{repo}`) excavating it would return nothing. Per-PR detail actually prefers the PR payload's own `base.repo.full_name`, which is exact rather than inferred.
+  - **`/commits/{sha}/pulls` already returns the full PR object** (title, body, state, `merged_at`, `user`, `labels`, `base.repo.full_name`), so no separate `GET /pulls/{n}` is needed.
+  - **"Review comments" is three endpoints, not one**, and each carries a distinct signal: `/pulls/{n}/reviews` (verdict + summary prose), `/pulls/{n}/comments` (line-anchored notes), `/issues/{n}/comments` (the conversation thread).
+  - **`gh api` has no built-in rate-limit backoff**, and plain `gh api` exposes neither the HTTP status nor the rate-limit headers — use `gh api -i` and parse the status line yourself (its output is CRLF).
+  - **Auth ordering as built:** `GITHUB_TOKEN`/`GH_TOKEN` → `security.safe_fetch` (which gained an optional, default-off `headers=` argument for this, plus cross-origin credential stripping in its redirect handler); otherwise the `gh` CLI, whose keyring token needs no env var and is what makes the flag work out of the box.
 
 ### M2.2 Intent distiller (LLM, opt-in)
 - `distill(node, HistoryBundle) -> IntentRecord` via `llm.py` backends (Claude/Gemini/OpenAI) + add an Ollama/OpenAI-compatible local endpoint option (base-URL override likely already possible in `llm.py` — verify before adding).

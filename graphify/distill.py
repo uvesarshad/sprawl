@@ -584,6 +584,7 @@ def build_prompt(node: dict, bundle: HistoryBundle, *, deterministic_summary: st
             lines.append("    diff excerpt" + (" (clipped)" if commit.diff_truncated else "") + ":")
             for diff_line in diff.splitlines():
                 lines.append(f"      {diff_line}")
+    lines.extend(_github_prompt_lines(getattr(bundle, "github", None)))
     lines.append("")
     lines.append("</untrusted_history>")
     lines.append("")
@@ -592,6 +593,91 @@ def build_prompt(node: dict, bundle: HistoryBundle, *, deterministic_summary: st
         "every other citation is discarded along with the claim it supports."
     )
     return "\n".join(lines)
+
+
+#: Budget for the GitHub section of the prompt. Deliberately smaller per item
+#: than the commit section's: a PR body is prose written for a reviewer, so its
+#: first paragraphs carry the argument, whereas a diff needs its lines.
+MAX_PROMPT_PULLS = 6
+MAX_PROMPT_PR_BODY_CHARS = 1800
+MAX_PROMPT_COMMENTS_PER_PR = 6
+MAX_PROMPT_COMMENT_CHARS = 500
+MAX_PROMPT_ISSUES = 8
+MAX_PROMPT_ISSUE_BODY_CHARS = 900
+
+
+def _github_prompt_lines(github) -> list[str]:
+    """The PR/review/issue block, or ``[]`` when there is no GitHub data.
+
+    This is the section 5W Finding C says matters most — "git history is a
+    record of keystrokes, not intent" — so it is presented *after* the commits
+    and explicitly ranked above them, while still living inside the same
+    ``<untrusted_history>`` fence: a PR body is written by a stranger and is
+    exactly as untrusted as a commit message.
+
+    Crucially the model is told to keep citing **shas**, not PR numbers. The
+    citation filter can verify a sha against the bundle; a PR number it could
+    only take on faith. The PR number that lands in ``scars[].pr`` is derived
+    from the sha the model cited, by the join ``github.commit_prs`` already
+    holds — so the schema's ``"pr": 482`` is filled in without the model ever
+    being in a position to invent it.
+    """
+    if github is None:
+        return []
+    pulls = list(getattr(github, "pulls", None) or ())[:MAX_PROMPT_PULLS]
+    issues = list(getattr(github, "issues", None) or ())[:MAX_PROMPT_ISSUES]
+    if not pulls and not issues:
+        return []
+
+    lines: list[str] = ["", ""]
+    lines.append(
+        "PULL REQUESTS AND LINKED ISSUES for the commits above. This is the "
+        "STRONGEST evidence available: a commit subject records a keystroke, a "
+        "PR body and its review thread record the argument, and an issue records "
+        "the problem in the reporter's own words. Prefer it over commit messages "
+        "wherever they disagree."
+    )
+    lines.append(
+        "Cite the COMMIT SHA, never the PR number — PR linkage is attached "
+        "automatically from the sha you cite."
+    )
+    for pull in pulls:
+        lines.append("")
+        merged = "merged" if getattr(pull, "merged", False) else str(getattr(pull, "state", "") or "?")
+        lines.append(f"--- PR #{pull.number} ({merged}) by {_neutralise(pull.author or '?')}: {_neutralise(pull.title)}")
+        shas = list(getattr(pull, "commits", None) or ())
+        if shas:
+            lines.append("    carries commit(s): " + ", ".join(_neutralise(s) for s in shas[:8]))
+        if getattr(pull, "labels", None):
+            lines.append("    labels: " + ", ".join(_neutralise(x) for x in pull.labels[:8]))
+        if pull.body:
+            lines.append("    description:")
+            for line in _clip(_neutralise(pull.body), MAX_PROMPT_PR_BODY_CHARS).splitlines():
+                lines.append(f"      {line}")
+        for comment in list(getattr(pull, "comments", None) or ())[:MAX_PROMPT_COMMENTS_PER_PR]:
+            where = f" on {_neutralise(comment.path)}" if getattr(comment, "path", "") else ""
+            state = f" [{_neutralise(comment.state)}]" if getattr(comment, "state", "") else ""
+            lines.append(f"    {comment.kind}{state} by {_neutralise(comment.author or '?')}{where}:")
+            for line in _clip(_neutralise(comment.body), MAX_PROMPT_COMMENT_CHARS).splitlines():
+                lines.append(f"      {line}")
+        for issue in list(getattr(pull, "issues", None) or ())[:MAX_PROMPT_ISSUES]:
+            verb = "closes" if getattr(issue, "closes", False) else "references"
+            lines.append(f"    {verb} issue #{issue.number} ({_neutralise(issue.state)}): {_neutralise(issue.title)}")
+
+    standalone = [i for i in issues if not any(i.number == j.number for p in pulls for j in (p.issues or ()))]
+    for issue in standalone:
+        lines.append("")
+        kind = "PR" if getattr(issue, "is_pull_request", False) else "ISSUE"
+        lines.append(
+            f"--- {kind} #{issue.number} ({_neutralise(issue.state)}) referenced from a commit "
+            f"message: {_neutralise(issue.title)}"
+        )
+        if getattr(issue, "labels", None):
+            lines.append("    labels: " + ", ".join(_neutralise(x) for x in issue.labels[:8]))
+        if issue.body:
+            for line in _clip(_neutralise(issue.body), MAX_PROMPT_ISSUE_BODY_CHARS).splitlines():
+                lines.append(f"      {line}")
+    return lines
 
 
 # ── backend invocation ───────────────────────────────────────────────────────
@@ -913,8 +999,10 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
     * ``scars[]`` - filtered per entry; each needs exactly one resolving sha.
       The stored ``date`` is taken from the resolved commit, never from the
       model, so a surviving scar cannot carry an invented timeline. ``pr`` is
-      always ``None`` here: PR data arrives with T2.3's GitHub enrichment, and
-      the distiller must not be the one to guess a PR number.
+      likewise *derived*: when T2.3's GitHub enrichment ran, the resolved sha
+      is looked up in ``bundle.github.commit_prs``; otherwise it stays ``None``.
+      The model is never asked for a PR number, because a PR number is not
+      something this filter could check.
     * ``gotchas[]`` - filtered per entry. The PRD only names ``why`` and
       ``scars``, so this is a deliberate extension: the bundle is the *only*
       evidence this module is given, so an uncited gotcha has no more standing
@@ -930,6 +1018,18 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
     """
     citations = _Citations(bundle)
     dropped = record.dropped_claims
+
+    github = getattr(bundle, "github", None)
+
+    def pr_for_sha(sha: str) -> int | None:
+        """The PR a *verified* sha belongs to, per T2.3's map. None without it."""
+        if github is None:
+            return None
+        try:
+            number = github.pr_for_sha(sha)
+        except Exception:  # noqa: BLE001 — a diagnostic lookup must never fail a record
+            return None
+        return int(number) if isinstance(number, int) and number > 0 else None
 
     summary = payload.get("summary")
     if isinstance(summary, str) and summary.strip():
@@ -974,8 +1074,13 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
                 {
                     "desc": cleaned,
                     "commit": str(commit.sha),
-                    # PR linkage is T2.3's job; the distiller never invents one.
-                    "pr": None,
+                    # Derived from the sha the model cited, never asked for:
+                    # T2.3's commit→PR map is the authority, so a surviving
+                    # scar carries a real PR number when GitHub enrichment ran
+                    # and None when it did not. The model is explicitly told
+                    # (see _github_prompt_lines) to cite shas for this reason —
+                    # a PR number it volunteered could not be verified.
+                    "pr": pr_for_sha(str(commit.sha)),
                     "date": sanitize_label(str(getattr(commit, "date", "") or "")) or None,
                     "confidence": _claim_confidence(desc, entry.get("confidence"), [commit]),
                 }

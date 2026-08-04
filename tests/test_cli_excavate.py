@@ -9,7 +9,8 @@ about the *wiring*, not re-proving either module's own behavior:
 * ``--no-llm`` really runs zero LLM code (asserted by making the LLM entry
   points raise if called, not just by checking output).
 * ``--limit`` really caps how many nodes get processed, end to end.
-* ``--github`` fails loudly before touching git or a backend at all.
+* ``--github`` degrades gracefully with no GitHub remote, and with one it
+  writes PR-backed scars and resumes on a re-run (T2.3/T2.4).
 * ``--backend`` reaches ``distill()`` unchanged.
 * a small real git repo, excavated with ``--no-llm``, produces real
   enrichment fields in ``graph.json`` (fast/deterministic/CI-safe: no network,
@@ -193,43 +194,110 @@ def test_limit_also_caps_the_llm_pass(monkeypatch, tmp_path):
     assert len(calls) == 2, f"expected distill() called exactly twice, got {calls}"
 
 
-# ── --github fails loudly, before touching git or a backend ─────────────────
+# ── --github (T2.3/T2.4) ────────────────────────────────────────────────────
 
 
-def test_github_flag_errors_clearly_and_exits_nonzero(monkeypatch, tmp_path, capsys):
-    root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 1)
-    before = graph_path.read_bytes()
+def _git_hub_stub(monkeypatch, responses: dict, calls: list):
+    """Point graphify.github_enrich's transport at canned payloads."""
+    from graphify import github_enrich as gh
 
-    def _boom_harvest(*args, **kwargs):
-        raise AssertionError("--github must not touch git history at all")
+    class _Stub:
+        name = "stub"
 
-    def _boom_distill(*args, **kwargs):
-        raise AssertionError("--github must not invoke the distiller")
+        def request(self, path):
+            calls.append(path)
+            return responses.get(path, gh.ApiResponse(status=404))
 
-    monkeypatch.setattr("graphify.excavate.harvest", _boom_harvest)
-    monkeypatch.setattr("graphify.distill.distill", _boom_distill)
+    monkeypatch.setattr(gh, "default_transport", lambda: _Stub())
+    return gh
 
-    with pytest.raises(SystemExit) as exc:
-        _run(monkeypatch, ["graphify", "excavate", str(root), "--github"])
 
-    assert exc.value.code != 0
+def test_github_on_a_repo_with_no_github_remote_warns_and_still_enriches(
+    monkeypatch, tmp_path, capsys
+):
+    """Graceful degradation, not a crash: git-only mode is the documented fallback."""
+    root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 2)
+    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
+
     err = capsys.readouterr().err
-    assert "--github" in err
-    assert "T2.3" in err
-    assert "gh auth login" in err
-    # graph.json must be byte-identical - the command must bail before any
-    # write, not just before a GitHub API call.
-    assert graph_path.read_bytes() == before
+    assert "no GitHub remote" in err
+    written = json.loads(graph_path.read_text(encoding="utf-8"))
+    # The deterministic pass still ran to completion.
+    assert any("churn_score" in n for n in written["nodes"])
+    assert not any("scars" in n for n in written["nodes"])
 
 
-def test_github_flag_wins_even_combined_with_other_flags(monkeypatch, tmp_path):
+def test_github_writes_pr_backed_scars_and_resumes_on_a_second_run(
+    monkeypatch, tmp_path, capsys
+):
     root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 1)
-    with pytest.raises(SystemExit) as exc:
-        _run(
-            monkeypatch,
-            ["graphify", "excavate", str(root), "--no-llm", "--limit", "1", "--github"],
-        )
-    assert exc.value.code != 0
+    _git(root, "remote", "add", "origin", "https://github.com/o/n.git")
+    sha = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    from graphify import github_enrich as gh
+
+    responses = {
+        "repos/o/n": gh.ApiResponse(status=200, data={"fork": False}),
+        f"repos/o/n/commits/{sha}/pulls?per_page=30": gh.ApiResponse(
+            status=200,
+            data=[
+                {
+                    "number": 482,
+                    "title": "fix: crash on an empty graph",
+                    "body": "",
+                    "state": "closed",
+                    "merged_at": "2026-06-17T09:46:19Z",
+                    "user": {"login": "someone"},
+                    "html_url": "https://github.com/o/n/pull/482",
+                    "labels": [],
+                    "base": {"repo": {"full_name": "o/n"}},
+                }
+            ],
+        ),
+        "repos/o/n/pulls/482/reviews?per_page=30": gh.ApiResponse(status=200, data=[]),
+        "repos/o/n/pulls/482/comments?per_page=30": gh.ApiResponse(status=200, data=[]),
+        "repos/o/n/issues/482/comments?per_page=30": gh.ApiResponse(status=200, data=[]),
+    }
+    calls: list[str] = []
+    _git_hub_stub(monkeypatch, responses, calls)
+
+    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
+    err = capsys.readouterr().err
+    assert "o/n" in err and "PR-backed scars" in err
+
+    written = json.loads(graph_path.read_text(encoding="utf-8"))
+    scarred = [n for n in written["nodes"] if "scars" in n]
+    assert scarred, written["nodes"]
+    scar = scarred[0]["scars"][0]
+    assert scar["pr"] == 482
+    assert scar["commit"] == sha
+    assert scar["desc"] == "fix: crash on an empty graph"
+    assert scarred[0]["generated_by"] == "excavation-deterministic"
+
+    # The response cache and the progress manifest both land in graphify-out/.
+    manifest = root / GRAPHIFY_OUT / "cache" / "github" / "_progress.json"
+    assert manifest.exists()
+
+    # Second run: every node resumes, nothing is re-fetched.
+    first_calls = len(calls)
+    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
+    err = capsys.readouterr().err
+    assert "resumed from a previous run" in err
+    assert len(calls) == first_calls
+
+
+def test_github_never_reaches_the_llm_under_no_llm(monkeypatch, tmp_path):
+    root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 1)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("--no-llm must never invoke the distiller")
+
+    monkeypatch.setattr("graphify.distill.distill", _boom)
+    monkeypatch.setattr("graphify.llm.detect_backend", _boom)
+    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
 
 
 # ── --backend is passed through to distill() ─────────────────────────────────

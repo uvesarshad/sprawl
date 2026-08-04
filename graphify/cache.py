@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import warnings
 from collections.abc import Iterable
 from pathlib import Path
@@ -947,6 +948,116 @@ def cached_files(root: Path = Path(".")) -> set[str]:
     return hashes
 
 
+# ── GitHub API cache (PRD M2.1 "cache every response keyed by (repo, sha/PR#/
+# issue#)", task T2.3/T2.4) ───────────────────────────────────────────────────
+#
+# The AST/semantic caches above are keyed by a *file's* content hash, which a
+# REST response has no analogue of. The key here is the pair the PRD names —
+# (repo, endpoint) — so the same commit sha shared by twenty nodes costs one
+# request, and a re-run costs none. Everything else is deliberately identical
+# to `save_cached`: the same `cache_dir()` location convention (so it lands in
+# graphify-out/cache/ like every other cache and is swept by the same tooling),
+# the same tempfile+os.replace atomic write, and the same "a corrupt entry is a
+# miss, never an exception" read contract.
+
+GITHUB_CACHE_KIND = "github"
+
+#: Default entry lifetime. Archaeology reads *closed* history, which does not
+#: change, so this is generous; it exists so an open PR's review thread is not
+#: pinned forever. Override with ``GRAPHIFY_GITHUB_CACHE_TTL`` (seconds; 0 or
+#: negative disables expiry entirely).
+GITHUB_CACHE_TTL_SECONDS = 7 * 24 * 3600
+
+
+def github_cache_ttl() -> float:
+    """Effective GitHub-cache TTL in seconds; ``0`` means "never expire"."""
+    raw = os.environ.get("GRAPHIFY_GITHUB_CACHE_TTL", "").strip()
+    if not raw:
+        return float(GITHUB_CACHE_TTL_SECONDS)
+    try:
+        value = float(raw)
+    except ValueError:
+        return float(GITHUB_CACHE_TTL_SECONDS)
+    return value if value > 0 else 0.0
+
+
+def github_cache_key(repo: str, endpoint: str) -> str:
+    """Stable filename stem for one (repo, endpoint) pair.
+
+    Hashed rather than path-derived because an endpoint contains ``/`` and a
+    repo contains an owner — building a directory tree out of attacker-adjacent
+    strings is exactly the kind of path handling ``security`` exists to avoid.
+    """
+    material = f"{repo}\x00{endpoint}".encode("utf-8", errors="replace")
+    return hashlib.sha256(material).hexdigest()[:32]
+
+
+def github_cache_dir(root: Path = Path(".")) -> Path:
+    """Directory holding GitHub API cache entries (created on demand)."""
+    return cache_dir(root, GITHUB_CACHE_KIND)
+
+
+def load_github_cache(
+    repo: str, endpoint: str, root: Path = Path("."), *, max_age: float | None = None
+) -> dict | None:
+    """Cached ``{"status": int, "data": ...}`` for (repo, endpoint), or None.
+
+    Returns None for a miss, an unreadable/corrupt entry, or an entry older
+    than *max_age* seconds (defaulting to :func:`github_cache_ttl`). Non-2xx
+    statuses are cached too — a 404 for a referenced issue that does not exist
+    is a durable fact, and re-asking for it every run is exactly the unbounded
+    API usage the PRD forbids.
+    """
+    entry = github_cache_dir(root) / f"{github_cache_key(repo, endpoint)}.json"
+    try:
+        payload = json.loads(entry.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(payload, dict) or "status" not in payload:
+        return None
+    ttl = github_cache_ttl() if max_age is None else max_age
+    if ttl and ttl > 0:
+        try:
+            age = time.time() - float(payload.get("fetched_at") or 0)
+        except (TypeError, ValueError):
+            return None
+        if age > ttl:
+            return None
+    return payload
+
+
+def save_github_cache(
+    repo: str, endpoint: str, status: int, data: object, root: Path = Path(".")
+) -> None:
+    """Persist one API response. Never raises — a cache write is best-effort."""
+    target_dir = github_cache_dir(root)
+    entry = target_dir / f"{github_cache_key(repo, endpoint)}.json"
+    payload = {
+        "repo": repo,
+        "endpoint": endpoint,
+        "status": int(status),
+        "fetched_at": time.time(),
+        "data": data,
+    }
+    try:
+        fd, tmp_path = tempfile.mkstemp(dir=target_dir, prefix=f"{entry.stem}.", suffix=".tmp")
+    except OSError:
+        return
+    try:
+        os.write(fd, json.dumps(payload).encode("utf-8", errors="replace"))
+        os.close(fd)
+        os.replace(tmp_path, entry)
+    except Exception:  # noqa: BLE001 — best-effort cache write
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
 def clear_cache(root: Path = Path(".")) -> None:
     """Delete all cache entries (ast/, semantic/, semantic-deep/, and legacy
     flat entries)."""
@@ -956,9 +1067,10 @@ def clear_cache(root: Path = Path(".")) -> None:
         for f in base.glob("*.json"):
             f.unlink()
     # Namespaced entries, all globbed recursively: ast/ has per-version subdirs,
-    # semantic-deep/ holds --mode deep entries (#1894), and both semantic kinds
-    # have per-prompt-fingerprint subdirs (#1939).
-    for kind in ("ast", "semantic", "semantic-deep"):
+    # semantic-deep/ holds --mode deep entries (#1894), both semantic kinds have
+    # per-prompt-fingerprint subdirs (#1939), and github/ holds the excavation
+    # pass's cached REST responses (T2.3/T2.4).
+    for kind in ("ast", "semantic", "semantic-deep", GITHUB_CACHE_KIND):
         d = base / kind
         if d.is_dir():
             for f in d.glob("**/*.json"):

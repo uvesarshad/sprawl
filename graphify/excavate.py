@@ -10,7 +10,10 @@ opt-in LLM distiller in T2.6) is layered on top of.
 **This module is deterministic and offline.** No LLM, no network, no GitHub
 API — only ``git`` subprocesses against a local repo. That keeps `--no-llm`
 useful on its own and keeps the default pipeline free of LLM calls (PRD global
-rule).
+rule). The one exception is explicit and opt-in: :func:`harvest_with_github`
+(T2.3), a separate function that lazily imports ``graphify.github_enrich`` and
+attaches its result to ``HistoryBundle.github``. :func:`harvest` itself never
+touches the network, and importing this module cannot pull in an HTTP client.
 
 **v1 scope is file-level nodes only** (PRD R5, cost control). The AST extractor
 emits one file-hub node per source file plus one node per symbol inside it; a
@@ -166,13 +169,20 @@ class HistoryBundle:
     truncated: bool = False
     strategy: str = STRATEGY_NONE
     error: str | None = None
+    #: Optional ``github_enrich.GitHubBundle`` attached by
+    #: :func:`harvest_with_github` (T2.3). Typed loosely on purpose: this module
+    #: must stay importable without ``github_enrich`` and must never acquire a
+    #: network-capable import at module scope. ``None`` — the default, and the
+    #: value on every git-only bundle — leaves the bundle byte-identical to a
+    #: pre-T2.3 one, including through :meth:`to_dict`.
+    github: object | None = None
 
     @property
     def commit_count(self) -> int:
         return len(self.commits)
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "node_id": self.node_id,
             "source_file": self.source_file,
             "commits": [c.to_dict() for c in self.commits],
@@ -180,6 +190,10 @@ class HistoryBundle:
             "strategy": self.strategy,
             "error": self.error,
         }
+        if self.github is not None:
+            to_dict = getattr(self.github, "to_dict", None)
+            payload["github"] = to_dict() if callable(to_dict) else self.github
+        return payload
 
 
 # ── node classification ──────────────────────────────────────────────────────
@@ -531,6 +545,61 @@ def harvest(
     bundle.strategy = strategy if commits else STRATEGY_NONE
     if not commits:
         bundle.error = f"no git history for {rel_path}"
+    return bundle
+
+
+def harvest_with_github(
+    node: dict,
+    repo_root: str | Path,
+    *,
+    enricher=None,
+    bundle: HistoryBundle | None = None,
+    max_commits: int = MAX_COMMITS,
+    max_diff_bytes: int = MAX_DIFF_BYTES,
+) -> HistoryBundle:
+    """:func:`harvest`, plus the GitHub layer PRD M2.1 calls the primary signal.
+
+    The one seam between this module and ``github_enrich`` (T2.3). It is a
+    *separate function*, not a flag on :func:`harvest`, for a reason worth
+    stating: ``harvest`` is documented as offline and deterministic, several
+    callers rely on that (``enrich_graph`` runs it thousands of times in
+    ``--no-llm`` mode), and a keyword argument that can silently make it hit the
+    network would put a network call one typo away from the default pipeline.
+    The import is inside the function body for the same reason — importing
+    ``graphify.excavate`` still cannot pull in an HTTP client.
+
+    *enricher* is a ``github_enrich.GitHubEnricher``. Passing one is the normal
+    case: it carries the run-wide request budget, cache and memo tables, so
+    constructing a fresh one per node would defeat all three. Omit it and one
+    is built from *repo_root*'s git remote, which is convenient for a one-off
+    and wasteful in a loop.
+
+    Degrades, never fails: no GitHub remote, no credentials, or a network error
+    leaves a perfectly good git-only bundle with ``bundle.github.error`` set (or
+    ``bundle.github`` left ``None`` when there is no repo to ask about at all).
+    """
+    if bundle is None:
+        bundle = harvest(node, repo_root, max_commits=max_commits, max_diff_bytes=max_diff_bytes)
+    if not bundle.commits:
+        return bundle
+
+    try:
+        from graphify import github_enrich as gh
+    except ImportError:  # pragma: no cover - defensive
+        return bundle
+
+    if enricher is None:
+        repo = gh.resolve_github_repo(repo_root)
+        if repo is None:
+            bundle.github = gh.GitHubBundle(error="no GitHub remote for this repository")
+            return bundle
+        try:
+            enricher = gh.GitHubEnricher(repo, root=repo_root)
+        except (gh.GitHubUnavailable, ValueError) as exc:
+            bundle.github = gh.GitHubBundle(repo=repo.full_name, error=str(exc))
+            return bundle
+
+    bundle.github = enricher.enrich(bundle)
     return bundle
 
 

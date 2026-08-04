@@ -3793,7 +3793,10 @@ def dispatch_command(cmd: str) -> None:
                 print("                  or a provider name from `graphify provider list`)", file=sys.stderr)
                 print("  --limit N       cap how many file-level nodes are processed", file=sys.stderr)
                 print("                  (default: all eligible nodes)", file=sys.stderr)
-                print("  --github        GitHub PR/issue enrichment (T2.3) - NOT YET IMPLEMENTED", file=sys.stderr)
+                print("  --github        enrich from the GitHub remote: commits -> PRs ->", file=sys.stderr)
+                print("                  review threads -> linked issues. Auth via GITHUB_TOKEN", file=sys.stderr)
+                print("                  or an authenticated `gh` CLI. Responses are cached in", file=sys.stderr)
+                print("                  graphify-out/cache/github/ and re-runs resume.", file=sys.stderr)
                 sys.exit(0)
             else:
                 i += 1
@@ -3801,19 +3804,6 @@ def dispatch_command(cmd: str) -> None:
         if limit is not None and limit < 0:
             print("error: --limit must be >= 0", file=sys.stderr)
             sys.exit(2)
-
-        if github:
-            # T2.3 (GitHub PR/issue enrichment) is blocked on `gh auth login` on
-            # this machine and has not been built. Fail loudly and immediately -
-            # before touching git or graph.json - rather than silently ignoring
-            # the flag or pretending to enrich from GitHub.
-            print(
-                "error: GitHub enrichment (--github) is not yet implemented - this is "
-                "task T2.3, currently blocked on `gh auth login`. Run without --github "
-                "for git-history-only excavation.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
 
         if not target.is_dir():
             print(f"error: path not found: {target}", file=sys.stderr)
@@ -3871,7 +3861,103 @@ def dispatch_command(cmd: str) -> None:
             file=sys.stderr,
         )
 
+        # --github (T2.3/T2.4). Resolved once for the whole run: the enricher
+        # carries the request budget, the on-disk response cache and the
+        # per-run memo tables, so one instance shared across every node is the
+        # difference between one lookup per commit and one per (node, commit).
+        # Every failure here is a warning, never an exit: git-only mode is the
+        # documented degraded fallback (PRD M2.1), and a missing remote is a
+        # normal answer for a repo that simply is not on GitHub.
+        enricher = None
+        manifest = None
+        if github:
+            from graphify import github_enrich as ghx
+
+            gh_repo = ghx.resolve_github_repo(target)
+            if gh_repo is None:
+                print(
+                    "[graphify excavate] --github: no GitHub remote found for "
+                    f"{target} - continuing with git history only",
+                    file=sys.stderr,
+                )
+            else:
+                try:
+                    enricher = ghx.GitHubEnricher(gh_repo, root=target)
+                except (ghx.GitHubUnavailable, ValueError) as exc:
+                    print(
+                        f"[graphify excavate] --github: {exc} - continuing with git history only",
+                        file=sys.stderr,
+                    )
+                else:
+                    manifest = ghx.ProgressManifest(target, repo=gh_repo.full_name).load()
+                    canonical = enricher.canonical_repo()
+                    where = (
+                        f"{gh_repo.full_name} (detail from {canonical})"
+                        if canonical != gh_repo.full_name
+                        else gh_repo.full_name
+                    )
+                    print(
+                        f"[graphify excavate] --github: {where} via remote "
+                        f"{gh_repo.remote!r}, transport {enricher.client.transport.name}"
+                        + (f", resuming {len(manifest)} completed node(s)" if len(manifest) else ""),
+                        file=sys.stderr,
+                    )
+
+        def _github_resume(node: dict) -> bool:
+            """Whether *node* can be skipped because a previous run finished it."""
+            if manifest is None:
+                return False
+            node_id = str(node.get("id") or "")
+            if not manifest.is_done(node_id):
+                return False
+            entry = manifest.entry(node_id) or {}
+            # A run that wrote attributes is only genuinely done if those
+            # attributes are still on the node - `graphify extract` may have
+            # rebuilt graph.json since. A run that had nothing to write is
+            # always done.
+            return (not entry.get("wrote")) or "scars" in node
+
         if no_llm:
+            if enricher is not None:
+                from graphify.excavate import harvest_with_github
+                from graphify.github_enrich import github_intent_attrs
+
+                candidates = [
+                    n
+                    for n in graph_data["nodes"]
+                    if isinstance(n, dict) and n.get("source_file") and is_file_level_node(n)
+                ]
+                if limit is not None:
+                    candidates = candidates[:limit]
+                total = len(candidates)
+                enriched_nodes = resumed = 0
+                for index, node in enumerate(candidates):
+                    if _github_resume(node):
+                        resumed += 1
+                        continue
+                    print(
+                        f"[graphify excavate] github {index + 1}/{total}: {node.get('id')}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    bundle = harvest_with_github(node, target, enricher=enricher)
+                    attrs = github_intent_attrs(bundle)
+                    if attrs:
+                        node.update(attrs)
+                        enriched_nodes += 1
+                    if manifest is not None:
+                        head = bundle.commits[0].sha if bundle.commits else ""
+                        manifest.mark_done(
+                            node.get("id"), head, wrote=bool(attrs),
+                            prs=len(getattr(bundle.github, "pulls", ()) or ()),
+                        )
+                client = enricher.client
+                print(
+                    f"[graphify excavate] --github: {enriched_nodes} node(s) got PR-backed "
+                    f"scars, {resumed} resumed from a previous run, "
+                    f"{client.requests} API request(s), {client.cache_hits} cache hit(s)",
+                    file=sys.stderr,
+                )
             print("[graphify excavate] --no-llm: skipping the LLM distillation pass", file=sys.stderr)
         else:
             from graphify.distill import distill
@@ -3897,9 +3983,28 @@ def dispatch_command(cmd: str) -> None:
                     file=sys.stderr,
                     flush=True,
                 )
-                bundle = harvest(node, target)
+                if enricher is not None:
+                    from graphify.excavate import harvest_with_github
+
+                    bundle = harvest_with_github(node, target, enricher=enricher)
+                else:
+                    bundle = harvest(node, target)
                 if not bundle.commits:
                     continue
+                if enricher is not None:
+                    # Deterministic PR-backed scars first, so a node keeps real
+                    # citations even when the model's own claims are all
+                    # filtered out; distill()'s record then merges over them.
+                    from graphify.github_enrich import github_intent_attrs
+
+                    gh_attrs = github_intent_attrs(bundle)
+                    if gh_attrs:
+                        node.update(gh_attrs)
+                    if manifest is not None:
+                        manifest.mark_done(
+                            node.get("id"), bundle.commits[0].sha, wrote=bool(gh_attrs),
+                            prs=len(getattr(bundle.github, "pulls", ()) or ()),
+                        )
                 enrichment = {
                     k: node[k] for k in ("churn_score", "scar_count", "summary") if k in node
                 }
@@ -3921,6 +4026,9 @@ def dispatch_command(cmd: str) -> None:
                 + (f", {errored} error(s)" if errored else ""),
                 file=sys.stderr,
             )
+
+        if manifest is not None:
+            manifest.save()
 
         # Additive write-back: the same sanitizers `export.to_json` runs on
         # every node, applied here since excavate writes graph.json directly
