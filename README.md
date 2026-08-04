@@ -34,6 +34,12 @@ Type `/graphify` in your AI coding assistant and it maps your entire project (co
 
 > Want this always-on, updating in the background across your code, docs, and meetings rather than only on demand? That is what we are building at **[graphify.com](https://graphify.com)**, and early access is open now at **[app.graphify.com](https://app.graphify.com/login)**.
 
+---
+
+**Credits.** This project is built on top of [graphify](https://github.com/uvesarshad/graphify), which remains the underlying extraction and knowledge-graph engine. Graphify is dual-licensed under Apache-2.0 and MIT; this project complies with those terms and preserves upstream attribution as documented in [NOTICE](./NOTICE), [LICENSE](./LICENSE), and [LICENSE-MIT](./LICENSE-MIT).
+
+---
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Graphify-Labs/graphify/v8/docs/graph-hero.png" alt="graphify's interactive graph.html showing the FastAPI codebase as a force-directed knowledge graph with a legend of detected communities" width="900">
 </p>
