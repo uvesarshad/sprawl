@@ -1582,6 +1582,9 @@ def dispatch_command(cmd: str) -> None:
         # Mirror the tree/export arg-parsing pattern: walk argv so flags and
         # the optional positional path can appear in any order (#724).
         no_viz = "--no-viz" in sys.argv
+        # WebGL (Sigma.js v3) is the default renderer as of PRD M1.2; --legacy-viz
+        # opts back into the untouched vis-network exporter.
+        legacy_viz = "--legacy-viz" in sys.argv
         no_label = "--no-label" in sys.argv
         missing_only = "--missing-only" in sys.argv
         co_timing = "--timing" in sys.argv
@@ -1627,7 +1630,7 @@ def dispatch_command(cmd: str) -> None:
                 label_batch_size = int(args[i_arg + 1]); i_arg += 2
             elif a.startswith("--batch-size="):
                 label_batch_size = int(a.split("=", 1)[1]); i_arg += 1
-            elif a in ("--no-viz", "--missing-only") or a.startswith("--min-community-size="):
+            elif a in ("--no-viz", "--legacy-viz", "--missing-only") or a.startswith("--min-community-size="):
                 i_arg += 1
             elif a.startswith("--"):
                 i_arg += 1
@@ -1653,7 +1656,7 @@ def dispatch_command(cmd: str) -> None:
             suggest_questions,
         )
         from graphify.report import generate
-        from graphify.export import to_json, to_html
+        from graphify.export import to_json, to_html, to_webgl_html
 
         stages = _StageTimer(co_timing)
         print("Loading existing graph...")
@@ -1873,10 +1876,10 @@ def dispatch_command(cmd: str) -> None:
             (labels_path.parent / (labels_path.name + ".sig")).write_text(
                 json.dumps({str(k): v for k, v in _cms(communities).items()}), encoding="utf-8")
 
-        # Mirror watch.py pattern: gate to_html so core outputs (graph.json +
-        # GRAPH_REPORT.md) always land. Honor --no-viz explicitly; otherwise
-        # fall back to ValueError handling so an oversized graph doesn't crash
-        # the CLI mid-write and leave a stale graph.html on disk.
+        # Mirror watch.py pattern: gate the HTML render so core outputs
+        # (graph.json + GRAPH_REPORT.md) always land. Honor --no-viz explicitly;
+        # otherwise fall back to ValueError handling so an oversized graph
+        # doesn't crash the CLI mid-write and leave a stale graph.html on disk.
         html_target = out / "graph.html"
         if no_viz:
             if html_target.exists():
@@ -1885,11 +1888,16 @@ def dispatch_command(cmd: str) -> None:
             print(f"Done - {len(communities)} communities. GRAPH_REPORT.md and graph.json updated (--no-viz; graph.html removed).")
         else:
             try:
-                # Over-cap fallback (#1019): force the community-aggregation
-                # path so an oversized graph still renders a usable graph.html.
-                _node_limit = 5000 if _over_cap else None
-                to_html(G, communities, str(html_target), community_labels=labels or None,
-                        node_limit=_node_limit)
+                if legacy_viz:
+                    # Over-cap fallback (#1019): force the community-aggregation
+                    # path so an oversized graph still renders a usable graph.html.
+                    _node_limit = 5000 if _over_cap else None
+                    to_html(G, communities, str(html_target), community_labels=labels or None,
+                            node_limit=_node_limit)
+                else:
+                    # Default (PRD M1.2): WebGL renderer, no node cap.
+                    to_webgl_html(G, communities, str(html_target),
+                                  community_labels=labels or None)
                 stages.mark("export"); stages.total()
                 print(f"Done - {len(communities)} communities. GRAPH_REPORT.md, graph.json and graph.html updated.")
             except ValueError as viz_err:
@@ -2218,7 +2226,9 @@ def dispatch_command(cmd: str) -> None:
         subcmd = sys.argv[2] if len(sys.argv) > 2 else ""
         if subcmd not in ("html", "callflow-html", "obsidian", "wiki", "svg", "graphml", "neo4j", "falkordb"):
             print("Usage: graphify export <format>", file=sys.stderr)
-            print("  html      [--graph PATH] [--labels PATH] [--node-limit N] [--no-viz]", file=sys.stderr)
+            print("  html      [--graph PATH] [--labels PATH] [--node-limit N] [--no-viz] [--legacy-viz]", file=sys.stderr)
+            print("            (default: WebGL/Sigma.js renderer, no node cap; --legacy-viz uses the", file=sys.stderr)
+            print("             old vis-network renderer, capped at 5000 nodes)", file=sys.stderr)
             print("  callflow-html [GRAPH|DIR] [--graph PATH] [--labels PATH] [--report PATH] [--sections PATH] [--output HTML]", file=sys.stderr)
             print("            [--lang auto|zh-CN|en] [--max-sections N] [--diagram-scale N]", file=sys.stderr)
             print("  obsidian  [--graph PATH] [--labels PATH] [--dir PATH]", file=sys.stderr)
@@ -2249,6 +2259,9 @@ def dispatch_command(cmd: str) -> None:
         analysis_path = Path(_GRAPHIFY_OUT) / ".graphify_analysis.json"
         node_limit = 5000
         no_viz = False
+        # WebGL (Sigma.js v3) is the default renderer as of PRD M1.2; the old
+        # vis-network exporter stays reachable, untouched, behind --legacy-viz.
+        legacy_viz = False
         obsidian_dir = Path(_GRAPHIFY_OUT) / "obsidian"
         # Shared push-connection settings for the graph-database sinks (neo4j,
         # falkordb), parsed from the generic --push/--user/--password flags below.
@@ -2309,6 +2322,8 @@ def dispatch_command(cmd: str) -> None:
                 node_limit = int(args[i + 1]); i += 2
             elif a == "--no-viz":
                 no_viz = True; i += 1
+            elif a == "--legacy-viz":
+                legacy_viz = True; i += 1
             elif a == "--dir" and i + 1 < len(args):
                 obsidian_dir = Path(args[i + 1]); i += 2
             elif a == "--push" and i + 1 < len(args):
@@ -2380,11 +2395,21 @@ def dispatch_command(cmd: str) -> None:
                     _over_cap_bytes = graph_path.stat().st_size
                 except OSError:
                     _over_cap_bytes = -1
-                print(
-                    f"warning: graph.json exceeds cap ({_over_cap_bytes} bytes); "
-                    f"falling back to community-aggregation view (node_limit=5000)",
-                    file=sys.stderr,
-                )
+                if legacy_viz:
+                    print(
+                        f"warning: graph.json exceeds cap ({_over_cap_bytes} bytes); "
+                        f"falling back to community-aggregation view (node_limit=5000)",
+                        file=sys.stderr,
+                    )
+                else:
+                    # The WebGL renderer has no node cap, so an oversized
+                    # graph.json is not a degradation trigger here — it only
+                    # means the file-size guard fired. Render it in full.
+                    print(
+                        f"warning: graph.json exceeds cap ({_over_cap_bytes} bytes); "
+                        f"rendering in full anyway (WebGL renderer has no node limit)",
+                        file=sys.stderr,
+                    )
             else:
                 print(f"error: {_cap_err}", file=sys.stderr)
                 sys.exit(1)
@@ -2437,20 +2462,29 @@ def dispatch_command(cmd: str) -> None:
         out_dir = graph_path.parent
 
         if subcmd == "html":
-            from graphify.export import to_html as _to_html
+            html_target = out_dir / "graph.html"
             if no_viz:
-                html_target = out_dir / "graph.html"
                 if html_target.exists():
                     html_target.unlink()
                 print("--no-viz: skipped graph.html")
-            else:
+            elif legacy_viz:
+                from graphify.export import to_html as _to_html
                 # Over-cap fallback (#1019): force the community-aggregation
                 # path so the oversized graph still renders a usable artifact.
                 _effective_node_limit = 5000 if _over_cap else node_limit
-                _to_html(G, communities, str(out_dir / "graph.html"),
+                _to_html(G, communities, str(html_target),
                          community_labels=labels or None, node_limit=_effective_node_limit)
                 if G.number_of_nodes() <= _effective_node_limit:
-                    print(f"graph.html written - open in any browser, no server needed")
+                    print("graph.html written (legacy vis-network renderer) - open in any browser, no server needed")
+                if _over_cap:
+                    sys.exit(0)
+            else:
+                # Default path (PRD M1.2): WebGL renderer, no node cap, both JS
+                # bundles inlined so the file opens straight off disk.
+                from graphify.export import to_webgl_html as _to_webgl_html
+                _to_webgl_html(G, communities, str(html_target),
+                               community_labels=labels or None)
+                print("graph.html written - open in any browser, no server needed")
                 if _over_cap:
                     sys.exit(0)
 

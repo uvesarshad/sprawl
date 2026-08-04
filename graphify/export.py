@@ -156,6 +156,10 @@ from graphify.exporters.base import COMMUNITY_COLORS  # noqa: E402,F401
 
 from graphify.exporters.html import to_html  # noqa: E402,F401
 
+# WebGL renderer (Sigma.js v3 + graphology), default as of PRD M1.2. `to_html`
+# above is the legacy vis-network exporter, kept intact behind `--legacy-viz`.
+from graphify.exporters.webgl_html import to_webgl_html  # noqa: E402,F401
+
 
 _CONFIDENCE_SCORE_DEFAULTS = {"EXTRACTED": 1.0, "INFERRED": 0.5, "AMBIGUOUS": 0.2}
 

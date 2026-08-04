@@ -16,6 +16,7 @@ def __getattr__(name):
         "generate": ("graphify.report", "generate"),
         "to_json": ("graphify.export", "to_json"),
         "to_html": ("graphify.export", "to_html"),
+        "to_webgl_html": ("graphify.export", "to_webgl_html"),
         "to_svg": ("graphify.export", "to_svg"),
         "to_canvas": ("graphify.export", "to_canvas"),
         "to_wiki": ("graphify.wiki", "to_wiki"),

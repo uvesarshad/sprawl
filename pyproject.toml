@@ -130,6 +130,10 @@ include-package-data = false
 # under graphify/always_on/. There is no graphify/skills/<host>/SKILL.md in the
 # repo, so no SKILL.md glob is needed here.
 graphify = ["skill.md", "skill-codex.md", "skill-opencode.md", "skill-kilo.md", "command-kilo.md", "skill-aider.md", "skill-amp.md", "skill-agents.md", "skill-copilot.md", "skill-claw.md", "skill-windows.md", "skill-droid.md", "skill-trae.md", "skill-kiro.md", "skill-vscode.md", "skill-pi.md", "skill-devin.md", "skills/*/references/*.md", "always_on/*.md"]
+# The WebGL exporter inlines these vendored UMD bundles into every graph.html it
+# writes, so they must be installed alongside the package — an installed wheel
+# without them cannot render at all. See exporters/vendor/README.md.
+"graphify.exporters" = ["vendor/*.js", "vendor/*.txt", "vendor/README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
