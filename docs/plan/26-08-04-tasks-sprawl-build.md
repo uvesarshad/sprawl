@@ -35,7 +35,7 @@
 - [x] **(T0.4)** [S] License hygiene check (early, not just pre-launch): confirm LICENSE / LICENSE-MIT / NOTICE exist in the imported tree, and add an attribution section to README noting the graphify engine. (R6)
 
 **VERIFY M0**
-- [ ] **(T0.5)** [S] Fresh agent: clean-clone the repo elsewhere, `uv sync`, tests pass, pipeline runs, subsample fixtures load. Confirm upstream history is present (`git log --oneline | wc -l` > 100).
+- [x] **(T0.5)** [S] Fresh agent: clean-clone the repo elsewhere, `uv sync`, tests pass, pipeline runs, subsample fixtures load. Confirm upstream history is present (`git log --oneline | wc -l` > 100).
 
 ---
 
