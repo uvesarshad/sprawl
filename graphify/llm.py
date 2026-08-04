@@ -2505,8 +2505,20 @@ def _call_llm(
     max_tokens: int = 200,
     model: str | None = None,
     usage_out: dict | None = None,
+    json_schema: str | None = None,
+    disable_tools: bool = False,
 ) -> str:
     """Send a plain-text prompt to `backend` and return the model's text reply.
+
+    ``json_schema`` (a JSON Schema *string*) and ``disable_tools`` are honoured
+    only by the ``claude-cli`` backend, where they map to the CLI's
+    ``--json-schema`` and ``--tools ""`` flags; both default off so every
+    pre-existing caller spawns exactly the command it did before. They exist for
+    the excavation distiller (``graphify.distill``), which needs (a) the model
+    *constrained* to an object shape rather than merely asked for one, and (b) a
+    guarantee that the answer was derived from the prompt alone — an agentic CLI
+    left holding its Read/Grep tools can go and look at the file, which silently
+    defeats the citation filter that is the entire point of that module.
 
     When ``usage_out`` is provided it is accumulated in place with ``input`` and
     ``output`` token counts from the response, so callers (community labeling)
@@ -2574,6 +2586,11 @@ def _call_llm(
         cli_args = [claude_cmd, "-p", "--output-format", "json", "--no-session-persistence"]
         if model is not None:
             cli_args.extend(["--model", mdl])
+        if disable_tools:
+            # "" is the CLI's documented "disable every built-in tool" value.
+            cli_args.extend(["--tools", ""])
+        if json_schema and _claude_cli_supports_json_schema(claude_cmd):
+            cli_args.extend(["--json-schema", json_schema])
         proc = subprocess.run(
             cli_args,
             input=prompt,
@@ -2596,6 +2613,15 @@ def _call_llm(
                 + (cli_usage.get("cache_creation_input_tokens", 0) or 0),
                 cli_usage.get("output_tokens", 0),
             )
+        # With --json-schema in effect the CLI puts the *constrained* object in
+        # `structured_output`; `result` stays the model's discretionary text,
+        # which on a "reporting" turn is prose even with the flag set (#2076).
+        # Only consult it when a schema was actually requested, so the flagless
+        # path returns exactly what it always did.
+        if json_schema:
+            structured = envelope.get("structured_output")
+            if isinstance(structured, (dict, list)):
+                return json.dumps(structured)
         return envelope.get("result", "")
 
 

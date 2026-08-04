@@ -18,6 +18,7 @@ from graphify.analyze import _node_community_map
 from graphify.build import edge_data
 from graphify.layout import sanitize_position_fields as _sanitize_position_fields
 from graphify.excavate import sanitize_enrichment_fields as _sanitize_enrichment_fields
+from graphify.distill import sanitize_intent_fields as _sanitize_intent_fields
 
 from graphify.exporters.graphdb import push_to_falkordb, push_to_neo4j  # noqa: E402,F401
 
@@ -315,6 +316,13 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
         # emitted for it and graph.json stays byte-compatible with pre-M2
         # builds (PRD additive-only rule).
         _sanitize_enrichment_fields(node)
+        # LLM-distilled intent attrs (graphify/distill.py): why, scars, gotchas,
+        # deprecated, generated_by, summary_version, source_confidence,
+        # excavated_at_commit. Same additive contract again — and the one place
+        # where the content is *model-authored*, so this is also the last gate
+        # before it reaches graph.json and, from there, the HTML exporters'
+        # embedded JSON.
+        _sanitize_intent_fields(node)
     for link in data["links"]:
         if "confidence_score" not in link:
             conf = link.get("confidence", "EXTRACTED")

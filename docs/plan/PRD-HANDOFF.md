@@ -63,6 +63,8 @@
 
 ### M2.2 Intent distiller (LLM, opt-in)
 - `distill(node, HistoryBundle) -> IntentRecord` via `llm.py` backends (Claude/Gemini/OpenAI) + add an Ollama/OpenAI-compatible local endpoint option (base-URL override likely already possible in `llm.py` — verify before adding).
+- **Verified in T2.6 (26-08-04), and the answer is "already there" — nothing was added.** `llm._resolve_ollama_base_url` honours `OLLAMA_BASE_URL` verbatim and normalises Ollama's own `OLLAMA_HOST` (bare port, `:port`, scheme-less host, missing `/v1`), and `llm.BACKENDS["ollama"]` is a plain OpenAI-compatible entry, so llama.cpp / vLLM / LM Studio are reachable by pointing that variable at them. The only new local-model code is a loopback liveness probe in `distill.py` so a *running* Ollama can be auto-selected when no variable is set at all.
+- **Also corrected in T2.6:** the PRD's "zero config beyond an API key or local model" (D8) understates what the tree supports. `llm.BACKENDS` already carried a `claude-cli` backend that shells out to an authenticated Claude Code CLI, needing **no key and no local model**; T2.6 adds a matching `codex-cli` and makes both auto-detectable. The distiller is therefore usable out of the box by anyone who already has one of those CLIs, which is the friction-free path D8 actually wants.
 - **Schema (extends node-summaries RFC — 5W D7):** written as node attrs in `graph.json`:
   ```json
   {
