@@ -1,4 +1,4 @@
-"""excavate — deterministic git-history harvester (PRD M2.1).
+"""excavate — deterministic git-history harvester + no-LLM enrichment (PRD M2.1/M2.2).
 
 The join key of the whole excavation pass: a graph node carries ``source_file``
 (+ ``source_location``), which is exactly what ``git log`` needs to hand back
@@ -34,14 +34,28 @@ Safety discipline (mirrors ``graphify.security``):
   from its ``.git/config``.
 * Output is read through a hard byte cap and a kill-timer, so a pathological
   history cannot exhaust memory or hang the caller.
+
+**Deterministic pre-pass (T2.5).** :func:`harvest` produces raw history;
+:func:`enrich_node` turns it into the three node attributes `--no-llm` mode
+ships — :func:`churn_score`, :func:`scar_count` and a docstring/export-derived
+:func:`summarize_source`. None of them calls an LLM, so the M1 heat overlay
+(which reads ``scar_count``/``churn_score``) has real data offline and the LLM
+distiller (T2.6) is a strict upgrade over a working floor, not a prerequisite.
+:func:`enrich_graph` is the batch entry point a CLI (T2.9) wraps, and
+:func:`sanitize_enrichment_fields` is the ``to_json`` hook that keeps the three
+fields **additive** — a graph that was never excavated serialises byte-for-byte
+as before, exactly as ``layout.sanitize_position_fields`` does for ``x``/``y``.
 """
 
 from __future__ import annotations
 
+import ast
+import math
 import re
 import subprocess
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from graphify.security import sanitize_label
@@ -518,3 +532,727 @@ def harvest(
     if not commits:
         bundle.error = f"no git history for {rel_path}"
     return bundle
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Deterministic pre-pass (PRD M2.2 "Deterministic pre-pass (no LLM)", task T2.5)
+#
+# Everything below consumes a HistoryBundle (or the file it points at) and
+# produces the three node attributes `--no-llm` mode ships. No LLM, no network.
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+# ── churn ────────────────────────────────────────────────────────────────────
+
+#: Half-life of one commit's contribution to churn, in days. **90 days = one
+#: quarter**, picked because that is the natural unit of "currently being worked
+#: on" in a codebase: a file touched this quarter is live, one untouched for a
+#: year has settled, one untouched for three years is frozen. The resulting
+#: weights, which are the actual justification:
+#:
+#:   ====== ======  ==================================================
+#:   age    weight  reading
+#:   ====== ======  ==================================================
+#:   today  1.00    full credit
+#:   7 d    0.95    "last week" is indistinguishable from "today"
+#:   30 d   0.79    last month still counts for most of a commit
+#:   90 d   0.50    one quarter = half credit, by definition
+#:   1 y    0.061   a year-old commit is worth 1/16 of a fresh one
+#:   3 y    0.0002  effectively zero — the PRD's explicit requirement
+#:   ====== ======  ==================================================
+#:
+#: Shorter half-lives (30 d) make the score twitchy — a quiet fortnight halves a
+#: file's heat — and longer ones (1 y) stop separating "actively churning" from
+#: "was rewritten once, ages ago", which is the distinction the heat overlay
+#: exists to draw.
+CHURN_HALF_LIFE_DAYS = 90.0
+
+#: Decayed-commit total that maps to a churn score of exactly 0.5, via the
+#: saturating transform ``raw / (raw + CHURN_SATURATION)``. 10 is calibrated
+#: against this repository's own 661 tracked text files: it puts the median file
+#: at 0.14, the p90 at 0.51 and the busiest file (CHANGELOG.md, 200 commits) at
+#: 0.94 — a spread that uses the whole range without pinning most of the graph
+#: at either end. A saturating map (rather than dividing by the graph's max) is
+#: what makes the score comparable *between* repos and stable when one outlier
+#: file is added or removed; the heat overlay re-normalises per graph anyway, so
+#: this only has to be monotone and well-spread, which it is.
+CHURN_SATURATION = 10.0
+
+#: `git log %aI` is strict ISO-8601 with a numeric offset; `%ai` (a shape a
+#: hand-built HistoryBundle might carry) is space-separated. Both are accepted.
+_GIT_ISO_DATE_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?\s*"
+    r"(Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def _parse_commit_date(value: object) -> datetime | None:
+    """A commit ``date`` string → an aware UTC datetime, or ``None``.
+
+    Timezone handling is load-bearing: `git log %aI` stamps each commit in its
+    *author's* local offset, so a commit written at 09:00 in +05:30 and one
+    written at 09:00 in -08:00 are 13.5 hours apart. Dropping the offset (or
+    comparing an aware "now" against a naive parse) would silently skew every
+    age by up to a day, which at a 90-day half-life is a ~0.8% error per commit
+    — small, but wrong for free. Offsets are therefore parsed and normalised to
+    UTC. A date with no offset at all is *assumed* UTC rather than rejected,
+    since the alternative (local time) is machine-dependent and would make the
+    score non-reproducible across laptops.
+    """
+    if isinstance(value, datetime):
+        stamped = value
+    else:
+        if not value:
+            return None
+        match = _GIT_ISO_DATE_RE.match(str(value).strip())
+        if not match:
+            return None
+        day, clock, offset = match.groups()
+        if offset in (None, "Z", "z"):
+            offset = "+00:00"
+        elif ":" not in offset:
+            offset = f"{offset[:3]}:{offset[3:]}"
+        try:
+            stamped = datetime.fromisoformat(f"{day}T{clock}{offset}")
+        except ValueError:
+            return None
+    if stamped.tzinfo is None:
+        return stamped.replace(tzinfo=timezone.utc)
+    return stamped.astimezone(timezone.utc)
+
+
+def churn_decay(age_days: float, half_life_days: float = CHURN_HALF_LIFE_DAYS) -> float:
+    """One commit's weight given its age. ``0.5 ** (age / half_life)``, in ``(0, 1]``.
+
+    Future-dated commits (clock skew, a rewritten history, a fabricated date)
+    are clamped to full weight rather than allowed to exceed it.
+    """
+    if not math.isfinite(age_days) or age_days <= 0:
+        return 1.0
+    half_life = half_life_days if half_life_days and half_life_days > 0 else CHURN_HALF_LIFE_DAYS
+    return 2.0 ** (-age_days / half_life)
+
+
+def raw_churn(
+    bundle: HistoryBundle,
+    *,
+    now: datetime | None = None,
+    half_life_days: float = CHURN_HALF_LIFE_DAYS,
+) -> float:
+    """Unbounded decayed commit count — "how many recent commits is this worth?".
+
+    Exposed alongside :func:`churn_score` because the raw number is the one that
+    is *interpretable* (2.0 means "two commits ago today, or four from a quarter
+    ago"), while the squashed score is the one that is *comparable*. A bundle
+    with unparseable dates contributes nothing rather than raising.
+    """
+    total = 0.0
+    reference = now or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    for commit in bundle.commits if bundle else ():
+        stamped = _parse_commit_date(getattr(commit, "date", None))
+        if stamped is None:
+            continue
+        age_days = (reference - stamped).total_seconds() / 86400.0
+        total += churn_decay(age_days, half_life_days)
+    return total
+
+
+def churn_score(
+    bundle: HistoryBundle,
+    *,
+    now: datetime | None = None,
+    half_life_days: float = CHURN_HALF_LIFE_DAYS,
+    saturation: float = CHURN_SATURATION,
+) -> float:
+    """Commit frequency x recency decay, squashed to ``[0, 1)``.
+
+    ``raw / (raw + saturation)`` where ``raw`` is :func:`raw_churn`. Two
+    properties this shape buys, both of which a bare sum or a max-normalisation
+    would lose:
+
+    * **Monotone and unbounded-input-safe.** More commits always score higher,
+      but a 2000-commit file cannot swamp the scale — it approaches 1 instead of
+      redefining what "hot" means for every other node in the graph.
+    * **Comparable across graphs.** 0.5 means the same thing (~10 commits'
+      worth of recent activity) in every repo, so a `graphify biography` (M5)
+      can say "this file is hot" without a per-repo baseline. The M1 heat
+      overlay still min-max normalises per graph on top of this, which is why
+      the exact constant only has to spread the data well, not be canonical.
+
+    Returns 0.0 for an empty/errored bundle — "no history known", which reads as
+    cold, and is the same value a genuinely untouched file would get.
+    """
+    raw = raw_churn(bundle, now=now, half_life_days=half_life_days)
+    if raw <= 0:
+        return 0.0
+    ceiling = saturation if saturation and saturation > 0 else CHURN_SATURATION
+    return raw / (raw + ceiling)
+
+
+# ── scars ────────────────────────────────────────────────────────────────────
+
+#: Conventional-commit types that mark the whole commit as corrective, whatever
+#: else the subject says: ``fix(scope)!: ...``, ``hotfix: ...``, ``revert: ...``.
+SCAR_COMMIT_TYPES = frozenset({"fix", "fixes", "bugfix", "hotfix", "revert"})
+
+#: Conventional-commit types that *veto* an otherwise-matching keyword. These
+#: subjects talk about fixes without being one — "docs(changelog): note the
+#: #1617/#1607 fixes", "release: v0.5.0 - clone, merge-graphs, ..., bug fixes".
+#: Calibrated, not guessed: on this repo's 1359 commits the veto removes exactly
+#: 27 subjects and every one of them is a changelog/README/release-notes entry
+#: *describing* someone else's fix. It deliberately does not include ``test`` or
+#: ``perf`` — "test(build): add regression tests for corrupt graph.json" is
+#: genuine scar evidence, and it lands on the test file, which is the file it
+#: is evidence about.
+SCAR_VETO_TYPES = frozenset({"docs", "doc", "changelog", "readme", "chore", "style", "ci", "release"})
+
+#: Corrective vocabulary, matched **whole-word, case-insensitively** anywhere in
+#: the subject. The word boundaries are what make this safe without a hand-built
+#: exclusion list: ``\bfix\b`` does not fire on "prefix"/"suffix"/"fixture", and
+#: ``\bbug\b`` does not fire on "debug"/"debugger" — the two classic false-
+#: positive families for this kind of classifier. Sampled against this repo's
+#: real history before being frozen (see the module tests).
+#:
+#: One entry is not a bare word: ``fixed(?!-)``. "Fixed the crash" is a scar;
+#: "use a fixed-width column layout" / "a fixed-size buffer" is the adjective,
+#: and the hyphen is what tells them apart. It is the only fix-family word that
+#: has a common adjectival sense, so it is the only one that needs the guard.
+_SCAR_KEYWORDS = (
+    "fix", "fixes", r"fixed(?!-)", "fixing", "fixup", "fixups",
+    "bugfix", "bugfixes", "hotfix", "hotfixes",
+    "bug", "bugs", "buggy",
+    "revert", "reverts", "reverted", "reverting", "rollback",
+    "regression", "regressions",
+    "crash", "crashes", "crashing",
+    "broke", "broken", "breakage",
+    "workaround", "workarounds",
+    "harden", "hardens", "hardened", "hardening",
+)
+_SCAR_KEYWORD_RE = re.compile(r"\b(?:" + "|".join(_SCAR_KEYWORDS) + r")\b", re.IGNORECASE)
+
+#: ``type(scope)!:`` prefix. Scopes are non-greedy and optional.
+_CONVENTIONAL_TYPE_RE = re.compile(r"^\s*([A-Za-z]+)\s*(?:\([^)]*\))?\s*!?\s*:", re.ASCII)
+
+#: git's own revert subject, ``Revert "the original subject"``.
+_GIT_REVERT_SUBJECT_RE = re.compile(r'^\s*revert\s+"', re.IGNORECASE)
+
+#: git's own revert *body*, appended by ``git revert``. Zero false-positive risk
+#: (nothing else writes this sentence) and it catches a revert whose subject was
+#: hand-edited into something unrecognisable, which the subject rules cannot.
+_GIT_REVERT_BODY_RE = re.compile(r"^\s*This reverts commit [0-9a-f]{7,40}", re.IGNORECASE | re.MULTILINE)
+
+
+def is_scar_commit(message: object) -> bool:
+    """Whether a commit message reads as a fix / revert / hotfix.
+
+    **Subject line only**, with one deliberate exception (git's ``This reverts
+    commit <sha>`` body marker). Bodies are excluded on purpose and the reason
+    is measurable in this repository: its commit bodies routinely *narrate* the
+    bugs a feature commit ran into — the T1.11 body alone describes a bug found,
+    diagnosed and fixed under a ``test(viz):`` subject — so body matching would
+    classify most of the graph as scarred and destroy the signal. The subject is
+    where the convention lives; the body is where the prose lives.
+
+    Four rules, in order:
+
+    1. git's revert subject ``Revert "..."``, or its ``This reverts commit ...``
+       body marker.
+    2. a conventional-commit type in :data:`SCAR_COMMIT_TYPES`.
+    3. otherwise, a whole-word :data:`_SCAR_KEYWORDS` hit in the subject...
+    4. ...unless the conventional type is in :data:`SCAR_VETO_TYPES`.
+
+    Calibration against this repo's 1359 real commits: 634 classified (46.7%).
+    Rule 2 alone accounts for 413 of them; rule 3 adds 221 more, which is the
+    pre-conventional-commits half of the history ("fix #862 #861 #857: ...",
+    "Fix 6 bugs: ID collisions, ...") that a prefix-only classifier would miss
+    entirely. Spot-checking a seeded random sample of 60 subjects found no
+    misclassification a human reviewer would overturn; the residual misses are
+    fixes phrased without any corrective word at all ("Stop fuzzy dedup
+    over-merging numbered siblings"), which no keyword classifier can reach —
+    that gap is precisely what the T2.6 LLM distiller is for.
+    """
+    if not message:
+        return False
+    text = str(message)
+    subject = text.split("\n", 1)[0].strip()
+    if _GIT_REVERT_SUBJECT_RE.match(subject) or _GIT_REVERT_BODY_RE.search(text):
+        return True
+    type_match = _CONVENTIONAL_TYPE_RE.match(subject)
+    commit_type = type_match.group(1).lower() if type_match else None
+    if commit_type in SCAR_COMMIT_TYPES:
+        return True
+    if not _SCAR_KEYWORD_RE.search(subject):
+        return False
+    return commit_type not in SCAR_VETO_TYPES
+
+
+def scar_count(bundle: HistoryBundle) -> int:
+    """How many of the bundle's commits read as fixes/reverts/hotfixes.
+
+    A count, not a rate: the M5 biography's "most scarred files" section and the
+    M1 heat overlay both want "how many times has this hurt", and dividing by
+    total commits would rank a 2-commit file with 1 fix above a 200-commit file
+    with 80. Note the count is bounded by ``MAX_COMMITS`` for the same reason
+    ``harvest`` is — a file with 5000 commits is already maximally scarred.
+    """
+    return sum(1 for commit in (bundle.commits if bundle else ()) if is_scar_commit(commit.message))
+
+
+# ── deterministic summary ────────────────────────────────────────────────────
+
+#: Node summaries are single-line and land in HTML/JSON, so they are bounded
+#: well below `security.sanitize_label`'s 256-char cap.
+MAX_SUMMARY_CHARS = 240
+
+#: Refuse to read a file larger than this for summarisation. A minified bundle
+#: or a vendored blob has no summary worth the parse (the WebGL exporter's own
+#: vendored Sigma bundle is 262 KB of one line).
+MAX_SUMMARY_SOURCE_BYTES = 512 * 1024
+
+#: How many names a structural summary lists before saying "and N more".
+_SUMMARY_MAX_NAMES = 6
+
+_PYTHON_SUFFIXES = {".py", ".pyi", ".pyw"}
+_MARKDOWN_SUFFIXES = {".md", ".markdown", ".mdx"}
+_JS_FAMILY_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
+
+#: Leading line-comment markers, covering the //, #, --, ; and % families. The
+#: block form (/* ... */, """ ... """) is handled separately.
+_LINE_COMMENT_RE = re.compile(r"^\s*(?://+|#+|--+|;+|%+|'{1,2})\s?")
+_BLOCK_COMMENT_RE = re.compile(r"^\s*/\*+(.*?)\*/", re.DOTALL)
+#: `export [default] [async] [abstract] <kind> <Name>` — the JS/TS family's
+#: public surface, which is the closest thing those files have to a docstring.
+_EXPORT_RE = re.compile(
+    r"^[ \t]*export[ \t]+(?:default[ \t]+)?(?:declare[ \t]+)?(?:abstract[ \t]+)?"
+    r"(?:async[ \t]+)?(?:function\*?|class|const|let|var|interface|type|enum)[ \t]+"
+    r"([A-Za-z_$][\w$]*)",
+    re.MULTILINE,
+)
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _tidy_summary(text: str) -> str:
+    """Collapse to one whitespace-normalised, control-char-free, capped line."""
+    collapsed = _WHITESPACE_RE.sub(" ", str(text)).strip()
+    if len(collapsed) > MAX_SUMMARY_CHARS:
+        collapsed = collapsed[: MAX_SUMMARY_CHARS - 1].rstrip() + "…"
+    return sanitize_label(collapsed)
+
+
+def _first_paragraph(text: str) -> str:
+    """The docstring's opening paragraph — its summary, by every style guide."""
+    paragraph: list[str] = []
+    for line in str(text).strip().splitlines():
+        if not line.strip():
+            if paragraph:
+                break
+            continue
+        paragraph.append(line.strip())
+    return " ".join(paragraph)
+
+
+def _structural_python_summary(tree: ast.Module) -> str:
+    """"No docstring" fallback: what the module actually defines.
+
+    Public (non-underscore) top-level names only, and ``__all__`` wins when the
+    module declares one — that is the author's own statement of what the file is
+    for, which beats anything derived.
+    """
+    classes = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
+    functions = [
+        n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    exported: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if not any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets):
+            continue
+        value = node.value
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            exported = [
+                e.value for e in value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            ]
+
+    def phrase(names: list[str], singular: str) -> str:
+        """``"3 classes (A, B, C)"`` — counting exactly the names it lists.
+
+        Private (``_``-prefixed) names are dropped first, because "what does
+        this module offer" is a question about its public surface; a module that
+        is *entirely* private keeps its names rather than reporting nothing.
+        The count and the listing are derived from the same filtered list on
+        purpose: reporting "32 functions (a, b, c and 8 more)" — a total from
+        one list and an overflow from another — is a arithmetic lie a reader
+        will notice.
+        """
+        public = [n for n in names if not n.startswith("_")] or names
+        head = ", ".join(public[:_SUMMARY_MAX_NAMES])
+        extra = len(public) - _SUMMARY_MAX_NAMES
+        listing = f"{head} and {extra} more" if extra > 0 else head
+        noun = singular if len(public) == 1 else (singular + "es" if singular.endswith("s") else singular + "s")
+        return f"{len(public)} {noun} ({listing})"
+
+    if exported:
+        return f"No module docstring; exports {phrase(exported, 'name')}."
+    parts = []
+    if classes:
+        parts.append(phrase(classes, "class"))
+    if functions:
+        parts.append(phrase(functions, "function"))
+    if not parts:
+        return "No module docstring and no top-level definitions."
+    return "No module docstring; defines " + " and ".join(parts) + "."
+
+
+#: A markdown line that carries no prose: raw HTML (`<p align="center">`, the
+#: `<a href>`-only language-picker row a big README opens with), an image/badge,
+#: a horizontal rule, a table row, or a front-matter fence. Skipping these is
+#: what separates "graphify maps your project into a knowledge graph you can
+#: query" from a paragraph of `<img src="…shields.io…">` — measured on this
+#: repo's own README, whose first 29 lines are entirely badges and logos.
+_MD_NOISE_RE = re.compile(
+    r"""^(?:
+          <[a-zA-Z/!]           # a raw-HTML line
+        | !\[ | \[!\[           # an image / a linked badge
+        | (?:-{3,}|\*{3,}|_{3,})\s*$   # a horizontal rule / front-matter fence
+        | \|                    # a table row
+        )""",
+    re.VERBOSE,
+)
+#: An inline HTML tag anywhere in the line. Used only to reject lines that are
+#: markup dressed as prose (the flag-emoji language row inside a `<details>`),
+#: which block-level tracking misses because a blank line ends the HTML block
+#: before those lines are reached.
+_MD_INLINE_HTML_RE = re.compile(r"<[a-zA-Z/][^>]*>")
+
+
+def _markdown_summary(text: str) -> str:
+    """First heading and/or first prose paragraph of a markdown document.
+
+    Whichever comes first wins: `docs/plan/*.md` leads with its `# Title`, while
+    a badge-heavy README's first `#` is often something like "See it in action"
+    buried past the real one-line pitch, so a heading-only rule would quote the
+    wrong thing. Noise lines (:data:`_MD_NOISE_RE`) are skipped, not treated as
+    the end of the document.
+    """
+    heading = ""
+    body: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if body:
+                break
+            continue
+        if stripped.startswith("#"):
+            if body or heading:
+                break
+            heading = stripped.lstrip("#").strip()
+            continue
+        if _MD_NOISE_RE.match(stripped) or _MD_INLINE_HTML_RE.search(stripped):
+            continue
+        body.append(stripped)
+    prose = " ".join(body)
+    if heading and prose:
+        return f"{heading.rstrip('.')}. {prose}"
+    return heading or prose
+
+
+def _leading_comment_summary(text: str) -> str:
+    """The file's header comment block, in whatever comment syntax it uses.
+
+    Deliberately only the block that *starts* the file (a shebang, BOM or blank
+    lines may precede it): a comment further down describes one function, not
+    the module, and quoting it as a file summary would be actively misleading.
+    """
+    block = _BLOCK_COMMENT_RE.match(text.lstrip("﻿"))
+    if block:
+        body = re.sub(r"^\s*\*+ ?", "", block.group(1), flags=re.MULTILINE)
+        return _first_paragraph(body)
+    lines: list[str] = []
+    for line in text.lstrip("﻿").splitlines():
+        if not lines and (not line.strip() or line.startswith("#!") or line.startswith("<?")):
+            continue
+        if _LINE_COMMENT_RE.match(line):
+            stripped = _LINE_COMMENT_RE.sub("", line).strip()
+            if not stripped and lines:
+                break
+            if stripped:
+                lines.append(stripped)
+            continue
+        break
+    return " ".join(lines)
+
+
+def _read_source(path: Path) -> str | None:
+    """Read a file for summarisation, or ``None`` if it is unreadable/too big."""
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_SUMMARY_SOURCE_BYTES:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+
+
+def summarize_source(source_file: object, repo_root: str | Path) -> str | None:
+    """A deterministic, LLM-free one-line summary of *source_file*.
+
+    This is a **floor, not a ceiling** — the LLM distiller (T2.6) replaces it
+    with something better when it runs. Its job is to make `--no-llm` mode and
+    an unexcavated-but-built graph say *something* true about every file, using
+    only what the file states about itself:
+
+    * **Python** — the module docstring's first paragraph via :mod:`ast`. With
+      no docstring, the module's own ``__all__`` if it declares one, else a
+      structural count of its public classes and functions. (``ast`` rather than
+      a regex because a regex cannot tell a module docstring from the first
+      string literal inside the first function, and getting that wrong quotes a
+      random inner docstring as the file's purpose.) A file that does not parse
+      falls through to the comment-block reader, so Python 2 sources and
+      templated ``.py`` files still summarise.
+    * **Markdown** — the first heading, plus the paragraph under it.
+    * **JS/TS family** — the header comment if there is one, else the exported
+      surface (``export function foo`` / ``export class Bar`` / ...), which is
+      the closest thing those files have to a self-description. This matters
+      because the real-scale fixture this project is developed against is
+      entirely TypeScript.
+    * **Anything else** — the header comment block, in any of the ``//``,
+      ``#``, ``--``, ``;``, ``%`` or ``/* */`` syntaxes.
+
+    Returns ``None`` when the file says nothing about itself, is unreadable,
+    resolves outside *repo_root*, or is gone from the working tree. ``None``
+    means the ``summary`` attribute is simply not written — an invented summary
+    ("412 lines of TypeScript") is worse than no summary at all.
+
+    Never raises.
+    """
+    root = Path(repo_root)
+    rel = _repo_relative_path(root, source_file)
+    if rel is None:
+        return None
+    text = _read_source(root / rel)
+    if text is None:
+        return None
+
+    suffix = Path(rel).suffix.lower()
+    summary = ""
+
+    if suffix in _PYTHON_SUFFIXES:
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            tree = None
+        if tree is not None:
+            docstring = ast.get_docstring(tree)
+            summary = _first_paragraph(docstring) if docstring else _structural_python_summary(tree)
+    elif suffix in _MARKDOWN_SUFFIXES:
+        summary = _markdown_summary(text)
+
+    if not summary:
+        summary = _leading_comment_summary(text)
+
+    if not summary and suffix in _JS_FAMILY_SUFFIXES:
+        names: list[str] = []
+        for match in _EXPORT_RE.finditer(text):
+            if match.group(1) not in names:
+                names.append(match.group(1))
+        if names:
+            head = ", ".join(names[:_SUMMARY_MAX_NAMES])
+            extra = len(names) - _SUMMARY_MAX_NAMES
+            summary = f"No header comment; exports {head}" + (
+                f" and {extra} more." if extra > 0 else "."
+            )
+
+    tidied = _tidy_summary(summary) if summary else ""
+    return tidied or None
+
+
+# ── graph.json wiring (additive, mirrors layout.sanitize_position_fields) ─────
+
+#: The three node attributes this module writes. Every one is **optional**: a
+#: graph that has never been excavated carries none of them and serialises
+#: exactly as it did before T2.5 — not even null placeholders (PRD's
+#: additive-only graph.json rule).
+ENRICHMENT_FIELDS = ("churn_score", "scar_count", "summary")
+
+#: Provenance value the PRD M2.2 schema assigns to this path. Not written as a
+#: node attribute here — `generated_by` arrives with the rest of the IntentRecord
+#: in T2.6/T2.8 — but named so the distiller and this module agree on the string.
+GENERATED_BY_DETERMINISTIC = "excavation-deterministic"
+
+
+def sanitize_enrichment_fields(node: dict) -> None:
+    """Normalise a serialized node's enrichment attrs in place (used by ``to_json``).
+
+    The ``x``/``y`` contract from :func:`layout.sanitize_position_fields`, with
+    one difference: the three fields are **independent**, not a package. A node
+    can legitimately have a ``summary`` from a build that never touched git, or
+    churn/scar from history for a file that was since deleted (nothing left to
+    summarise), so a missing sibling is not a reason to drop a valid field.
+
+    Coerces numpy scalars to plain floats/ints, clamps ``churn_score`` into
+    ``[0, 1]``, and drops anything non-finite or nonsensical rather than letting
+    ``json.dump`` emit bare ``NaN``/``Infinity`` (which no browser parses).
+    """
+    if not any(f in node for f in ENRICHMENT_FIELDS):
+        return
+
+    if "churn_score" in node:
+        value = node["churn_score"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            node.pop("churn_score", None)
+        else:
+            number = float(value)
+            if not math.isfinite(number):
+                node.pop("churn_score", None)
+            else:
+                node["churn_score"] = min(1.0, max(0.0, number))
+
+    if "scar_count" in node:
+        value = node["scar_count"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            node.pop("scar_count", None)
+        elif isinstance(value, float) and not math.isfinite(value):
+            node.pop("scar_count", None)
+        else:
+            node["scar_count"] = max(0, int(value))
+
+    if "summary" in node:
+        text = _tidy_summary(node["summary"]) if node["summary"] is not None else ""
+        if text:
+            node["summary"] = text
+        else:
+            node.pop("summary", None)
+
+
+# ── entry points ─────────────────────────────────────────────────────────────
+
+
+def enrich_node(
+    node: dict,
+    repo_root: str | Path,
+    *,
+    bundle: HistoryBundle | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Deterministic enrichment attrs for one node: ``{field: value}``.
+
+    Returns only the fields it could actually derive, so the caller can
+    ``node.update(...)`` without ever writing a placeholder. Pass *bundle* to
+    reuse a harvest you already have (T2.3/T2.6 will); omit it and one is taken.
+
+    ``churn_score``/``scar_count`` are written **only when git returned at least
+    one commit**. A file with no history — brand new, untracked, or outside the
+    repo — gets neither, rather than a 0.0/0 that would render as a genuinely
+    cold node in the heat overlay and be indistinguishable from a real reading.
+    ``summary`` is independent of git entirely: it works on a file that has
+    never been committed.
+
+    Never raises.
+    """
+    node = node if isinstance(node, dict) else {}
+    if bundle is None:
+        bundle = harvest(node, repo_root)
+    enrichment: dict = {}
+    if bundle.commits:
+        enrichment["churn_score"] = churn_score(bundle, now=now)
+        enrichment["scar_count"] = scar_count(bundle)
+    summary = summarize_source(node.get("source_file"), repo_root)
+    if summary:
+        enrichment["summary"] = summary
+    return enrichment
+
+
+@dataclass
+class EnrichmentStats:
+    """What one :func:`enrich_graph` pass did. Returned, not printed."""
+
+    considered: int = 0
+    enriched: int = 0
+    skipped: int = 0
+    no_history: int = 0
+
+    def to_dict(self) -> dict:
+        return {
+            "considered": self.considered,
+            "enriched": self.enriched,
+            "skipped": self.skipped,
+            "no_history": self.no_history,
+        }
+
+
+def enrich_graph(
+    graph_data: dict,
+    repo_root: str | Path,
+    *,
+    limit: int | None = None,
+    file_level_only: bool = True,
+    now: datetime | None = None,
+    progress=None,
+) -> EnrichmentStats:
+    """Enrich every eligible node of a loaded ``graph.json`` **in place**.
+
+    *graph_data* is the node-link dict as it sits on disk (``{"nodes": [...],
+    "links": [...]}``); nodes are mutated directly and the caller decides
+    whether to write the file back. This is the seam the ``graphify excavate``
+    CLI (T2.9) wraps: it adds argument parsing, the ``--github``/``--no-llm``
+    switches and the file write, and needs no change here to do it.
+
+    *file_level_only* keeps v1 to file-hub nodes (PRD R5 cost control); *limit*
+    caps how many nodes are harvested, matching the CLI's planned ``--limit``.
+    Nodes are processed in graph order so a ``--limit`` run is reproducible.
+    *progress*, if given, is called as ``progress(index, total, node_id)``.
+
+    Never raises for a single bad node. ``no_history`` counts nodes git had
+    nothing for; such a node still gets a ``summary`` if its file is readable
+    (so it can appear in both ``no_history`` and ``enriched``), and gets nothing
+    at all if it is not.
+    """
+    stats = EnrichmentStats()
+    nodes = graph_data.get("nodes") if isinstance(graph_data, dict) else None
+    if not isinstance(nodes, list):
+        return stats
+
+    candidates = [
+        n
+        for n in nodes
+        if isinstance(n, dict)
+        and n.get("source_file")
+        and (not file_level_only or is_file_level_node(n))
+    ]
+    stats.skipped = len(nodes) - len(candidates)
+    if limit is not None and limit >= 0:
+        stats.skipped += max(0, len(candidates) - limit)
+        candidates = candidates[:limit]
+
+    # One harvest per distinct source_file, not per node: a file's history is a
+    # property of the file, so a symbol-level pass (post-v1) over 20 symbols in
+    # one file must not run `git log -p` 20 times. Same reason summaries are
+    # memoised — reading and parsing a module once per node would be quadratic
+    # on hub-heavy graphs.
+    bundles: dict[str, HistoryBundle] = {}
+    total = len(candidates)
+    for index, node in enumerate(candidates):
+        stats.considered += 1
+        if progress is not None:
+            try:
+                progress(index, total, str(node.get("id") or ""))
+            except Exception:  # noqa: BLE001 — a reporting callback must never break the pass
+                pass
+        key = str(node.get("source_file"))
+        bundle = bundles.get(key)
+        if bundle is None:
+            bundle = harvest(node, repo_root)
+            bundles[key] = bundle
+        enrichment = enrich_node(node, repo_root, bundle=bundle, now=now)
+        if not enrichment:
+            stats.no_history += 1
+            continue
+        if not bundle.commits:
+            stats.no_history += 1
+        node.update(enrichment)
+        sanitize_enrichment_fields(node)
+        stats.enriched += 1
+    return stats

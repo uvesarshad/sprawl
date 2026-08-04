@@ -17,6 +17,7 @@ from graphify.security import sanitize_label
 from graphify.analyze import _node_community_map
 from graphify.build import edge_data
 from graphify.layout import sanitize_position_fields as _sanitize_position_fields
+from graphify.excavate import sanitize_enrichment_fields as _sanitize_enrichment_fields
 
 from graphify.exporters.graphdb import push_to_falkordb, push_to_neo4j  # noqa: E402,F401
 
@@ -308,6 +309,12 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
         # so nothing is emitted for it — not even null placeholders — and
         # graph.json stays byte-compatible with pre-layout builds (PRD M1.1).
         _sanitize_position_fields(node)
+        # Deterministic excavation attrs (graphify/excavate.py): churn_score,
+        # scar_count, summary. Same additive contract as x/y above — a graph
+        # that has never been excavated carries none of them, so nothing is
+        # emitted for it and graph.json stays byte-compatible with pre-M2
+        # builds (PRD additive-only rule).
+        _sanitize_enrichment_fields(node)
     for link in data["links"]:
         if "confidence_score" not in link:
             conf = link.get("confidence", "EXTRACTED")

@@ -10,6 +10,75 @@ REQUIRED_EDGE_FIELDS = {"source", "target", "relation", "confidence", "source_fi
 # finite numbers — half a position is not a position, and NaN/Infinity are not
 # JSON a browser can parse.
 OPTIONAL_POSITION_FIELDS = ("x", "y")
+# Deterministic excavation attrs (graphify/excavate.py, PRD M2.2 pre-pass).
+# Optional and additive exactly like x/y, but — unlike x/y — mutually
+# independent: a node may carry a `summary` derived from the file alone with no
+# git history behind it, or churn/scar for a file that has since been deleted
+# and can no longer be summarised. So each is validated on its own, and none
+# implies another.
+#   churn_score - float in [0, 1], commit frequency x recency decay
+#   scar_count  - non-negative int, fix/revert/hotfix-classified commits
+#   summary     - non-empty single-line string
+OPTIONAL_EXCAVATION_FIELDS = ("churn_score", "scar_count", "summary")
+MAX_SUMMARY_LEN = 256
+
+
+def _excavation_errors(i: int, node: dict) -> list[str]:
+    """Validate the optional excavation attrs on one node.
+
+    Absent is always valid — that is the whole additive contract. Present but
+    unusable is an error rather than a silent drop, because these fields reach
+    the WebGL exporter's heat overlay (a NaN churn_score would serialise as bare
+    `NaN` and break every JSON parser in a browser) and the node info panel.
+    """
+    errors: list[str] = []
+    node_id = node.get("id", "?")
+
+    if "churn_score" in node:
+        value = node["churn_score"]
+        # bool is an int subclass; True is not a score.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(
+                f"Node {i} (id={node_id!r}) has non-numeric 'churn_score' "
+                f"{value!r} - must be a number in [0, 1]"
+            )
+        elif value != value or value in (float("inf"), float("-inf")):
+            errors.append(f"Node {i} (id={node_id!r}) has non-finite 'churn_score' {value!r}")
+        elif not (0.0 <= float(value) <= 1.0):
+            errors.append(
+                f"Node {i} (id={node_id!r}) has out-of-range 'churn_score' "
+                f"{value!r} - must be in [0, 1]"
+            )
+
+    if "scar_count" in node:
+        value = node["scar_count"]
+        if isinstance(value, bool) or not isinstance(value, int):
+            errors.append(
+                f"Node {i} (id={node_id!r}) has non-integer 'scar_count' "
+                f"{value!r} - must be a non-negative integer"
+            )
+        elif value < 0:
+            errors.append(
+                f"Node {i} (id={node_id!r}) has negative 'scar_count' {value!r}"
+            )
+
+    if "summary" in node:
+        value = node["summary"]
+        if not isinstance(value, str):
+            errors.append(
+                f"Node {i} (id={node_id!r}) has non-string 'summary' {value!r}"
+            )
+        elif not value.strip():
+            errors.append(
+                f"Node {i} (id={node_id!r}) has an empty 'summary' - omit the "
+                f"field instead of writing a blank one"
+            )
+        elif len(value) > MAX_SUMMARY_LEN:
+            errors.append(
+                f"Node {i} (id={node_id!r}) has an over-long 'summary' "
+                f"({len(value)} chars, max {MAX_SUMMARY_LEN})"
+            )
+    return errors
 
 
 def _position_errors(i: int, node: dict) -> list[str]:
@@ -84,6 +153,7 @@ def validate_extraction(data: dict) -> list[str]:
                     f"'{node['file_type']}' - must be one of {sorted(VALID_FILE_TYPES)}"
                 )
             errors.extend(_position_errors(i, node))
+            errors.extend(_excavation_errors(i, node))
 
     # Edges - accept "links" (NetworkX <= 3.1) as fallback for "edges"
     edge_list = data.get("edges") if "edges" in data else data.get("links")
