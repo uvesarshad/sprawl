@@ -1,7 +1,7 @@
 # Sprawl — Build Task List (agent handoff)
 
 > Source: [PRD-HANDOFF](./PRD-HANDOFF.md) · [GRAPHIFY-FORK-5W](./GRAPHIFY-FORK-5W.md)
-> Updated: 26-08-04 · 3/52 done
+> Updated: 26-08-04 · 5/52 done
 
 ## Instructions for the executing agent (read before any task)
 
@@ -29,7 +29,7 @@
 
 ## M0 — Bootstrap
 
-- [ ] **(T0.1)** [S] Import the fork with history intact: `git fetch https://github.com/uvesarshad/graphify.git v8`, make it the base of `main` (this repo has zero commits, so fast-forward/reset onto the fetched head), then commit `docs/plan/` + `.gitignore` on top. Result: `git log` shows full upstream history with our docs commit at the tip. Do NOT squash — history preservation is decision D2/R6.
+- [x] **(T0.1)** [S] Import the fork with history intact: `git fetch https://github.com/uvesarshad/graphify.git v8`, make it the base of `main` (this repo has zero commits, so fast-forward/reset onto the fetched head), then commit `docs/plan/` + `.gitignore` on top. Result: `git log` shows full upstream history with our docs commit at the tip. Do NOT squash — history preservation is decision D2/R6.
 - [x] **(T0.2)** [S] Get the baseline green: `uv sync`, run the full test suite, run the pipeline end-to-end on a small sample repo (e.g. graphify's own source) producing `graphify-out/`. Record baseline runtime + test count in a note at the bottom of this file.
 - [x] **(T0.3)** [S] Build fixture tooling: a script `tests/fixtures/make_subsample.py` that loads the 25k montrai graph.json and emits deterministic subsamples (200-node, 2k-node) preserving community structure, committed as test fixtures (<1 MB each). The 25k file itself stays local-only.
 - [x] **(T0.4)** [S] License hygiene check (early, not just pre-launch): confirm LICENSE / LICENSE-MIT / NOTICE exist in the imported tree, and add an attribution section to README noting the graphify engine. (R6)
