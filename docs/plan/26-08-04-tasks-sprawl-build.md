@@ -1,7 +1,7 @@
 # Sprawl — Build Task List (agent handoff)
 
 > Source: [PRD-HANDOFF](./PRD-HANDOFF.md) · [GRAPHIFY-FORK-5W](./GRAPHIFY-FORK-5W.md)
-> Updated: 26-08-04 · 1/52 done
+> Updated: 26-08-04 · 3/52 done
 
 ## Instructions for the executing agent (read before any task)
 
@@ -30,8 +30,8 @@
 ## M0 — Bootstrap
 
 - [ ] **(T0.1)** [S] Import the fork with history intact: `git fetch https://github.com/uvesarshad/graphify.git v8`, make it the base of `main` (this repo has zero commits, so fast-forward/reset onto the fetched head), then commit `docs/plan/` + `.gitignore` on top. Result: `git log` shows full upstream history with our docs commit at the tip. Do NOT squash — history preservation is decision D2/R6.
-- [ ] **(T0.2)** [S] Get the baseline green: `uv sync`, run the full test suite, run the pipeline end-to-end on a small sample repo (e.g. graphify's own source) producing `graphify-out/`. Record baseline runtime + test count in a note at the bottom of this file.
-- [ ] **(T0.3)** [S] Build fixture tooling: a script `tests/fixtures/make_subsample.py` that loads the 25k montrai graph.json and emits deterministic subsamples (200-node, 2k-node) preserving community structure, committed as test fixtures (<1 MB each). The 25k file itself stays local-only.
+- [x] **(T0.2)** [S] Get the baseline green: `uv sync`, run the full test suite, run the pipeline end-to-end on a small sample repo (e.g. graphify's own source) producing `graphify-out/`. Record baseline runtime + test count in a note at the bottom of this file.
+- [x] **(T0.3)** [S] Build fixture tooling: a script `tests/fixtures/make_subsample.py` that loads the 25k montrai graph.json and emits deterministic subsamples (200-node, 2k-node) preserving community structure, committed as test fixtures (<1 MB each). The 25k file itself stays local-only.
 - [x] **(T0.4)** [S] License hygiene check (early, not just pre-launch): confirm LICENSE / LICENSE-MIT / NOTICE exist in the imported tree, and add an attribution section to README noting the graphify engine. (R6)
 
 **VERIFY M0**
@@ -131,6 +131,6 @@
 
 ## Baseline notes (fill in at T0.2)
 
-- Test count: _
-- Pipeline runtime on sample repo: _
-- Anything the PRD got wrong about the codebase: _
+- Test count: 3978 total — 3975 passed, 2 failed, 1 skipped (`uv run pytest tests/ -q --tb=short`, 6:45 wall). The 2 failures are both in `tests/test_falkordb_integration.py` (`test_push_to_falkordb_creates_expected_graph`, `test_push_to_falkordb_is_idempotent`) — environment issue, not a code bug: this machine's local Redis at `localhost:6379` answers `PING` but doesn't have the FalkorDB/RedisGraph module loaded, so `GRAPH.QUERY` is an unknown command. Not a regression to fix here. `uv sync --all-extras` (91s) resolved cleanly, zero dependency failures — reverted the resulting `uv.lock` marker churn (non-`--frozen` resolution on this machine/Python combo) to keep this a read-only verification pass.
+- Pipeline runtime on sample repo: `uv run graphify extract graphify --code-only` (headless AST-only extraction, no LLM/API key) on graphify's own source tree (80 code files) completed in **~30s**, producing `graphify-out/{graph.json (2168 nodes, 4351 edges, 128 communities), .graphify_analysis.json, manifest.json, cache/}`. `graph.json` is valid node-link JSON with `source_file`/`source_location`/`community` on nodes, matching the PRD's "working baseline" description.
+- Anything the PRD got wrong about the codebase: (1) Version mismatch — PRD/5W "Environment facts" say the fork is v0.9.29; the imported tree is actually **v0.9.32** (`pyproject.toml` `version = "0.9.32"`, package name `graphifyy`). (2) `graphify/layout.py` does **not** exist yet — correctly so, since PRD M1.1 describes it as a new module to be created in T1.1, not an existing one; confirmed absent, no discrepancy. (3) `MAX_NODES_FOR_VIZ` **does** exist in `graphify/exporters/html.py` (line 13, value `5_000`) exactly as the PRD's M1 "Problem (verified)" section claims — confirmed, no discrepancy. (4) No Makefile exists; the test/build commands live in `.github/workflows/ci.yml` and README's "Development setup"/"Running tests" sections (`uv sync --all-extras --frozen` in CI, `uv run pytest tests/ -q` per README) — worth noting since the task list doesn't point to either explicitly.
