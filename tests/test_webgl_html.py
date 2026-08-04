@@ -248,6 +248,150 @@ def test_stats_footer_matches_the_payload(html_2k):
     payload = _payload(html_2k)
     assert f"{payload['meta']['node_count']} nodes" in html_2k
     assert f"{payload['meta']['edge_count']} edges" in html_2k
+    assert f"{payload['meta']['community_count']} communities" in html_2k
+
+
+# ---------------------------------------------------------------------------
+# T1.6: sidebar UX ported from html.py (search, node info + neighbors,
+# community legend, stats) — Sigma/graphology equivalents of the vis-network
+# DOM/behavior in exporters/html.py.
+# ---------------------------------------------------------------------------
+
+
+def test_node_payload_carries_source_location(tmp_path):
+    """The info panel needs file:line, not just the file path."""
+    G = nx.Graph()
+    G.add_node("a", label="a", community=0, source_file="pkg/mod.py", source_location="L42")
+    G.add_node("b", label="b", community=0)  # no source_location at all
+    G.add_edge("a", "b")
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {0: ["a", "b"]}, str(out), verbose=False)
+    payload = _payload(out.read_text(encoding="utf-8"))
+    nodes = {n["id"]: n for n in payload["nodes"]}
+    assert nodes["a"]["source_location"] == "L42"
+    assert nodes["a"]["source_file"] == "pkg/mod.py"
+    # Absent source_location must not crash the export or become the string "None".
+    assert nodes["b"]["source_location"] == ""
+
+
+def test_sidebar_markup_has_search_and_legend_mounts(html_2k):
+    """The T1.6 mount comment is gone; real DOM nodes are wired in its place."""
+    assert '<!-- T1.6 mounts' not in html_2k
+    assert '<div id="search-wrap">' in html_2k
+    assert '<input id="search"' in html_2k
+    assert '<div id="search-results">' in html_2k
+    assert '<div id="legend-wrap">' in html_2k
+    assert '<div id="legend">' in html_2k
+    assert 'id="select-all-cb"' in html_2k
+
+
+def test_glue_script_implements_label_search(html_2k):
+    glue = _glue(html_2k)
+    assert "getElementById('search')" in glue
+    assert "DATA.nodes.filter(" in glue
+    assert "searchMatches" in glue
+    # Selecting a result jumps the camera the same way a neighbor click does.
+    assert "goToNode(n.id)" in glue
+
+
+def test_goto_node_uses_framed_display_coords_not_raw_xy(html_2k):
+    """Camera space != graph space (T1.5's docstring: layout normalises to
+    +/-1000). Jumping via raw n.x/n.y would put the camera nowhere near the
+    node; getNodeDisplayData returns Sigma's already-framed coordinates."""
+    glue = _glue(html_2k)
+    assert "renderer.getNodeDisplayData(nodeId)" in glue
+    assert "camera.animate(" in glue
+
+
+def test_glue_script_shows_neighbor_list_in_info_panel(html_2k):
+    glue = _glue(html_2k)
+    assert "graph.neighbors(nodeId)" in glue
+    assert "neighbors-list" in glue
+    assert "neighbor-link" in glue
+    # Click-through wiring: a delegated listener keyed off data-nid, not an
+    # inline handler built from a stringified id (html.py #1838).
+    assert "el.dataset.nid" in glue
+    assert "link.dataset.nid = nid" in glue
+
+
+def test_legend_payload_matches_community_colors(tmp_path):
+    """Legend color-to-community mapping must match COMMUNITY_COLORS exactly,
+    the same table Sigma colors the nodes from (T1.5)."""
+    from graphify.exporters.base import COMMUNITY_COLORS
+
+    G = nx.Graph()
+    communities = {}
+    for cid in range(3):
+        for i in range(2):
+            nid = f"c{cid}n{i}"
+            G.add_node(nid, label=nid, community=cid)
+            communities.setdefault(cid, []).append(nid)
+    G.add_edge("c0n0", "c1n0")
+    labels = {cid: f"Community {cid}" for cid in communities}
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, communities, str(out), community_labels=labels, verbose=False)
+    payload = _payload(out.read_text(encoding="utf-8"))
+
+    legend_by_cid = {entry["cid"]: entry for entry in payload["legend"]}
+    node_colors = {n["id"]: n["color"] for n in payload["nodes"]}
+    for cid in communities:
+        expected_color = COMMUNITY_COLORS[cid % len(COMMUNITY_COLORS)]
+        assert legend_by_cid[cid]["color"] == expected_color
+        # Every node in that community is colored the same as its legend entry.
+        for nid in communities[cid]:
+            assert node_colors[nid] == expected_color
+
+
+def test_glue_script_builds_legend_dom_without_innerhtml(html_2k):
+    """Community names are sanitize_label()'d graph data (T1.6 prompt: never
+    innerHTML for graph-derived content). The legend must be createElement +
+    textContent, matching the info panel's existing discipline."""
+    glue = _glue(html_2k)
+    assert "DATA.legend.forEach(" in glue
+    assert "createElement('div')" in glue
+    assert "label.textContent = c.label" in glue
+    assert ".innerHTML" not in glue
+
+
+def test_legend_checkbox_click_hides_that_communitys_nodes_and_edges(html_2k):
+    """Filter/highlight-by-community: unchecking a legend entry must hide its
+    nodes (nodeReducer) and any edge touching them (edgeReducer)."""
+    glue = _glue(html_2k)
+    assert "hiddenCommunities" in glue
+    assert "hiddenCommunities.add(c.cid)" in glue
+    assert "hiddenCommunities.delete(c.cid)" in glue
+    assert "nodeReducer" in glue
+    assert "edgeReducer" in glue
+    assert "hiddenCommunities.has(data.community)" in glue
+    assert "graph.extremities(edge)" in glue
+    assert "res.hidden = true" in glue
+    # Select-all is a bulk version of the same per-item toggle.
+    assert "selectAllCb" in glue
+
+
+def test_no_innerhtml_assignment_anywhere_in_generated_document(html_2k):
+    """Whole-document XSS discipline check, not just the glue script — nothing
+    T1.6 added may route graph-derived content through innerHTML."""
+    assert re.search(r"\.innerHTML\s*=", html_2k) is None
+
+
+def test_hostile_community_label_is_safe_in_legend_and_neighbor_list(tmp_path):
+    """Extends the existing end-to-end XSS test (script-close in a node label)
+    to the new legend/neighbor UI: a hostile community name must survive as
+    inert JSON data and never appear as unescaped markup."""
+    hostile = '</script><img src=x onerror="alert(1)">'
+    G = nx.Graph()
+    G.add_node("evil", label=hostile, source_file=hostile, community=0)
+    G.add_node("plain", label="ok", community=0)
+    G.add_edge("evil", "plain", relation="calls", confidence="EXTRACTED")
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {0: ["evil", "plain"]}, str(out),
+                  community_labels={0: hostile}, verbose=False)
+    html = out.read_text(encoding="utf-8")
+    payload = _payload(html)
+    assert payload["legend"][0]["label"] == hostile
+    assert '<img src=x onerror="alert(1)">' not in html
+    assert re.search(r"\.innerHTML\s*=", html) is None
 
 
 def test_stored_positions_are_reused_not_recomputed(tmp_path):

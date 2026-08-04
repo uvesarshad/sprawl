@@ -208,6 +208,7 @@ def _build_payload(
                     labels_map.get(cid, f"Community {cid}")
                 ),
                 "source_file": sanitize_label(str(data.get("source_file") or "")),
+                "source_location": sanitize_label(str(data.get("source_location") or "")),
                 "file_type": data.get("file_type", ""),
                 "degree": deg,
             }
@@ -276,13 +277,38 @@ def _styles() -> str:
   #graph canvas { display: block; }
   #sidebar { width: 280px; background: #1a1a2e; border-left: 1px solid #2a2a4e; display: flex; flex-direction: column; overflow: hidden; }
   #sidebar-header { padding: 12px 14px; border-bottom: 1px solid #2a2a4e; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #aaa; }
-  #sidebar-slot { flex: 1; overflow-y: auto; }
+  #sidebar-slot { flex: 1; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
+  #search-wrap { padding: 12px; border-bottom: 1px solid #2a2a4e; position: relative; }
+  #search { width: 100%; background: #0f0f1a; border: 1px solid #3a3a5e; color: #e0e0e0; padding: 7px 10px; border-radius: 6px; font-size: 13px; outline: none; }
+  #search:focus { border-color: #4E79A7; }
+  #search-results { max-height: 160px; overflow-y: auto; padding: 4px 12px; border-bottom: 1px solid #2a2a4e; display: none; }
+  .search-item { padding: 4px 6px; cursor: pointer; border-radius: 4px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .search-item:hover { background: #2a2a4e; }
   #info-panel { padding: 14px; border-bottom: 1px solid #2a2a4e; }
   #info-panel h3 { font-size: 12px; color: #aaa; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.05em; }
   #info-content { font-size: 13px; color: #ccc; line-height: 1.6; word-break: break-word; }
   #info-content .field { margin-bottom: 4px; }
   #info-content .field b { color: #e0e0e0; }
   .empty { color: #555; font-style: italic; }
+  .neighbor-link { display: block; padding: 2px 6px; margin: 2px 0; border-radius: 3px; cursor: pointer; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-left: 3px solid #333; }
+  .neighbor-link:hover { background: #2a2a4e; }
+  #neighbors-list { max-height: 160px; overflow-y: auto; margin-top: 4px; }
+  #legend-wrap { padding: 12px; border-bottom: 1px solid #2a2a4e; }
+  #legend-wrap h3 { font-size: 12px; color: #aaa; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .legend-item { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; border-radius: 4px; font-size: 12px; }
+  .legend-item:hover { background: #2a2a4e; padding-left: 4px; }
+  .legend-item.dimmed { opacity: 0.35; }
+  .legend-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+  .legend-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .legend-count { color: #666; font-size: 11px; }
+  #legend-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 4px 0; }
+  #legend-controls label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: #aaa; user-select: none; }
+  #legend-controls label:hover { color: #e0e0e0; }
+  .legend-cb, #select-all-cb { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; border: 1.5px solid #3a3a5e; border-radius: 3px; background: #0f0f1a; cursor: pointer; position: relative; flex-shrink: 0; }
+  .legend-cb:checked, #select-all-cb:checked { background: #4E79A7; border-color: #4E79A7; }
+  .legend-cb:checked::after, #select-all-cb:checked::after { content: ''; position: absolute; left: 3.5px; top: 1px; width: 4px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  #select-all-cb:indeterminate { background: #4E79A7; border-color: #4E79A7; }
+  #select-all-cb:indeterminate::after { content: ''; position: absolute; left: 2px; top: 5px; width: 8px; height: 2px; background: #fff; border: none; transform: none; }
   #stats { padding: 10px 14px; border-top: 1px solid #2a2a4e; font-size: 11px; color: #555; }
   #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #0f0f1a; color: #666; font-size: 13px; z-index: 10; }
   #loading.hidden { display: none; }
@@ -380,27 +406,280 @@ def _glue_script(camera_ratio: float) -> str:
       if (state.ratio === 1) camera.setState({{ ratio: 1.0000001 }});
     }});
 
+    // -----------------------------------------------------------------------
+    // T1.6 sidebar state. All three interact through the shared node/edge
+    // reducers below rather than mutating the graphology graph directly, so
+    // hide/highlight is purely a render-time concern and never touches DATA.
+    // -----------------------------------------------------------------------
+    var selectedNode = null;
+    var searchMatches = null; // Set<nodeId> | null (null == no active search)
+    var hiddenCommunities = new Set();
+
     var infoEl = document.getElementById('info-content');
+
+    function neighborColor(nid) {{
+      var attrs = graph.getNodeAttributes(nid);
+      return (attrs && attrs.color) || '#555';
+    }}
+
+    // Populates the info panel via textContent/createElement only — node
+    // labels, source paths and community names are graph-derived (ultimately
+    // user-controlled, e.g. via `graphify add`), so nothing here ever touches
+    // innerHTML.
     function showInfo(nodeId) {{
       var a = graph.getNodeAttributes(nodeId);
+      if (!a) return;
       infoEl.textContent = '';
-      [['', a.label], ['Type', a.file_type || 'unknown'], ['Community', a.community_name],
-       ['Source', a.source_file || '-'], ['Degree', a.degree]].forEach(function (pair) {{
+
+      var nameRow = document.createElement('div');
+      nameRow.className = 'field';
+      var b = document.createElement('b');
+      b.textContent = String(a.label);
+      nameRow.appendChild(b);
+      infoEl.appendChild(nameRow);
+
+      var sourceText = a.source_file || '-';
+      if (a.source_location) sourceText += ':' + a.source_location;
+
+      [['Type', a.file_type || 'unknown'],
+       ['Community', a.community_name],
+       ['Source', sourceText],
+       ['Degree', a.degree]].forEach(function (pair) {{
         var row = document.createElement('div');
         row.className = 'field';
-        if (pair[0]) {{
-          row.textContent = pair[0] + ': ' + pair[1];
-        }} else {{
-          var b = document.createElement('b');
-          b.textContent = String(pair[1]);
-          row.appendChild(b);
-        }}
+        row.textContent = pair[0] + ': ' + pair[1];
         infoEl.appendChild(row);
       }});
+
+      var neighborIds = graph.neighbors(nodeId);
+      if (neighborIds.length) {{
+        var heading = document.createElement('div');
+        heading.className = 'field';
+        heading.style.marginTop = '8px';
+        heading.style.color = '#aaa';
+        heading.style.fontSize = '11px';
+        heading.textContent = 'Neighbors (' + neighborIds.length + ')';
+        infoEl.appendChild(heading);
+
+        var list = document.createElement('div');
+        list.id = 'neighbors-list';
+        neighborIds.forEach(function (nid) {{
+          var nAttrs = graph.getNodeAttributes(nid);
+          var link = document.createElement('div');
+          link.className = 'neighbor-link';
+          link.style.borderLeftColor = neighborColor(nid);
+          link.textContent = nAttrs ? nAttrs.label : nid;
+          link.dataset.nid = nid;
+          list.appendChild(link);
+        }});
+        infoEl.appendChild(list);
+      }}
+
+      selectedNode = nodeId;
+      renderer.refresh();
     }}
+
+    // Neighbor links use a data attribute + one delegated listener, mirroring
+    // html.py's #1838 fix: dropping a stringified id unescaped into an inline
+    // handler is how a hostile label/id becomes stored XSS. Delegation also
+    // survives showInfo() rebuilding #neighbors-list from scratch each call.
+    document.addEventListener('click', function (e) {{
+      var el = e.target.closest('.neighbor-link');
+      if (el && el.dataset.nid !== undefined) goToNode(el.dataset.nid);
+    }});
+
+    // Jumps the camera to a node using Sigma's framed display coordinates
+    // (not the raw graph x/y, which live in layout space, not camera space)
+    // and opens its info panel.
+    function goToNode(nodeId) {{
+      var display = renderer.getNodeDisplayData(nodeId);
+      if (!display) return;
+      var targetRatio = Math.min(camera.getState().ratio, 0.2);
+      camera.animate(
+        {{ x: display.x, y: display.y, ratio: targetRatio }},
+        {{ duration: 500 }}
+      );
+      showInfo(nodeId);
+    }}
+
     renderer.on('clickNode', function (ev) {{ showInfo(ev.node); }});
     renderer.on('enterNode', function () {{ document.body.style.cursor = 'pointer'; }});
     renderer.on('leaveNode', function () {{ document.body.style.cursor = 'default'; }});
+    renderer.on('clickStage', function () {{
+      selectedNode = null;
+      renderer.refresh();
+    }});
+
+    // -------------------------------------------------------------------
+    // Search — filters/highlights nodes by label as you type; selecting a
+    // result jumps the camera to it (goToNode) the same way a neighbor or
+    // legend click does.
+    // -------------------------------------------------------------------
+    var searchInput = document.getElementById('search');
+    var searchResults = document.getElementById('search-results');
+
+    function clearSearch() {{
+      searchInput.value = '';
+      searchResults.textContent = '';
+      searchResults.style.display = 'none';
+      searchMatches = null;
+      renderer.refresh();
+    }}
+
+    searchInput.addEventListener('input', function () {{
+      var q = searchInput.value.toLowerCase().trim();
+      searchResults.textContent = '';
+      if (!q) {{
+        searchResults.style.display = 'none';
+        searchMatches = null;
+        renderer.refresh();
+        return;
+      }}
+      var matches = DATA.nodes.filter(function (n) {{
+        return n.label.toLowerCase().indexOf(q) !== -1;
+      }}).slice(0, 20);
+      searchMatches = new Set(matches.map(function (n) {{ return n.id; }}));
+      renderer.refresh();
+      if (!matches.length) {{
+        searchResults.style.display = 'none';
+        return;
+      }}
+      searchResults.style.display = 'block';
+      matches.forEach(function (n) {{
+        var el = document.createElement('div');
+        el.className = 'search-item';
+        el.textContent = n.label;
+        el.style.borderLeft = '3px solid ' + n.color;
+        el.style.paddingLeft = '8px';
+        el.addEventListener('click', function () {{
+          goToNode(n.id);
+          clearSearch();
+        }});
+        searchResults.appendChild(el);
+      }});
+    }});
+    document.addEventListener('click', function (e) {{
+      if (!searchResults.contains(e.target) && e.target !== searchInput) {{
+        searchResults.style.display = 'none';
+      }}
+    }});
+
+    // -------------------------------------------------------------------
+    // Community legend — checkbox per community (mirrors html.py's UX);
+    // unchecking hides that community's nodes (and their incident edges)
+    // via the reducers below. Built with createElement/textContent only:
+    // community_name is sanitize_label()'d graph data, not a literal.
+    // -------------------------------------------------------------------
+    var legendEl = document.getElementById('legend');
+    var selectAllCb = document.getElementById('select-all-cb');
+
+    function updateSelectAllState() {{
+      var total = DATA.legend.length;
+      var hidden = hiddenCommunities.size;
+      selectAllCb.checked = hidden === 0;
+      selectAllCb.indeterminate = hidden > 0 && hidden < total;
+    }}
+
+    DATA.legend.forEach(function (c) {{
+      var item = document.createElement('div');
+      item.className = 'legend-item';
+
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'legend-cb';
+      cb.checked = true;
+      cb.addEventListener('change', function (e) {{
+        e.stopPropagation();
+        if (cb.checked) {{
+          hiddenCommunities.delete(c.cid);
+          item.classList.remove('dimmed');
+        }} else {{
+          hiddenCommunities.add(c.cid);
+          item.classList.add('dimmed');
+        }}
+        updateSelectAllState();
+        renderer.refresh();
+      }});
+
+      var dot = document.createElement('div');
+      dot.className = 'legend-dot';
+      dot.style.background = c.color;
+
+      var label = document.createElement('span');
+      label.className = 'legend-label';
+      label.textContent = c.label;
+
+      var count = document.createElement('span');
+      count.className = 'legend-count';
+      count.textContent = String(c.count);
+
+      item.appendChild(cb);
+      item.appendChild(dot);
+      item.appendChild(label);
+      item.appendChild(count);
+
+      item.addEventListener('click', function (e) {{
+        if (e.target === cb) return;
+        cb.checked = !cb.checked;
+        cb.dispatchEvent(new Event('change'));
+      }});
+
+      legendEl.appendChild(item);
+    }});
+
+    selectAllCb.addEventListener('change', function () {{
+      var hide = !selectAllCb.checked;
+      document.querySelectorAll('.legend-item').forEach(function (item) {{
+        item.classList.toggle('dimmed', hide);
+      }});
+      document.querySelectorAll('.legend-cb').forEach(function (cb) {{
+        cb.checked = !hide;
+      }});
+      DATA.legend.forEach(function (c) {{
+        if (hide) hiddenCommunities.add(c.cid); else hiddenCommunities.delete(c.cid);
+      }});
+      updateSelectAllState();
+      renderer.refresh();
+    }});
+
+    // -------------------------------------------------------------------
+    // Reducers — the single place hide/highlight state actually reaches the
+    // canvas. Sigma calls these per node/edge on every render, so toggling
+    // `hiddenCommunities`/`searchMatches`/`selectedNode` above and calling
+    // renderer.refresh() is all any interaction needs to do.
+    // -------------------------------------------------------------------
+    renderer.setSetting('nodeReducer', function (node, data) {{
+      var res = Object.assign({{}}, data);
+      if (hiddenCommunities.has(data.community)) {{
+        res.hidden = true;
+        return res;
+      }}
+      if (searchMatches) {{
+        if (searchMatches.has(node)) {{
+          res.zIndex = 1;
+          res.forceLabel = true;
+        }} else {{
+          res.color = '#23233a';
+          res.label = '';
+        }}
+      }}
+      if (selectedNode === node) {{
+        res.zIndex = 2;
+        res.forceLabel = true;
+        res.highlighted = true;
+      }}
+      return res;
+    }});
+    renderer.setSetting('edgeReducer', function (edge, data) {{
+      var res = Object.assign({{}}, data);
+      var extremities = graph.extremities(edge);
+      var u = graph.getNodeAttribute(extremities[0], 'community');
+      var v = graph.getNodeAttribute(extremities[1], 'community');
+      if (hiddenCommunities.has(u) || hiddenCommunities.has(v)) {{
+        res.hidden = true;
+      }}
+      return res;
+    }});
 
     var firstFrame = null;
     renderer.on('afterRender', function () {{
@@ -412,12 +691,16 @@ def _glue_script(camera_ratio: float) -> str:
       }}
     }});
 
-    // Extension point for T1.6 (sidebar: search, neighbours, legend, stats) and
-    // T1.10 (heat overlay). Everything a later pass needs is reachable from
-    // here; the #sidebar-slot div is the DOM half of the same contract.
+    // T1.10's heat overlay hook lands in the reducers above (extend, don't
+    // duplicate). window.SPRAWL is the test/automation surface for T1.6.
     window.SPRAWL = {{
       graph: graph, renderer: renderer, camera: camera, data: DATA,
-      esc: esc, showInfo: showInfo, ready: false, firstRenderMs: null
+      esc: esc, showInfo: showInfo, goToNode: goToNode, ready: false, firstRenderMs: null,
+      state: {{
+        get selectedNode() {{ return selectedNode; }},
+        get searchMatches() {{ return searchMatches; }},
+        get hiddenCommunities() {{ return hiddenCommunities; }}
+      }}
     }};
   }} catch (err) {{
     fail(err);
@@ -491,10 +774,20 @@ def to_webgl_html(
 <div id="sidebar">
   <div id="sidebar-header">Graph</div>
   <div id="sidebar-slot">
-    <!-- T1.6 mounts search / neighbours / community legend here. -->
+    <div id="search-wrap">
+      <input id="search" type="text" placeholder="Search nodes..." autocomplete="off">
+      <div id="search-results"></div>
+    </div>
     <div id="info-panel">
       <h3>Node Info</h3>
       <div id="info-content"><span class="empty">Click a node to inspect it</span></div>
+    </div>
+    <div id="legend-wrap">
+      <h3>Communities</h3>
+      <div id="legend-controls">
+        <label><input type="checkbox" id="select-all-cb" checked>Select All</label>
+      </div>
+      <div id="legend"></div>
     </div>
   </div>
   <div id="stats">{stats}</div>
