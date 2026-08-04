@@ -14,6 +14,10 @@ requires-python = ">=3.10"
 dependencies = [
     "networkx>=3.4",
     "numpy>=1.21",
+    # graphify/layout.py: DrL layout for graphs above 2k nodes (server-side
+    # precompute — the browser never runs physics). Ships prebuilt wheels on
+    # win/macOS/Linux, so no C toolchain is needed for the default install.
+    "python-igraph>=0.11",
     "rapidfuzz>=3.0",
     "tree-sitter>=0.23.0,<0.26",
     "tree-sitter-python>=0.23,<0.26",

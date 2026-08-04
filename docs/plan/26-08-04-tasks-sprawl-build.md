@@ -1,7 +1,7 @@
 # Sprawl — Build Task List (agent handoff)
 
 > Source: [PRD-HANDOFF](./PRD-HANDOFF.md) · [GRAPHIFY-FORK-5W](./GRAPHIFY-FORK-5W.md)
-> Updated: 26-08-04 · 5/52 done
+> Updated: 26-08-04 · 8/52 done
 
 ## Instructions for the executing agent (read before any task)
 
@@ -41,9 +41,11 @@
 
 ## M1 — Large-graph viz (ship first; standalone win)
 
-- [ ] **(T1.1)** [O] `graphify/layout.py`: `compute_layout(G, prev_positions=None) -> dict[node_id, (x, y)]`. igraph DrL for >2k nodes (add `python-igraph` to `pyproject.toml`), NetworkX spring below 2k. Write positions as `x`,`y` node attrs through the existing `to_json` path (additive). Target: 25k fixture laid out **<30s** on a laptop.
-- [ ] **(T1.2)** [O] Incremental stability in `layout.py`: with `prev_positions` given, pin unchanged nodes and re-layout only the changed neighborhood (compute it via `affected.py`). This is a feature requirement, not polish (D5 — spatial memory).
-- [ ] **(T1.3)** [S] Tests for layout: determinism (same input → same positions within tolerance), the PRD-required stability test (re-layout with 1 changed file moves <5% of pinned nodes), performance smoke test on the 2k subsample.
+- [x] **(T1.1)** [O] `graphify/layout.py`: `compute_layout(G, prev_positions=None) -> dict[node_id, (x, y)]`. igraph DrL for >2k nodes (add `python-igraph` to `pyproject.toml`), NetworkX spring below 2k. Write positions as `x`,`y` node attrs through the existing `to_json` path (additive). Target: 25k fixture laid out **<30s** on a laptop.
+- [x] **(T1.2)** [O] Incremental stability in `layout.py`: with `prev_positions` given, pin unchanged nodes and re-layout only the changed neighborhood (compute it via `affected.py`). This is a feature requirement, not polish (D5 — spatial memory).
+- [x] **(T1.3)** [S] Tests for layout: determinism (same input → same positions within tolerance), the PRD-required stability test (re-layout with 1 changed file moves <5% of pinned nodes), performance smoke test on the 2k subsample.
+
+**T1.1–T1.3 results (26-08-04):** 25k montrai fixture (25,296 nodes / 71,983 edges) lays out in **11.0s** on an idle laptop and 22.3s on a loaded/thermally-throttled one — both inside the <30s target — and is deterministic across runs. Incremental re-layout after one changed file takes **0.58s** and moves **0.78%** of pinned nodes (target <5%); a no-change rebuild is exact and costs 8ms. Three implementation decisions the PRD does not cover, all recorded in `layout.py` comments: (1) stock igraph DrL needs ~37s at 25k, so above 15k nodes the per-phase iteration counts scale by `15000/n` (22s at 25k, neighborhood-preservation 0.21 → 0.17); note python-igraph silently ignores DrL options passed as a dict — they must be attributes on an object. (2) The blast radius drops from depth 2 to depth 1 when depth 2 would free more than 5% of the graph (depth-2 balls are median 1.3% of the 2k fixture but p90 21% via hub nodes). (3) `affected.affected_nodes` is only invoked on directed graphs — on an undirected one its relation-filtered reverse walk is a subset of the undirected ball we already take, and it degrades to an O(V·E) scan per visited node.
 - [ ] **(T1.4)** [O] DECIDE-1 spike: two throwaway HTML prototypes rendering the laid-out 25k fixture — one Sigma.js v3 + graphology, one cosmos.gl. Both must work as a single self-contained file opened from disk (vendored minified bundles inlined, no CDN). Measure: time-to-first-render, pan/zoom framerate, bundle size. Write a short decision note in `docs/plan/` and pick the winner. If neither is embeddable self-contained, Sigma wins by default (PRD constraint).
 - [ ] **(T1.5)** [O] New exporter `graphify/exporters/webgl_html.py` using the T1.4 winner. Old vis-network exporter stays intact behind `--legacy-viz` (do not delete it — reviewability). Remove the `MAX_NODES_FOR_VIZ` cap on the new path.
 - [ ] **(T1.6)** [S] Port the existing sidebar UX from `exporters/html.py` into the new exporter: search, node info panel, neighbor list, community legend, stats. Swap only the canvas layer. Keep the XSS discipline exactly (HTML-escape before injection; escape `</script>` in embedded JSON).

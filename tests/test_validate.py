@@ -156,3 +156,38 @@ def test_non_hashable_node_id_does_not_mask_valid_ids():
     errors = validate_extraction(data)
     assert any("non-hashable id" in e for e in errors)
     assert any("target" in e and "ghost" in e for e in errors)
+
+
+def _node_with(**extra):
+    node = {"id": "n1", "label": "A", "file_type": "code", "source_file": "a.py"}
+    node.update(extra)
+    return {"nodes": [node], "edges": []}
+
+
+def test_layout_coordinates_are_optional():
+    # A graph built before layout precompute existed carries no x/y at all.
+    assert validate_extraction(_node_with()) == []
+
+
+def test_layout_coordinates_are_allowed():
+    assert validate_extraction(_node_with(x=12.5, y=-3.0)) == []
+    assert validate_extraction(_node_with(x=0, y=0)) == []
+
+
+def test_layout_coordinate_without_its_pair_is_rejected():
+    errors = validate_extraction(_node_with(x=1.0))
+    assert any("x and y must be given together" in e for e in errors)
+
+
+def test_non_numeric_layout_coordinate_is_rejected():
+    errors = validate_extraction(_node_with(x="12", y=3.0))
+    assert any("non-numeric 'x'" in e for e in errors)
+    # bool is an int subclass, but True is not a coordinate.
+    assert any("non-numeric 'y'" in e for e in validate_extraction(_node_with(x=1.0, y=True)))
+
+
+def test_non_finite_layout_coordinate_is_rejected():
+    # json.dump would emit bare NaN/Infinity, which no browser can parse.
+    errors = validate_extraction(_node_with(x=float("nan"), y=float("inf")))
+    assert any("non-finite 'x'" in e for e in errors)
+    assert any("non-finite 'y'" in e for e in errors)

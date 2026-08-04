@@ -16,6 +16,7 @@ from networkx.readwrite import json_graph
 from graphify.security import sanitize_label
 from graphify.analyze import _node_community_map
 from graphify.build import edge_data
+from graphify.layout import sanitize_position_fields as _sanitize_position_fields
 
 from graphify.exporters.graphdb import push_to_falkordb, push_to_neo4j  # noqa: E402,F401
 
@@ -298,6 +299,11 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
         if cid is not None and _labels:
             node["community_name"] = _labels.get(cid, f"Community {cid}")
         node["norm_label"] = _strip_diacritics(node.get("label", "")).lower()
+        # Precomputed layout coordinates (graphify/layout.py), if any. Strictly
+        # additive: a graph that never had a layout carries no x/y attributes,
+        # so nothing is emitted for it — not even null placeholders — and
+        # graph.json stays byte-compatible with pre-layout builds (PRD M1.1).
+        _sanitize_position_fields(node)
     for link in data["links"]:
         if "confidence_score" not in link:
             conf = link.get("confidence", "EXTRACTED")
