@@ -65,6 +65,48 @@ XSS discipline is carried over verbatim from ``html.py``: labels pass through
 :func:`~graphify.security.sanitize_label`, anything injected into markup is
 ``html.escape``d, and ``</`` is escaped to ``<\\/`` inside the embedded JSON so a
 node label containing ``</script>`` cannot break out of its script tag.
+
+**Render budget (T1.9 / PRD M1.3).** Three things, none of them new machinery
+bolted onto T1.7/T1.8 — they extend the reducer/level/chunk mechanisms already
+there:
+
+* **Viewport culling needs no code.** Sigma draws every node/edge as WebGL
+  instances positioned in clip space (``gl_Position``, ``[-1, 1]``); the GPU
+  rasterizer discards geometry outside that box as a normal part of drawing a
+  frame, at zero JS cost. The vendored bundle has no CPU-side "which nodes are
+  on screen" pass (no quadtree/bbox query in the render path — the graph's
+  quadtree exists only for *mouse* hit-testing) and T1.5 already measured flat
+  14-23 ms frames on the 25k fixture from ratio 1.05 (whole graph on screen)
+  down to 0.02 (a sliver of it) — the signature of the GPU doing the discarding
+  for free, not of nothing being culled. A hand-written viewport reducer would
+  duplicate this for free work and add a per-frame JS cost the GPU path doesn't
+  have, so none was added; see the reducers below for where such a thing would
+  live if a future renderer ever needed it.
+* **Labels below :data:`LABEL_MAX_RATIO` don't render at all.** This is
+  independent of ``labelDensity``/``labelGridCellSize`` (T1.7), which only
+  choose *which* labels win when multiple are competing for the same screen
+  region — they never suppress every label at once. Sigma's own
+  ``renderLabels`` setting does that (confirmed in the vendored bundle:
+  ``renderLabels()`` returns immediately, before consulting the label grid or
+  ``nodesWithForcedLabels``, when the setting is false), so the glue script
+  toggles it in the existing ``camera.on('updated', ...)`` handler alongside
+  the T1.7 level switch. This is also what keeps level-0 tile labels — forced
+  on by the node reducer, T1.7's "a region with no name is a blob" call — from
+  turning into overlapping clutter if a graph has enough communities that the
+  user zooms out past the point any label is legible.
+* **One edge budget, three levels.** :data:`EDGE_BUDGET_DEFAULT` replaces
+  T1.8's level-0-only ``LEVEL0_MAX_TILE_EDGES``: :func:`_community_tiles`
+  still keeps the heaviest tile edges at export time (level-0 data is inline,
+  so trimming it there is what keeps the initial payload small), and the same
+  number now also bounds how many node-level edges the glue script leaves
+  *visible* at whichever level (1 or 2) is on screen, picked by descending
+  ``weight`` and recomputed only when the visible edge set can have changed
+  (level switch, chunk load, legend toggle) rather than every frame. It is
+  deliberately a render-time filter for levels 1/2, not a wire-time one: those
+  edges live in per-community chunks, and trimming them at export time would
+  mean two chunks sharing a boundary edge could each decide differently
+  whether to keep it — silently breaking the "an edge renders as soon as
+  either side is loaded" invariant T1.8 built stubs to guarantee.
 """
 from __future__ import annotations
 
@@ -149,6 +191,23 @@ LEVEL1_MAX_RATIO = 0.10
 #: two renders. +/-8% is ~one wheel notch at Sigma's default zoom step.
 ZOOM_HYSTERESIS = 0.08
 
+#: Camera ratio above which the renderer shows NO labels at all — not even the
+#: level-0 tiles' forced ones (T1.9). Distinct from `labelDensity`/
+#: `labelGridCellSize` (T1.7), which thin a *legible* set of labels down to one
+#: per grid cell; this is a hard cutoff for when the camera is zoomed out far
+#: enough that no label would be legible regardless of thinning.
+#:
+#: `DEFAULT_CAMERA_RATIO` (1.05, "whole graph fits") is the closest-to-zoomed-out
+#: view T1.7 verified tile labels against — 34 named tiles with no reported
+#: clutter. `maxCameraRatio` (set on the Sigma constructor below) lets a user
+#: zoom out to 12, i.e. more than 11x further out than the default fit, which
+#: existed for panning past the graph's edge, not for reading labels at that
+#: scale. Splitting the difference at roughly 3x the default fit keeps labels
+#: through a deliberate "step back for context" zoom while cutting them before
+#: the far end of the range, where hundreds of communities' forced labels would
+#: overlap into noise on a large graph.
+LABEL_MAX_RATIO = 3.0 * DEFAULT_CAMERA_RATIO
+
 #: Community tiles are drawn much larger than nodes — they stand for hundreds
 #: of them and must read as regions, not as a big node. Even the smallest tile
 #: outranks the largest node (:data:`MAX_NODE_SIZE`), so the two never read as
@@ -195,8 +254,11 @@ NODE_FIELDS = (
     "source_file", "source_location", "file_type", "degree", "level",
 )
 #: Edge ``size`` is likewise derived — it was only ever a two-valued function of
-#: ``confidence`` (see :data:`EDGE_SIZE_EXTRACTED`).
-EDGE_FIELDS = ("source", "target", "relation", "confidence")
+#: ``confidence`` (see :data:`EDGE_SIZE_EXTRACTED`). ``weight`` (T1.9) ships so
+#: the glue script can rank level-1/2 edges for :data:`EDGE_BUDGET_DEFAULT`
+#: without a lookup table; it mirrors ``graph.json``'s own edge ``weight``
+#: (default ``1.0`` when absent, same sanitization ``build.py`` already applies).
+EDGE_FIELDS = ("source", "target", "relation", "confidence", "weight")
 #: A stub is the far end of a cross-community edge: enough to place and label the
 #: endpoint, nothing else. ``source_file``/``degree`` are omitted on purpose —
 #: they arrive with the real chunk, and a stub that pretended to have them would
@@ -221,23 +283,42 @@ TILE_EDGE_FIELDS = ("cu", "cv", "weight", "size")
 #: Colour and label come from the palette and the community-name table.
 LEGEND_FIELDS = ("cid", "count")
 
-#: Hard ceiling on the inline tile-edge list, kept by descending weight.
-#:
-#: This is the one term in the initial payload that is not linear in the
-#: community count: two communities are joined by a tile edge whenever *any*
-#: node pair between them is, so a graph with diffuse cross-community wiring
-#: approaches O(C^2). Measured, real graphs are nowhere near it (the montrai
-#: fixture's 918 communities produce 4,256 tile edges — 1% of the complete
-#: graph's 421k), but "the budget holds unless your graph is unusual" is not a
-#: budget. 6,000 x ~20 B caps this at ~120 KB whatever the input looks like, and
-#: keeps a level-0 view that is a map rather than a hairball. The strongest
-#: connections are the ones an overview should show, hence top-by-weight.
-#: T1.9's configurable per-level edge budget should subsume this.
-LEVEL0_MAX_TILE_EDGES = 6_000
+#: Default render budget (T1.9 / PRD M1.3): at most this many edges are kept —
+#: by descending weight — at *any single* zoom level. One constant, three
+#: places it applies: :func:`_community_tiles` uses it as a hard ceiling on the
+#: inline tile-edge list (this is the one term in the initial payload that is
+#: not linear in the community count — two communities are joined by a tile
+#: edge whenever *any* node pair between them is, so a graph with diffuse
+#: cross-community wiring approaches O(C^2); measured, real graphs are nowhere
+#: near it — the montrai fixture's 918 communities produce 4,256 tile edges,
+#: 1% of the complete graph's 421k — but "the budget holds unless your graph is
+#: unusual" is not a budget), and the glue script uses the same number as a
+#: render-time cap on level-1 (file) and level-2 (symbol) edges. Replaces T1.8's
+#: level-0-only ``LEVEL0_MAX_TILE_EDGES`` — see the module docstring's "Render
+#: budget" section for why level 0 stays a wire-time cap while 1/2 are
+#: render-time. The strongest connections are the ones worth showing at any
+#: level, hence top-by-weight rather than an arbitrary/insertion-order subset.
+#: Configurable per export via ``to_webgl_html(edge_budget=...)``.
+EDGE_BUDGET_DEFAULT = 2_000
 
 #: Edge thickness by confidence, mirrored into ``meta.edge_size``.
 EDGE_SIZE_EXTRACTED = 0.6
 EDGE_SIZE_DEFAULT = 0.3
+
+
+def _top_by_weight(items, budget: int) -> list:
+    """Keep the ``budget`` heaviest ``(item, weight)`` pairs, heaviest first.
+
+    Shared by every place :data:`EDGE_BUDGET_DEFAULT` applies:
+    :func:`_community_tiles` calls it directly for the level-0 tile-edge cap,
+    and it is the reference implementation the glue script's level-1/2
+    ``candidates.sort(...)`` mirrors (same tie-break, for the same reason —
+    truncation must not vary run-to-run on an unchanged graph, 5W D5). ``item``
+    must be orderable so the tie-break is deterministic; callers pass a node-id
+    pair or an edge key, never a bare dict.
+    """
+    ordered = sorted(items, key=lambda pair: (-pair[1], pair[0]))
+    return [item for item, _weight in ordered[: max(0, budget)]]
 
 
 def semantic_zoom_level(
@@ -338,6 +419,7 @@ def _community_tiles(
     edges: list[dict],
     labels_map: dict,
     prefix: str,
+    edge_budget: int = EDGE_BUDGET_DEFAULT,
 ) -> tuple[list[dict], list[dict]]:
     """Aggregate the emitted nodes/edges into one tile per community.
 
@@ -345,6 +427,9 @@ def _community_tiles(
     consolation prize — promoted to level 0, with two additions it never had:
     a position (the centroid of the community's members, so zooming in lands
     the user where the tile was: 5W D5, spatial memory) and a size.
+
+    ``edge_budget`` caps the tile-edge list, kept by descending weight — see
+    :data:`EDGE_BUDGET_DEFAULT`.
     """
     groups: dict[int, dict] = {}
     for node in nodes:
@@ -386,12 +471,12 @@ def _community_tiles(
         weights[key] = weights.get(key, 0) + 1
 
     max_weight = max(weights.values(), default=1) or 1
-    # Heaviest first, id order as the tie-break so the truncation is stable
-    # run-to-run (5W D5 again: a tile edge should not appear and disappear
-    # between rebuilds of an unchanged graph).
-    kept = sorted(weights.items(), key=lambda item: (-item[1], item[0]))
-    total_tile_edges = len(kept)
-    kept = sorted(kept[:LEVEL0_MAX_TILE_EDGES], key=lambda item: item[0])
+    total_tile_edges = len(weights)
+    # _top_by_weight breaks ties on the (cu, cv) key for a run-to-run stable
+    # truncation (5W D5: a tile edge should not appear and disappear between
+    # rebuilds of an unchanged graph); re-sorted to id order afterwards purely
+    # for a stable *display* order, independent of which ones survived.
+    kept_keys = sorted(_top_by_weight(list(weights.items()), edge_budget))
     tile_edges = [
         {
             "source": f"{prefix}{cu}",
@@ -401,10 +486,10 @@ def _community_tiles(
             # two prefixed strings (T1.8).
             "cu": cu,
             "cv": cv,
-            "weight": weight,
-            "size": round(0.5 + 3.5 * math.sqrt(weight / max_weight), 2),
+            "weight": weights[(cu, cv)],
+            "size": round(0.5 + 3.5 * math.sqrt(weights[(cu, cv)] / max_weight), 2),
         }
-        for (cu, cv), weight in kept
+        for cu, cv in kept_keys
     ]
     return tiles, tile_edges, total_tile_edges
 
@@ -426,6 +511,22 @@ def _safe_camera_ratio(ratio: float | None = None) -> float:
     if value == FORBIDDEN_CAMERA_RATIO:
         return CAMERA_RATIO_NUDGE
     return value
+
+
+def _safe_edge_weight(value, default: float = 1.0) -> float:
+    """Coerce a graph edge's ``weight`` attribute for the T1.9 render budget.
+
+    Mirrors ``build.py``'s own edge-weight sanitization (#1960): non-numeric,
+    NaN/inf, or negative values fall back to ``default`` rather than reaching
+    the browser's sort and either throwing or silently sorting wrong.
+    """
+    try:
+        weight = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(weight) or weight < 0:
+        return default
+    return round(weight, 4)
 
 
 def _js_safe(obj) -> str:
@@ -489,6 +590,7 @@ def _build_payload(
     camera_ratio: float,
     verbose: bool,
     semantic_zoom: bool | None = None,
+    edge_budget: int | None = None,
 ) -> dict:
     """Assemble the JSON blob the browser reads.
 
@@ -496,6 +598,7 @@ def _build_payload(
     partition ``nodes``/``edges`` by ``community`` into lazy-loaded chunks
     without reshaping anything.
     """
+    budget = EDGE_BUDGET_DEFAULT if edge_budget is None else max(0, int(edge_budget))
     node_community = _node_community_map(communities)
     positions = _resolve_positions(G, verbose=verbose)
     degree = dict(G.degree())
@@ -561,6 +664,10 @@ def _build_payload(
                 "target": tgt,
                 "relation": sanitize_label(str(data.get("relation", ""))),
                 "confidence": sanitize_label(str(confidence)),
+                # T1.9: what the glue script ranks level-1/2 edges by. Same
+                # sanitization build.py applies when it first reads `weight` off
+                # an extraction (non-numeric/NaN/negative -> the schema default).
+                "weight": _safe_edge_weight(data.get("weight")),
             }
         )
 
@@ -613,7 +720,7 @@ def _build_payload(
     prefix = _tile_prefix(node["id"] for node in nodes)
     if enabled:
         tiles, tile_edges, total_tile_edges = _community_tiles(
-            nodes, edges, labels_map, prefix
+            nodes, edges, labels_map, prefix, edge_budget=budget
         )
 
     symbol_count = sum(1 for node in nodes if node["level"] == LEVEL_SYMBOL)
@@ -645,7 +752,10 @@ def _build_payload(
                 # the data rather than being a silent omission.
                 "tile_edge_count": len(tile_edges),
                 "tile_edge_total": total_tile_edges,
-                "tile_edge_cap": LEVEL0_MAX_TILE_EDGES,
+                # Same number as top-level `edge_budget` (T1.9) — kept under its
+                # old name too so a level-0-only reader never has to know the
+                # budget is now shared with levels 1/2.
+                "tile_edge_cap": budget,
             },
             # Read by the glue script instead of being hardcoded there, so the
             # regression test can assert on parsed data rather than on a regex
@@ -661,6 +771,15 @@ def _build_payload(
                 "extracted": EDGE_SIZE_EXTRACTED,
                 "default": EDGE_SIZE_DEFAULT,
             },
+            # T1.9: the same per-level edge budget `_community_tiles` already
+            # applied to tile edges above, read by the glue script to cap
+            # level-1/2 edges at render time (see the module docstring's
+            # "Render budget" section for why those two are wire-time vs.
+            # render-time despite sharing this one number).
+            "edge_budget": budget,
+            # T1.9: camera ratio above which no label renders, tiles included —
+            # see :data:`LABEL_MAX_RATIO`.
+            "label_max_ratio": LABEL_MAX_RATIO,
         },
         "nodes": nodes,
         "edges": edges,
@@ -948,6 +1067,8 @@ def _glue_script(camera_ratio: float) -> str:
     constant apart from the fallback ratio, so it stays greppable and diffable.
     """
     fallback_ratio = repr(_safe_camera_ratio(camera_ratio))
+    fallback_label_max_ratio = repr(LABEL_MAX_RATIO)
+    fallback_edge_budget = repr(EDGE_BUDGET_DEFAULT)
     register_fn = CHUNK_REGISTER_FN
     search_register_fn = SEARCH_REGISTER_FN
     return f"""<script>
@@ -1050,8 +1171,12 @@ def _glue_script(camera_ratio: float) -> str:
       // it touches, so the second copy must collapse rather than throw.
       graph.mergeEdge(o.source, o.target, {{
         size: o.confidence === 'EXTRACTED' ? EDGE_SIZE.extracted : EDGE_SIZE.default,
-        color: '#2f3350', relation: o.relation, confidence: o.confidence
+        color: '#2f3350', relation: o.relation, confidence: o.confidence,
+        // T1.9: what the per-level edge budget ranks on. New edges arriving
+        // (chunk load) invalidate the cached budget — see markBudgetDirty().
+        weight: typeof o.weight === 'number' ? o.weight : 1
       }});
+      markBudgetDirty();
     }}
 
     // Inline nodes/edges: the whole graph when chunking is off, empty when on.
@@ -1134,6 +1259,18 @@ def _glue_script(camera_ratio: float) -> str:
     var ratio = (DATA.meta && DATA.meta.camera_ratio) || {fallback_ratio};
     if (!isFinite(ratio) || ratio <= 0 || ratio === 1) ratio = {fallback_ratio};
     camera.setState({{ x: 0.5, y: 0.5, ratio: ratio, angle: 0 }});
+
+    // -----------------------------------------------------------------------
+    // T1.9 label threshold — a hard cutoff distinct from labelDensity/
+    // labelGridCellSize (T1.7), which only pick *which* labels win once
+    // labels are already on. Sigma's `renderLabels` setting short-circuits
+    // its whole label pass (including forced ones — see the module docstring)
+    // when false, so past this ratio nothing is labeled at all, tile names
+    // included. Applied once here for the opening frame and again on every
+    // `camera.on('updated', ...)` below.
+    // -----------------------------------------------------------------------
+    var LABEL_MAX_RATIO = (DATA.meta && DATA.meta.label_max_ratio) || {fallback_label_max_ratio};
+    renderer.setSetting('renderLabels', ratio <= LABEL_MAX_RATIO);
 
     // -----------------------------------------------------------------------
     // T1.7 semantic zoom state.
@@ -1315,9 +1452,63 @@ def _glue_script(camera_ratio: float) -> str:
       return data.level <= lvl;
     }}
 
+    // -----------------------------------------------------------------------
+    // T1.9 per-level edge budget for levels 1/2 (level 0's tile edges are
+    // already capped at export time — see EDGE_BUDGET_DEFAULT in
+    // webgl_html.py). At most EDGE_BUDGET edges stay visible at whichever
+    // level is on screen, kept by descending `weight`.
+    //
+    // This is a render-time filter, not a wire-time one, on purpose: unlike
+    // tile edges (inline, one shot), level-1/2 edges arrive from per-community
+    // chunks, and a boundary edge is shipped in *both* chunks it touches
+    // (T1.8). Trimming at export time could not guarantee both copies make the
+    // same keep/drop decision without either chunk knowing about the other,
+    // which would either silently vanish an edge or violate "renders as soon
+    // as either side is loaded". Filtering the whole loaded graph at render
+    // time sidesteps that entirely.
+    //
+    // The candidate scan is O(edges currently in the graph) and only runs when
+    // `budgetDirty` — set by a level change, a chunk landing, or a legend
+    // toggle, all of which can change which edges are even candidates — so the
+    // reducer's per-frame cost is a Set lookup, same as every other check in
+    // it.
+    // -----------------------------------------------------------------------
+    var EDGE_BUDGET = (DATA.meta && DATA.meta.edge_budget);
+    if (typeof EDGE_BUDGET !== 'number' || !isFinite(EDGE_BUDGET) || EDGE_BUDGET < 0) {{
+      EDGE_BUDGET = {fallback_edge_budget};
+    }}
+    var budgetedEdges = null; // null == no cap in effect right now
+    var budgetDirty = true;
+
+    function markBudgetDirty() {{ budgetDirty = true; }}
+
+    function ensureEdgeBudget() {{
+      if (!budgetDirty) return;
+      budgetDirty = false;
+      // Tiles have their own export-time cap; nothing to filter at level 0.
+      if (currentLevel === 0 || EDGE_BUDGET <= 0) {{ budgetedEdges = null; return; }}
+      var candidates = [];
+      graph.forEachEdge(function (edge, attrs, source, target, sAttrs, tAttrs) {{
+        if (attrs.isTile) return;
+        if (!isVisible(source, sAttrs) || !isVisible(target, tAttrs)) return;
+        candidates.push(edge);
+      }});
+      if (candidates.length <= EDGE_BUDGET) {{ budgetedEdges = null; return; }}
+      // Heaviest first; edge key as a tie-break so the truncation is stable
+      // run-to-run for an unchanged graph (same rationale as the tile-edge cap).
+      candidates.sort(function (a, b) {{
+        var wa = graph.getEdgeAttribute(a, 'weight') || 0;
+        var wb = graph.getEdgeAttribute(b, 'weight') || 0;
+        if (wb !== wa) return wb - wa;
+        return a < b ? -1 : (a > b ? 1 : 0);
+      }});
+      budgetedEdges = new Set(candidates.slice(0, EDGE_BUDGET));
+    }}
+
     function applyLevel(next) {{
       if (next === currentLevel) return;
       currentLevel = next;
+      markBudgetDirty();
       updateZoomHud();
       scheduleChunkSweep();
       renderer.refresh();
@@ -1325,6 +1516,7 @@ def _glue_script(camera_ratio: float) -> str:
 
     camera.on('updated', function (state) {{
       if (state.ratio === 1) camera.setState({{ ratio: 1.0000001 }});
+      renderer.setSetting('renderLabels', state.ratio <= LABEL_MAX_RATIO);
       if (SZ.enabled) applyLevel(levelForRatio(state.ratio, currentLevel));
       scheduleChunkSweep();
     }});
@@ -1722,6 +1914,7 @@ def _glue_script(camera_ratio: float) -> str:
           item.classList.add('dimmed');
         }}
         updateSelectAllState();
+        markBudgetDirty(); // hiding a community changes the level's edge candidates
         renderer.refresh();
       }});
 
@@ -1763,6 +1956,7 @@ def _glue_script(camera_ratio: float) -> str:
         if (hide) hiddenCommunities.add(c.cid); else hiddenCommunities.delete(c.cid);
       }});
       updateSelectAllState();
+      markBudgetDirty();
       renderer.refresh();
     }});
 
@@ -1813,6 +2007,15 @@ def _glue_script(camera_ratio: float) -> str:
       if (!isVisible(extremities[0], graph.getNodeAttributes(extremities[0]))
           || !isVisible(extremities[1], graph.getNodeAttributes(extremities[1]))) {{
         res.hidden = true;
+        return res;
+      }}
+      // T1.9 per-level edge budget. Tile edges (level 0) are pre-capped at
+      // export time and skip this; a level-1/2 edge beyond the top
+      // EDGE_BUDGET by weight stays in the graph (so search/neighbor-list
+      // queries against it are unaffected) but does not draw.
+      if (!data.isTile) {{
+        ensureEdgeBudget();
+        if (budgetedEdges && !budgetedEdges.has(edge)) res.hidden = true;
       }}
       return res;
     }});
@@ -1910,6 +2113,25 @@ def _glue_script(camera_ratio: float) -> str:
         }});
         return out;
       }},
+      // T1.9 render-budget surface: what a browser test needs to prove dense
+      // areas stay bounded (edges) and that labels really do vanish past
+      // LABEL_MAX_RATIO rather than just thinning.
+      renderBudget: {{
+        edgeLimit: EDGE_BUDGET,
+        labelMaxRatio: LABEL_MAX_RATIO,
+        get labelsOn() {{ return renderer.getSetting('renderLabels'); }},
+        // Edges Sigma will actually draw this frame — hidden-by-reducer ones
+        // excluded — not just "how many edges are in the graphology graph".
+        visibleEdgeCount: function () {{
+          var n = 0;
+          graph.forEachEdge(function (edge) {{
+            var d = renderer.getEdgeDisplayData(edge);
+            if (d && !d.hidden) n++;
+          }});
+          return n;
+        }},
+        recompute: function () {{ markBudgetDirty(); ensureEdgeBudget(); return budgetedEdges; }}
+      }},
       state: {{
         get selectedNode() {{ return selectedNode; }},
         get searchMatches() {{ return searchMatches; }},
@@ -1938,6 +2160,7 @@ def to_webgl_html(
     verbose: bool = True,
     semantic_zoom: bool | None = None,
     chunked: bool | None = None,
+    edge_budget: int | None = None,
 ) -> None:
     """Write a WebGL visualization of ``G`` (plus its lazy chunks, if any).
 
@@ -1973,13 +2196,19 @@ def to_webgl_html(
             safe: level 0 is what stands in for a community whose detail has not
             been fetched. Forcing it on without tiles is honoured but degrades to
             loading every chunk immediately.
+        edge_budget: maximum edges kept visible at any single zoom level, by
+            descending weight. Defaults to :data:`EDGE_BUDGET_DEFAULT` (2000).
+            Applies at level 0 as an export-time cap on tile edges (same
+            mechanism T1.8 shipped as ``LEVEL0_MAX_TILE_EDGES``) and at levels
+            1/2 as a render-time cap the glue script enforces — see the module
+            docstring's "Render budget" section.
     """
     del node_limit  # documented no-op; see the docstring
 
     ratio = _safe_camera_ratio(camera_ratio)
     payload = _build_payload(
         G, communities, community_labels, member_counts, ratio, verbose,
-        semantic_zoom=semantic_zoom,
+        semantic_zoom=semantic_zoom, edge_budget=edge_budget,
     )
 
     zoom_enabled = bool(payload["meta"]["semantic_zoom"]["enabled"])

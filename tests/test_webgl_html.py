@@ -1430,7 +1430,7 @@ def test_level0_tile_edges_are_capped_by_weight(tmp_path):
     keeps the heaviest connections (an overview of the strongest links beats a
     complete hairball).
     """
-    from graphify.exporters.webgl_html import LEVEL0_MAX_TILE_EDGES, _community_tiles
+    from graphify.exporters.webgl_html import EDGE_BUDGET_DEFAULT, _community_tiles
 
     communities = 200
     nodes = [
@@ -1452,14 +1452,44 @@ def test_level0_tile_edges_are_capped_by_weight(tmp_path):
     tiles, tile_edges, total = _community_tiles(nodes, edges, {}, "__c:")
     assert len(tiles) == communities
     assert total == communities * (communities - 1) // 2
-    assert total > LEVEL0_MAX_TILE_EDGES
-    assert len(tile_edges) == LEVEL0_MAX_TILE_EDGES
+    assert total > EDGE_BUDGET_DEFAULT
+    # T1.9: level 0's cap is now the same shared/configurable budget, applied
+    # with no `edge_budget=` argument (the default).
+    assert len(tile_edges) == EDGE_BUDGET_DEFAULT
     kept = {(e["source"], e["target"]) for e in tile_edges}
     for a, b in heavy:
         assert (f"__c:{a}", f"__c:{b}") in kept, "heaviest pairs must survive"
     # Deterministic: the same input truncates the same way every time.
     again = _community_tiles(nodes, edges, {}, "__c:")[1]
     assert [e["source"] for e in again] == [e["source"] for e in tile_edges]
+
+
+def test_level0_tile_edge_budget_is_configurable(tmp_path):
+    """PRD M1.9: the budget must be a caller-settable number, not a constant
+    baked into `_community_tiles` — this is what T1.9 generalizes T1.8's
+    single-purpose `LEVEL0_MAX_TILE_EDGES` into."""
+    from graphify.exporters.webgl_html import _community_tiles
+
+    communities = 50
+    nodes = [
+        {"id": f"n{i}", "community": i % communities, "x": float(i), "y": 0.0}
+        for i in range(communities * 3)
+    ]
+    edges = [
+        {"source": f"n{a}", "target": f"n{b}"}
+        for a in range(communities)
+        for b in range(a + 1, communities)
+    ]
+    total = communities * (communities - 1) // 2
+
+    tight = _community_tiles(nodes, edges, {}, "__c:", edge_budget=10)[1]
+    assert len(tight) == 10
+
+    loose = _community_tiles(nodes, edges, {}, "__c:", edge_budget=total + 100)[1]
+    assert len(loose) == total  # never invents edges past what exists
+
+    zero = _community_tiles(nodes, edges, {}, "__c:", edge_budget=0)[1]
+    assert zero == []
 
 
 def test_tile_edge_truncation_is_visible_in_the_payload(html_2k):
@@ -1469,6 +1499,176 @@ def test_tile_edge_truncation_is_visible_in_the_payload(html_2k):
     # The 2k fixture is well under the cap, so nothing is dropped there.
     assert zoom["tile_edge_total"] == zoom["tile_edge_count"]
     assert zoom["tile_edge_cap"] >= zoom["tile_edge_total"]
+
+
+# ---------------------------------------------------------------------------
+# T1.9: render budget — viewport culling (documented, not reimplemented),
+# label threshold, and the per-level edge budget that generalizes T1.8's
+# level-0-only tile-edge cap to levels 1/2.
+# ---------------------------------------------------------------------------
+
+
+def test_top_by_weight_keeps_the_heaviest_and_breaks_ties_deterministically():
+    """Reference implementation the glue script's level-1/2 budget mirrors
+    (same relationship as `semantic_zoom_level` <-> `levelForRatio`, T1.7)."""
+    from graphify.exporters.webgl_html import _top_by_weight
+
+    items = [("a", 1.0), ("b", 5.0), ("c", 3.0), ("d", 5.0), ("e", 0.5)]
+    assert _top_by_weight(items, 2) == ["b", "d"]  # heaviest first, tie on id
+    assert _top_by_weight(items, 100) == ["b", "d", "c", "a", "e"]
+    assert _top_by_weight(items, 0) == []
+    # Deterministic: repeated calls on the same input truncate identically.
+    assert _top_by_weight(items, 2) == _top_by_weight(items, 2)
+
+
+def test_edge_weight_is_carried_on_the_wire_for_the_render_budget(tmp_path):
+    """T1.9 needs a per-edge weight to rank on; it wasn't transmitted before."""
+    from graphify.exporters.webgl_html import EDGE_FIELDS
+
+    assert "weight" in EDGE_FIELDS
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", community=0, x=0.0, y=0.0)
+    G.add_node("b", label="b.py", source_file="b.py", community=0, x=1.0, y=1.0)
+    G.add_node("c", label="c.py", source_file="c.py", community=0, x=2.0, y=2.0)
+    G.add_edge("a", "b", relation="calls", confidence="EXTRACTED", weight=7.5)
+    G.add_edge("b", "c", relation="calls", confidence="EXTRACTED")  # no weight
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {0: ["a", "b", "c"]}, str(out), chunked=True,
+                  semantic_zoom=True, verbose=False)
+    edges = {(e["source"], e["target"]): e for e in _full_payload(out)["edges"]}
+    assert edges[("a", "b")]["weight"] == 7.5
+    assert edges[("b", "c")]["weight"] == 1.0  # graph.json's own default
+
+
+def test_edge_weight_sanitizes_invalid_values_like_build_py_does(tmp_path):
+    """Mirrors build.py #1960: a hostile/malformed weight must not reach the
+    browser's sort as NaN/negative/non-numeric."""
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", community=0, x=0.0, y=0.0)
+    G.add_node("b", label="b.py", source_file="b.py", community=0, x=1.0, y=1.0)
+    G.add_edge("a", "b", relation="calls", confidence="EXTRACTED", weight=float("nan"))
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, {0: ["a", "b"]}, str(out), verbose=False)
+    weight = _payload(out.read_text(encoding="utf-8"))["edges"][0]["weight"]
+    assert weight == 1.0
+
+
+def test_edge_budget_defaults_and_is_configurable_end_to_end(tmp_path):
+    """PRD M1.9: default 2000, and a caller can override it — checked at the
+    `to_webgl_html` boundary, not just on the internal helper."""
+    from graphify.exporters.webgl_html import EDGE_BUDGET_DEFAULT
+
+    G, groups = _synthetic(400, 8)
+    default_out = tmp_path / "default" / "graph.html"
+    default_out.parent.mkdir()
+    to_webgl_html(G, groups, str(default_out), verbose=False)
+    meta = _wire(default_out.read_text(encoding="utf-8"))["meta"]
+    assert meta["edge_budget"] == EDGE_BUDGET_DEFAULT
+    assert meta["semantic_zoom"]["tile_edge_cap"] == EDGE_BUDGET_DEFAULT
+
+    custom_out = tmp_path / "custom" / "graph.html"
+    custom_out.parent.mkdir()
+    to_webgl_html(G, groups, str(custom_out), edge_budget=17, verbose=False)
+    meta = _wire(custom_out.read_text(encoding="utf-8"))["meta"]
+    assert meta["edge_budget"] == 17
+    assert meta["semantic_zoom"]["tile_edge_cap"] == 17
+
+
+def test_glue_script_enforces_a_render_time_edge_budget_at_levels_one_and_two(html_2k):
+    """Level 0's tile edges are capped in Python at export time (see
+    `_community_tiles`); levels 1/2 are capped here, at render time, because
+    their edges live in per-community chunks and a wire-time cap could not
+    guarantee two chunks sharing a boundary edge agree on keeping it."""
+    glue = _glue(html_2k)
+    assert "var EDGE_BUDGET" in glue
+    assert "DATA.meta && DATA.meta.edge_budget" in glue
+    assert "function ensureEdgeBudget(" in glue
+    assert "function markBudgetDirty(" in glue
+    # Skipped for tile edges (level 0's own export-time cap already applied).
+    assert "if (attrs.isTile) return;" in glue
+    # Ranked by weight, id as the deterministic tie-break — same rule as the
+    # Python-side `_top_by_weight`.
+    assert "graph.getEdgeAttribute(a, 'weight')" in glue
+    assert "budgetedEdges" in glue
+    # Recomputed lazily (level change / chunk load / legend toggle), not once
+    # per rendered frame.
+    assert glue.count("markBudgetDirty()") >= 3
+
+
+def test_edge_budget_recompute_is_wired_to_every_place_the_visible_set_can_change(html_2k):
+    glue = _glue(html_2k)
+    # Level switch.
+    assert re.search(r"function applyLevel\([^)]*\)\s*\{[^}]*markBudgetDirty", glue)
+    # Chunk arriving adds edges to the graph.
+    assert "markBudgetDirty();" in glue.split("function addEdgeObj(")[1][:1000]
+    # Legend hide/show changes which communities' edges are candidates.
+    assert glue.count("markBudgetDirty();") >= 3
+
+
+def test_label_max_ratio_is_an_explicit_cutoff_distinct_from_density_thinning(html_2k):
+    """T1.7 already thins labels with `labelDensity`/`labelGridCellSize` — that
+    only resolves collisions among labels already competing for space. T1.9
+    adds a ratio past which Sigma renders NO labels at all, tile labels
+    included (confirmed against the vendored bundle: `renderLabels()` returns
+    before consulting the label grid or forced labels when the setting is
+    false)."""
+    from graphify.exporters.webgl_html import LABEL_MAX_RATIO, SIGMA_BUNDLE
+
+    assert LABEL_MAX_RATIO > 0
+    meta = _wire(html_2k)["meta"]
+    assert meta["label_max_ratio"] == LABEL_MAX_RATIO
+
+    glue = _glue(html_2k)
+    assert "DATA.meta && DATA.meta.label_max_ratio" in glue
+    assert "renderer.setSetting('renderLabels', ratio <= LABEL_MAX_RATIO)" in glue
+    assert "renderer.setSetting('renderLabels', state.ratio <= LABEL_MAX_RATIO)" in glue
+
+    bundle = SIGMA_BUNDLE.read_text(encoding="utf-8")
+    assert "if(!this.settings.renderLabels)return this" in bundle
+
+
+def test_label_max_ratio_is_configurable_via_edge_budget_sibling_kwarg_free_default(tmp_path):
+    """LABEL_MAX_RATIO is derived from DEFAULT_CAMERA_RATIO, not independent of
+    it — a graph exported with a custom camera_ratio still gets a sane,
+    strictly-larger label cutoff."""
+    from graphify.exporters.webgl_html import DEFAULT_CAMERA_RATIO, LABEL_MAX_RATIO
+
+    assert LABEL_MAX_RATIO > DEFAULT_CAMERA_RATIO
+    G, groups = _synthetic(200, 4)
+    out = tmp_path / "graph.html"
+    to_webgl_html(G, groups, str(out), verbose=False)
+    assert _wire(out.read_text(encoding="utf-8"))["meta"]["label_max_ratio"] == LABEL_MAX_RATIO
+
+
+def test_viewport_culling_is_gpu_native_not_a_hand_written_reducer(html_2k):
+    """T1.9 investigated whether Sigma needs an application-level viewport
+    culling reducer (the way hidden-community/search/level filtering are
+    implemented). It does not: every node/edge is drawn as a WebGL instance
+    positioned in clip space, and the GPU rasterizer discards anything outside
+    it as a normal part of drawing the frame — confirmed by the vendored
+    bundle having no CPU-side "is this on screen" pass (no bbox/quadtree query
+    in the render path; the graph's only quadtree is for mouse hit-testing) and
+    by T1.5's flat 14-23 ms frame times across camera ratios from 1.05 down to
+    0.02 on the 25k fixture. This test pins that finding structurally so a
+    future change does not silently reintroduce a redundant JS-side cull:
+    Sigma's node/edge programs write `gl_Position` (clip-space) and there is no
+    per-frame "visible nodes" collection in this module's own glue script.
+    """
+    from graphify.exporters.webgl_html import SIGMA_BUNDLE
+
+    bundle = SIGMA_BUNDLE.read_text(encoding="utf-8")
+    assert "gl_Position" in bundle  # GPU clip-space culling, not ours to add
+
+    glue = _glue(html_2k)
+    # No hand-rolled "is this node/edge inside the viewport" scan anywhere in
+    # our glue — `renderer.getDimensions()`/`graphToViewport` exist only for
+    # ensureVisibleChunks' chunk-prefetch margin (T1.8), not for hiding.
+    assert "viewportCull" not in glue
+    for reducer_name in ("nodeReducer", "edgeReducer"):
+        body_start = glue.index(f"renderer.setSetting('{reducer_name}'")
+        body = glue[body_start:body_start + 800]
+        assert "viewRectangle" not in body
+        assert "graphToViewport" not in body
 
 
 def test_initial_payload_does_not_grow_with_node_count(tmp_path):
