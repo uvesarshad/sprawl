@@ -1280,3 +1280,343 @@ def test_head_sha_is_none_outside_a_repo(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
     assert drift_mod.head_sha(plain) is None
+
+
+# ── T4.5 regressions: drift must survive the paths that used to drop it ──────
+#
+# Two bugs the M4 verification pass found, both about drift reaching the user
+# rather than about drift itself being computed:
+#
+#   F1  `watch._rebuild_code` short-circuited on `same_topology` BEFORE the
+#       drift pass, so the PRD's own acceptance edit — "edit one function's
+#       behavior", which by construction adds and removes no node or edge —
+#       was never drift-checked at all. Drift only ever fired on rebuilds that
+#       happened to also change the graph's shape.
+#   F2  `report.load_drift_for_report` had no production caller: the section
+#       existed only because `watch` passed `drift=`, so `graphify drift` never
+#       reached the report and `cluster-only` actively STRIPPED an existing
+#       section from a graph still carrying flags.
+
+#: The same public surface as ``_ORIGINAL`` — same names, same import list,
+#: same line count, same docstrings on the same lines — with genuinely
+#: different arithmetic inside ``allow``. Adds and removes nothing the graph
+#: can see, which is the whole point: this is the edit the topology gate used
+#: to swallow. 8 changed lines, material under the default threshold of 5.
+_BEHAVIOUR_ONLY = '''"""Rate limiter."""
+
+CAPACITY = 100
+
+
+def allow(bucket, cost=1):
+    if bucket["tokens"] >= cost + 1:
+        bucket["tokens"] -= cost + 1
+        return bucket["tokens"] >= 0
+    return bucket["tokens"] == cost
+'''
+
+
+def _topology_of(graph_path: Path) -> tuple:
+    data = json.loads(graph_path.read_text(encoding="utf-8"))
+    nodes = tuple(sorted(str(n["id"]) for n in data["nodes"]))
+    edges = tuple(sorted(
+        (str(e.get("source")), str(e.get("target")))
+        for e in data.get("links", data.get("edges", []))
+    ))
+    return nodes, edges
+
+
+def _excavated_rebuild_repo(tmp_path: Path):
+    """A rebuilt graph whose ``mod.py`` node carries a real excavation anchor.
+
+    Returns ``(root, graph_path, node_id)``. ``other.py`` is present and never
+    touched, so "only the edited file moves" stays testable.
+    """
+    from graphify.watch import _rebuild_code
+
+    root = _make_repo(tmp_path / "repo")
+    _commit(root, "feat: other", {"other.py": '"""Other."""\n\ndef go():\n    pass\n'})
+    sha = _commit(root, "feat: add rate limiter", {"mod.py": _ORIGINAL})
+    assert _rebuild_code(root, drift=False)
+
+    graph_path = root / GRAPHIFY_OUT / "graph.json"
+    data = json.loads(graph_path.read_text(encoding="utf-8"))
+    target = next(n for n in data["nodes"] if n.get("source_file", "").endswith("mod.py"))
+    target["why"] = "Introduced to cap request throughput with a token bucket."
+    target["excavated_at_commit"] = sha
+    graph_path.write_text(json.dumps(data), encoding="utf-8")
+    return root, graph_path, target["id"]
+
+
+def test_a_body_only_edit_is_drift_checked_through_the_rebuild_path(tmp_path, capsys):
+    """F1, the PRD's acceptance scenario: behaviour changed, topology did not.
+
+    Two assertions in one test on purpose. The first pins that this edit really
+    is topology-neutral (the rebuild takes the cheap early return and leaves
+    everything untouched) — without it the test could silently stop covering
+    the regression the day the extractor starts minting a node for it. The
+    second is the fix: the same edit, drift enabled, is flagged anyway.
+    """
+    from graphify.watch import _rebuild_code
+
+    root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
+    before = _topology_of(graph_path)
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+
+    # 1. The topology gate genuinely fires for this edit.
+    capsys.readouterr()
+    assert _rebuild_code(root, drift=False)
+    assert "No code-graph topology changes detected" in capsys.readouterr().out
+    assert _topology_of(graph_path) == before
+    assert all("drift" not in n for n in json.loads(
+        graph_path.read_text(encoding="utf-8"))["nodes"])
+
+    # 2. ...and drift is checked regardless, because its inputs are git history
+    #    and content hash, not the graph's shape.
+    assert _rebuild_code(root, drift=True)
+    flagged = _load_nodes(graph_path)
+    assert flagged[node_id]["drift"]["status"] == "stale"
+    assert _topology_of(graph_path) == before, "the fix must not change the graph's shape"
+
+    # Siblings stay clean: only the edited file's node moved.
+    others = [nid for nid, n in flagged.items() if nid != node_id and "drift" in n]
+    assert others == []
+
+    report = (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(encoding="utf-8")
+    assert "## Intent drift" in report and "mod.py" in report
+
+
+def test_the_hook_opt_ins_also_reach_a_body_only_edit(tmp_path):
+    """The marker file and the env var must work on the path F1 blocked.
+
+    Both opt-ins were read correctly all along; control flow simply never got
+    to the block that used them, so a hook-driven rebuild saw nothing.
+    """
+    from graphify.watch import DRIFT_HOOK_MARKER, _rebuild_code
+
+    root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
+    (root / GRAPHIFY_OUT / DRIFT_HOOK_MARKER).write_text("", encoding="utf-8")
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+
+    assert _rebuild_code(root)  # drift=None -> the marker decides
+    assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
+
+
+def test_the_env_var_opt_in_also_reaches_a_body_only_edit(tmp_path, monkeypatch):
+    from graphify.watch import _rebuild_code
+
+    root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+    monkeypatch.setenv("GRAPHIFY_DRIFT", "1")
+
+    assert _rebuild_code(root)
+    assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
+
+
+def test_an_unchanged_drift_verdict_keeps_the_cheap_early_return(tmp_path, capsys):
+    """The fix carves out an exception, it does not delete the optimisation.
+
+    Only a CHANGE in the verdicts is worth a rebuild. A repo that is already
+    flagged and has not moved since must still skip clustering, the report and
+    the graph write — otherwise every commit in a drifting repo pays for a full
+    rebuild forever.
+    """
+    from graphify.watch import _rebuild_code
+
+    root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+    assert _rebuild_code(root, drift=True)
+    assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
+
+    settled = graph_path.read_text(encoding="utf-8")
+    report_path = root / GRAPHIFY_OUT / "GRAPH_REPORT.md"
+    settled_report = report_path.read_text(encoding="utf-8")
+
+    capsys.readouterr()
+    assert _rebuild_code(root, drift=True)
+    assert "No code-graph topology changes detected" in capsys.readouterr().out
+    assert graph_path.read_text(encoding="utf-8") == settled
+    assert report_path.read_text(encoding="utf-8") == settled_report
+
+
+def test_a_resolved_verdict_also_re_opens_the_gate(tmp_path):
+    """The exception is symmetric: a flag DISAPPEARING is a change too.
+
+    A stale flag that is left in graph.json after the code goes back to what
+    the intent describes would be a lie the report keeps repeating.
+    """
+    from graphify.watch import _rebuild_code
+
+    root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+    assert _rebuild_code(root, drift=True)
+    assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
+    assert "## Intent drift" in (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(
+        encoding="utf-8")
+
+    _commit(root, "revert: back to the flat charge", {"mod.py": _ORIGINAL})
+    assert _rebuild_code(root, drift=True)
+
+    assert "drift" not in _load_nodes(graph_path)[node_id]
+    assert "## Intent drift" not in (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(
+        encoding="utf-8")
+
+
+def test_a_body_only_edit_is_untouched_when_drift_is_off(tmp_path, capsys):
+    """No opt-in, no cost: the gate behaves exactly as it did before M4."""
+    from graphify.watch import _rebuild_code
+
+    root, graph_path, _node_id = _excavated_rebuild_repo(tmp_path)
+    settled = graph_path.read_text(encoding="utf-8")
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+
+    capsys.readouterr()
+    assert _rebuild_code(root, drift=False)
+    assert "No code-graph topology changes detected" in capsys.readouterr().out
+    assert graph_path.read_text(encoding="utf-8") == settled
+
+
+# ── F2: the report section must not depend on who generated the report ───────
+
+
+def _flag_the_graph(root: Path, graph_path: Path) -> list:
+    """Run the deterministic pass and persist its verdicts. Returns findings."""
+    data = json.loads(graph_path.read_text(encoding="utf-8"))
+    report = drift_mod.analyze(
+        drift_mod.node_pairs(data), root, cache=drift_mod.DriftCache.disabled()
+    )
+    graph_path.write_text(json.dumps(data), encoding="utf-8")
+    return report.findings
+
+
+def test_generate_reads_drift_off_the_graph_when_no_caller_passes_it(tmp_path):
+    """The robust half of the F2 fix: verdicts live ON the nodes.
+
+    Any report generated from a graph that carries them surfaces the section,
+    so no code path has to remember to wire a `drift=` kwarg in.
+    """
+    from graphify.report import generate
+
+    G = nx.DiGraph()
+    G.add_node("a", label="a.py", file_type="code", source_file="a.py",
+               drift={"status": "stale", "reason": "moved", "changed_lines": 9})
+    G.add_node("b", label="b.py", file_type="code", source_file="b.py")
+    G.add_edge("a", "b", relation="imports", confidence="EXTRACTED")
+
+    report = generate(G, {0: ["a", "b"]}, {0: 0.5}, {0: "C"}, [], [],
+                      {"total_files": 2, "total_words": 10}, {"input": 0, "output": 0}, ".")
+    assert "## Intent drift" in report and "- `a.py` — a.py" in report
+
+    # An explicit empty list is a caller SAYING "no drift" and still wins.
+    assert "## Intent drift" not in generate(
+        G, {0: ["a", "b"]}, {0: 0.5}, {0: "C"}, [], [],
+        {"total_files": 2, "total_words": 10}, {"input": 0, "output": 0}, ".", drift=[])
+
+
+def test_cluster_only_preserves_an_existing_intent_drift_section(tmp_path, monkeypatch):
+    """F2(b): a re-cluster used to silently strip the section off a flagged graph."""
+    import graphify.__main__ as cli
+    from graphify.watch import _rebuild_code
+
+    root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+    assert _rebuild_code(root, drift=True)
+    report_path = root / GRAPHIFY_OUT / "GRAPH_REPORT.md"
+    assert "## Intent drift" in report_path.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(cli, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(
+        cli.sys, "argv",
+        ["graphify", "cluster-only", str(root), "--no-label", "--no-viz"],
+    )
+    cli.main()
+
+    assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
+    assert "## Intent drift" in report_path.read_text(encoding="utf-8"), (
+        "cluster-only stripped the drift section from a graph that is still flagged"
+    )
+
+
+def test_cli_drift_surfaces_its_verdicts_in_the_report(tmp_path, monkeypatch, capsys):
+    """F2(a): `graphify drift` wrote flags nobody could see.
+
+    It re-clusters nothing, so it splices its own section into the existing
+    report rather than regenerating one it has no analysis for.
+    """
+    from graphify.watch import _rebuild_code
+
+    root, graph_path, _node_id = _excavated_rebuild_repo(tmp_path)
+    assert _rebuild_code(root, drift=False)
+    report_path = root / GRAPHIFY_OUT / "GRAPH_REPORT.md"
+    assert "## Intent drift" not in report_path.read_text(encoding="utf-8")
+
+    _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
+    _run_cli(monkeypatch, ["graphify", "drift", str(root)])
+    capsys.readouterr()
+
+    assert "## Intent drift" in report_path.read_text(encoding="utf-8")
+    assert "mod.py" in report_path.read_text(encoding="utf-8")
+
+
+def test_the_spliced_section_is_identical_to_a_generated_one(tmp_path):
+    """Splicing must produce the same bytes as regenerating, not merely similar.
+
+    Same slot (immediately before ``## Suggested Questions``), same blank-line
+    discipline — so a report that has been refreshed in place and one built
+    from scratch cannot diverge.
+    """
+    from graphify.report import generate, refresh_drift_section
+
+    G = nx.DiGraph()
+    G.add_node("a", label="a.py", file_type="code", source_file="a.py")
+    G.add_node("b", label="b.py", file_type="code", source_file="b.py")
+    G.add_edge("a", "b", relation="imports", confidence="EXTRACTED")
+    args = (G, {0: ["a", "b"]}, {0: 0.5}, {0: "C"}, [], [],
+            {"total_files": 2, "total_words": 10}, {"input": 0, "output": 0}, ".")
+    kwargs = {"suggested_questions": [{"question": "q?", "why": "because"}]}
+
+    findings = [{"node_id": "a", "label": "a.py", "source_file": "a.py",
+                 "status": "stale", "reason": "moved", "changed_lines": 9}]
+    without = generate(*args, drift=[], **kwargs)
+    with_drift = generate(*args, drift=findings, **kwargs)
+
+    path = tmp_path / "GRAPH_REPORT.md"
+    path.write_text(without, encoding="utf-8")
+    assert refresh_drift_section(path, findings)
+    assert path.read_text(encoding="utf-8") == with_drift
+
+    # ...and removing it again restores the original byte-for-byte.
+    assert refresh_drift_section(path, [])
+    assert path.read_text(encoding="utf-8") == without
+    # Idempotent: nothing to do is reported as "not rewritten".
+    assert refresh_drift_section(path, []) is False
+
+
+def test_refresh_drift_section_is_best_effort(tmp_path):
+    """Never raises, whatever it is pointed at — a report is not worth a crash."""
+    from graphify.report import refresh_drift_section
+
+    assert refresh_drift_section(tmp_path / "missing.md", []) is False
+    assert refresh_drift_section(tmp_path, []) is False
+
+    # A report with no "## Suggested Questions" anchor appends at the end.
+    path = tmp_path / "GRAPH_REPORT.md"
+    path.write_text("# Graph Report\n\n## Summary\n\n- one node\n", encoding="utf-8")
+    findings = [{"node_id": "a", "label": "a.py", "source_file": "a.py",
+                 "status": "stale", "reason": "moved", "changed_lines": 9}]
+    assert refresh_drift_section(path, findings)
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# Graph Report\n\n## Summary\n\n- one node\n")
+    assert "## Intent drift" in text
+
+
+def test_findings_from_pairs_and_drift_findings_agree(tmp_path):
+    """One reader, two entry points — a live graph and a loaded graph.json."""
+    root, graph_path, _sha = _repo_with_excavated_node(tmp_path / "repo")
+    _change_mod(root)
+    _flag_the_graph(root, graph_path)
+
+    data = json.loads(graph_path.read_text(encoding="utf-8"))
+    from_dict = drift_mod.drift_findings(data)
+    from_pairs = drift_mod.findings_from_pairs(drift_mod.node_pairs(data))
+    assert from_dict == from_pairs
+    assert [f.node_id for f in from_dict] == ["mod"]

@@ -1308,14 +1308,19 @@ def sanitize_drift_field(node: dict) -> None:
     node[DRIFT_FIELD] = clean
 
 
-def drift_findings(graph_data: dict) -> list:
-    """Read the flagged nodes back out of a loaded ``graph.json``.
+def findings_from_pairs(nodes: Iterable) -> list:
+    """Read the flagged nodes out of ``(node_id, attrs)`` pairs.
 
-    The report generator's input: analysis results live on the nodes, so a
-    report can be produced from a graph without re-running anything.
+    The shared core of :func:`drift_findings`; takes the same pair shape
+    :func:`analyze` does, so a caller holding a live ``networkx`` graph
+    (``G.nodes(data=True)``) can read the verdicts back without first
+    serialising it to a ``graph.json`` dict. Never raises for one bad node.
     """
     findings = []
-    for node_id, attrs in node_pairs(graph_data):
+    for node_id, attrs in nodes:
+        if not isinstance(attrs, dict):
+            continue
+        node_id = str(node_id)
         drift = attrs.get(DRIFT_FIELD)
         if not isinstance(drift, dict):
             continue
@@ -1341,6 +1346,15 @@ def drift_findings(graph_data: dict) -> list:
     return findings
 
 
+def drift_findings(graph_data: dict) -> list:
+    """Read the flagged nodes back out of a loaded ``graph.json``.
+
+    The report generator's input: analysis results live on the nodes, so a
+    report can be produced from a graph without re-running anything.
+    """
+    return findings_from_pairs(node_pairs(graph_data))
+
+
 __all__ = [
     "DRIFT_FIELD",
     "DriftCache",
@@ -1359,6 +1373,7 @@ __all__ = [
     "changed_lines_since",
     "changed_scope",
     "drift_findings",
+    "findings_from_pairs",
     "head_sha",
     "intent_similarity",
     "intent_text",

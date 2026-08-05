@@ -87,6 +87,24 @@ def load_drift_for_report(graph_path) -> list | None:
         return None
 
 
+def drift_from_graph(G) -> list | None:
+    """The flagged nodes read straight off a live graph's node attributes.
+
+    ``generate``'s fallback when no caller passed ``drift=``. Drift verdicts
+    live ON the nodes (``analyze(apply=True)`` writes them, ``build_from_json``
+    round-trips them), so any report generated from a graph that carries them
+    can surface the section without the caller having to remember to wire it
+    in — which is exactly what ``cluster-only`` did not do, silently stripping
+    an existing ``## Intent drift`` section on every re-cluster. Best-effort:
+    returns None when there is nothing to say. Never raises.
+    """
+    try:
+        from graphify.drift import findings_from_pairs
+        return findings_from_pairs(G.nodes(data=True)) or None
+    except Exception:
+        return None
+
+
 #: One-line explanation per drift status, so the section says what the reader is
 #: supposed to DO about each class rather than only naming it.
 _DRIFT_STATUS_NOTES = (
@@ -152,6 +170,82 @@ def _drift_section(lines: list, drift, top_n: int = 25) -> None:
                 lines.append(f"  _{r['reason']}_")
         if len(group) > top_n:
             lines.append(f"- _(+{len(group) - top_n} more)_")
+
+
+#: The heading ``_drift_section`` writes, and the anchor the in-place refresher
+#: below finds/replaces. One spelling, one place.
+DRIFT_HEADING = "## Intent drift"
+#: The section ``_drift_section`` is emitted immediately before in ``generate``.
+#: Keeping the splice in the same slot means a refreshed report is identical to
+#: a regenerated one rather than merely equivalent.
+_DRIFT_INSERT_BEFORE = "## Suggested Questions"
+
+
+def refresh_drift_section(report_path, drift, top_n: int = 25) -> bool:
+    """Rewrite just the ``## Intent drift`` section of an existing report.
+
+    `graphify drift` writes verdicts into graph.json but re-clusters nothing, so
+    it has no graph analysis with which to regenerate GRAPH_REPORT.md — and
+    without this the flags it just computed stayed invisible in the report until
+    something else happened to rebuild. Splices the freshly rendered section into
+    the slot ``generate`` puts it in (replacing an existing one, removing it when
+    nothing is flagged any more), leaving every other section byte-identical.
+
+    Returns True when the file was rewritten. Best-effort: never raises.
+    """
+    from pathlib import Path as _Path
+    try:
+        path = _Path(report_path)
+        if not path.is_file():
+            return False
+        original = path.read_text(encoding="utf-8")
+    except Exception:
+        return False
+
+    try:
+        # generate() joins without a trailing newline; preserve whatever this
+        # file actually has rather than normalising it either way.
+        body = original
+        trailing = ""
+        while body.endswith("\n"):
+            body, trailing = body[:-1], trailing + "\n"
+        lines = body.split("\n")
+
+        start = next(
+            (i for i, ln in enumerate(lines) if ln.strip() == DRIFT_HEADING), None
+        )
+        if start is None:
+            # No section yet — splice into the slot generate() would use.
+            start = next(
+                (i for i, ln in enumerate(lines) if ln.strip() == _DRIFT_INSERT_BEFORE),
+                len(lines),
+            )
+            end = start
+        else:
+            end = next(
+                (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
+                len(lines),
+            )
+        # A section owns the blank line generate() wrote before its heading, so
+        # back the cut up over any blanks: removing a section then leaves no
+        # double blank, and the single separator is re-added with the tail.
+        while start > 0 and lines[start - 1].strip() == "":
+            start -= 1
+
+        rendered: list = []
+        _drift_section(rendered, drift, top_n=top_n)
+
+        head = lines[:start]
+        tail = lines[end:]
+        if tail:
+            tail = [""] + tail
+        updated = "\n".join(head + rendered + tail) + trailing
+        if updated == original:
+            return False
+        path.write_text(updated, encoding="utf-8")
+        return True
+    except Exception:
+        return False
 
 
 def generate(
@@ -376,6 +470,13 @@ def generate(
     # rebuild path or read back off graph.json. Omitted entirely when nothing
     # is flagged, so a graph that has never been drift-analysed produces a
     # byte-identical report to the pre-M4 one.
+    #
+    # `drift is None` means "the caller said nothing", not "the caller said no
+    # drift" — so fall back to the graph's own node attributes. Every report
+    # regenerated from a graph carrying drift verdicts then keeps the section,
+    # whichever command triggered it; an explicit `drift=[]` still suppresses it.
+    if drift is None:
+        drift = drift_from_graph(G)
     _drift_section(lines, drift)
 
     if suggested_questions:

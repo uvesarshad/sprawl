@@ -834,6 +834,36 @@ def _canonical_topology_for_compare(graph_data: dict) -> dict:
     return canonical
 
 
+def _drift_state_from_pairs(nodes) -> dict[str, str]:
+    """``{node_id: canonical drift verdict}`` for every node carrying one.
+
+    The comparison key that lets a rebuild ask "did any intent-drift verdict
+    actually change?" without re-deriving anything. Nodes with no ``drift``
+    attribute are simply absent, so a flag appearing, disappearing or changing
+    its status/reason/changed_lines all register, while an unchanged repo — where
+    every flagged node reproduces the identical attribute — compares equal and
+    keeps the cheap "topology unchanged, outputs untouched" early return.
+
+    Spelt with the literal field name rather than importing ``drift.DRIFT_FIELD``
+    for the same reason ``_EXCAVATED_CARRY_FIELDS`` is a literal tuple: this runs
+    on every commit and must not pull in the LLM-facing modules.
+    """
+    state: dict[str, str] = {}
+    for node_id, attrs in nodes:
+        if not isinstance(attrs, dict):
+            continue
+        verdict = attrs.get("drift")
+        if not isinstance(verdict, dict) or not verdict:
+            continue
+        try:
+            state[str(node_id)] = json.dumps(
+                verdict, sort_keys=True, ensure_ascii=False, default=str
+            )
+        except Exception:
+            state[str(node_id)] = repr(verdict)
+    return state
+
+
 def _topology_from_graph(G) -> dict:
     from networkx.readwrite import json_graph
     try:
@@ -1399,6 +1429,65 @@ def _rebuild_code(
         # update` can't silently downgrade a directed graph to undirected -
         # build_from_json defaults to directed=False otherwise.
         G = build_from_json(result, directed=bool((existing_graph_data or {}).get("directed", False)))
+
+        # --- Intent drift (PRD M4), opt-in ------------------------------------
+        # Runs BEFORE the topology gate below, and its result can veto that
+        # gate. Drift's inputs are the file's git history and content hash, NOT
+        # the graph's shape, so "the topology is unchanged" says nothing about
+        # whether intent has drifted — and the PRD's own acceptance scenario
+        # ("edit one function's behavior") is precisely an edit that changes a
+        # body without adding or removing a single node or edge. Gating drift
+        # on topology equality meant drift only ever fired on rebuilds that
+        # happened to also change the structure.
+        #
+        # Deterministic only: one `git rev-parse`, at most one repo-wide
+        # `git log --name-only` (skipped entirely when HEAD has not moved since
+        # the last pass), and one `git diff` per node whose (content-hash,
+        # history-hash) signature actually changed. No LLM, no network — the
+        # `possible` verdict, which needs a re-distill, is reached from
+        # `graphify drift --fix`, never from a commit hook.
+        #
+        # Findings are written onto G's nodes here, so they travel into
+        # graph.json through the normal to_json path below and into the report
+        # in the same pass.
+        drift_findings_list = None
+        drift_state_changed = False
+        if drift_enabled:
+            prior_drift_state = _drift_state_from_pairs(
+                (n.get("id"), n)
+                for n in (existing_graph_data or {}).get("nodes", [])
+                if isinstance(n, dict)
+            )
+            try:
+                from graphify.drift import analyze as _drift_analyze, changed_scope as _drift_scope
+
+                _scope = None
+                if changed_paths:
+                    _scope = _drift_scope(G, [str(p) for p in changed_paths])
+                _drift_report = _drift_analyze(
+                    G.nodes(data=True), watch_path, scope=_scope
+                )
+                drift_findings_list = _drift_report.findings or None
+                _ds = _drift_report.stats
+                print(
+                    f"[graphify watch] drift: {_ds.eligible} excavated node(s), "
+                    f"{_ds.cache_hits} cache hit(s), {_ds.diffed} diffed, "
+                    f"{_ds.stale} stale, {_ds.possible} possible, "
+                    f"{_ds.replacement_missing} dangling replacement(s)",
+                    file=sys.stderr,
+                )
+            except Exception as drift_err:  # noqa: BLE001 — never fail a rebuild for drift
+                print(f"[graphify watch] drift analysis skipped: {drift_err}",
+                      file=sys.stderr)
+            # Only a CHANGE in the verdicts is worth paying for a rebuild. A
+            # node that was already flagged and still is produces the identical
+            # attribute, so a quiet repo keeps taking the cheap early return.
+            drift_state_changed = (
+                _drift_state_from_pairs(G.nodes(data=True)) != prior_drift_state
+            )
+
+        # Computed AFTER the drift pass so the candidate carries the fresh
+        # `drift` attributes it just wrote onto the nodes.
         candidate_topology = _topology_from_graph(G)
         if existing_graph_data:
             try:
@@ -1408,7 +1497,15 @@ def _rebuild_code(
                 )
             except Exception:
                 same_topology = False
-            if same_topology:
+            if same_topology and drift_state_changed:
+                # The structure is identical but the intent verdicts are not, so
+                # graph.json and GRAPH_REPORT.md are now out of date and the
+                # skip-the-rebuild optimisation does not apply. Fall through.
+                print(
+                    "[graphify watch] No code-graph topology changes, but intent "
+                    "drift changed; refreshing graph.json and GRAPH_REPORT.md."
+                )
+            elif same_topology:
                 try:
                     from graphify.detect import save_manifest
                     # Full-scan save: prune excluded-but-alive rows (#1908).
@@ -1491,41 +1588,9 @@ def _rebuild_code(
             )
         questions = suggest_questions(G, communities, labels)
 
-        # --- Intent drift (PRD M4), opt-in ------------------------------------
-        # Deterministic only: one `git rev-parse`, at most one repo-wide
-        # `git log --name-only` (skipped entirely when HEAD has not moved since
-        # the last pass), and one `git diff` per node whose (content-hash,
-        # history-hash) signature actually changed. No LLM, no network — the
-        # `possible` verdict, which needs a re-distill, is reached from
-        # `graphify drift --fix`, never from a commit hook.
-        #
-        # Findings are written onto G's nodes here, so they travel into
-        # graph.json through the normal to_json path below and into the report
-        # in the same pass.
-        drift_findings_list = None
-        if drift_enabled:
-            try:
-                from graphify.drift import analyze as _drift_analyze, changed_scope as _drift_scope
-
-                _scope = None
-                if changed_paths:
-                    _scope = _drift_scope(G, [str(p) for p in changed_paths])
-                _drift_report = _drift_analyze(
-                    G.nodes(data=True), watch_path, scope=_scope
-                )
-                drift_findings_list = _drift_report.findings or None
-                _ds = _drift_report.stats
-                print(
-                    f"[graphify watch] drift: {_ds.eligible} excavated node(s), "
-                    f"{_ds.cache_hits} cache hit(s), {_ds.diffed} diffed, "
-                    f"{_ds.stale} stale, {_ds.possible} possible, "
-                    f"{_ds.replacement_missing} dangling replacement(s)",
-                    file=sys.stderr,
-                )
-            except Exception as drift_err:  # noqa: BLE001 — never fail a rebuild for drift
-                print(f"[graphify watch] drift analysis skipped: {drift_err}",
-                      file=sys.stderr)
-
+        # The drift pass ran above, before the topology gate — see the comment
+        # there for why it cannot live here. `drift_findings_list` is already
+        # populated (or None) by the time this point is reached.
         from graphify.report import load_learning_for_report as _llfr
         report = generate(G, communities, cohesion, labels, gods, surprises, detection,
                           {"input": 0, "output": 0}, report_root, suggested_questions=questions,

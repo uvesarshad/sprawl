@@ -1982,11 +1982,17 @@ def dispatch_command(cmd: str) -> None:
         from graphify.export import _git_head as _gh
         _commit = _gh()
         from graphify.report import load_learning_for_report as _llfr
+        from graphify.report import load_drift_for_report as _ldfr
+        # `drift=` explicitly, so a re-cluster cannot silently drop the `## Intent
+        # drift` section from a report whose graph is still flagged. (generate()
+        # also falls back to the graph's own node attributes, but reading the
+        # persisted graph.json here is the same source `graphify drift` wrote to.)
         report = generate(G, communities, cohesion, labels, gods, surprises,
                           {"warning": "cluster-only mode — file stats not available"},
                           tokens, str(watch_path), suggested_questions=questions,
                           min_community_size=min_community_size, built_at_commit=_commit,
-                          learning=_llfr(out / "graph.json"))
+                          learning=_llfr(out / "graph.json"),
+                          drift=_ldfr(out / "graph.json"))
         (out / "GRAPH_REPORT.md").write_text(report, encoding="utf-8")
         stages.mark("report")
         from graphify.export import backup_if_protected as _backup
@@ -4477,6 +4483,21 @@ def dispatch_command(cmd: str) -> None:
                     sanitize_drift_field(node)
             backup_if_protected(graph_path.parent)
             write_json_atomic(graph_path, graph_data, indent=2)
+
+            # PRD M4 says the flags are "surfaced in GRAPH_REPORT.md". This
+            # command re-clusters nothing, so it has no analysis with which to
+            # regenerate the whole report — but the drift section is a pure
+            # function of what was just written to graph.json, so splice exactly
+            # that section in place. Without this the verdicts stayed invisible
+            # until some unrelated rebuild happened to regenerate the report.
+            from graphify.report import refresh_drift_section
+
+            _report_path = graph_path.parent / "GRAPH_REPORT.md"
+            if refresh_drift_section(_report_path, report.findings):
+                print(
+                    f"[graphify drift] updated the Intent drift section in {_report_path}",
+                    file=sys.stderr,
+                )
 
         if as_json:
             payload = report.to_dict()
