@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://graphify.com"><img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Graphify"/></a>
+  <a href="https://graphify.com"><img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Sprawl"/></a>
 </p>
 
 <p align="center">
@@ -23,18 +23,18 @@
   </a>
 </p>
 
-Введіть `/graphify` у своєму ШІ-асистенті для кодингу, і він нанесе весь ваш проект — код, документи, PDF, зображення, відео — на граф знань, який можна запитувати замість того, щоб шукати по файлах.
+Введіть `/sprawl` у своєму ШІ-асистенті для кодингу, і він нанесе весь ваш проект — код, документи, PDF, зображення, відео — на граф знань, який можна запитувати замість того, щоб шукати по файлах.
 
 Працює в Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, OpenClaw, Factory Droid, Trae, Hermes, Kimi Code, Kiro, Pi та Google Antigravity.
 
 ```
-/graphify .
+/sprawl .
 ```
 
 Це все. Ви отримуєте три файли:
 
 ```
-graphify-out/
+sprawl-out/
 ├── graph.html       відкрийте в будь-якому браузері — клікайте по вузлах, фільтруйте, шукайте
 ├── GRAPH_REPORT.md  основне: ключові концепції, неочікувані зв’язки, запропоновані запитання
 └── graph.json       повний граф — запитуйте його будь-коли без повторного перечитування ваших файлів
@@ -43,7 +43,7 @@ graphify-out/
 Для читабельної сторінки архітектури з діаграмами викликів Mermaid виконайте:
 
 ```bash
-graphify export callflow-html
+sprawl export callflow-html
 ```
 
 ---
@@ -77,65 +77,65 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## Встановлення
 
-> **Офіційний пакет:** Пакет PyPI — `graphifyy` (подвійна y). Інші пакети `graphify*` на PyPI не є афілійованими. Команда CLI залишається `graphify`.
+> **Офіційний пакет:** Пакет PyPI — `sprawl` (подвійна y). Інші пакети `sprawl*` на PyPI не є афілійованими. Команда CLI залишається `sprawl`.
 
 **Крок 1 — встановити пакет:**
 
 ```bash
-# Рекомендовано (uv автоматично додає graphify до PATH):
-uv tool install graphifyy
+# Рекомендовано (uv автоматично додає sprawl до PATH):
+uv tool install sprawl
 
 # Альтернативи:
-pipx install graphifyy
-pip install graphifyy
+pipx install sprawl
+pip install sprawl
 ```
 
 **Крок 2 — зареєструвати навичку у вашому ШІ-асистенті:**
 
 ```bash
-graphify install
+sprawl install
 ```
 
-Це все. Відкрийте асистента і введіть `/graphify .`
+Це все. Відкрийте асистента і введіть `/sprawl .`
 
 Щоб встановити навичку в поточний репозиторій замість профілю користувача, додайте `--project`:
 
 ```bash
-graphify install --project
-graphify install --project --platform codex
+sprawl install --project
+sprawl install --project --platform codex
 ```
 
-Встановлення на рівні проєкту записуються в поточну директорію, наприклад .claude/skills/graphify/SKILL.md або .agents/skills/graphify/SKILL.md, і виводять підказку git add для файлів, які можна закомітити. Команди для окремих платформ, що підтримують інсталяції на рівні проєкту, приймають той самий прапорець, наприклад graphify claude install --project або graphify codex install --project.
+Встановлення на рівні проєкту записуються в поточну директорію, наприклад .claude/skills/sprawl/SKILL.md або .agents/skills/sprawl/SKILL.md, і виводять підказку git add для файлів, які можна закомітити. Команди для окремих платформ, що підтримують інсталяції на рівні проєкту, приймають той самий прапорець, наприклад sprawl claude install --project або sprawl codex install --project.
 
-> **Примітка для PowerShell:** Використовуйте `graphify .` замість `/graphify .` — ведучий слеш є роздільником шляху в PowerShell.
+> **Примітка для PowerShell:** Використовуйте `sprawl .` замість `/sprawl .` — ведучий слеш є роздільником шляху в PowerShell.
 
-> **`graphify: command not found`?** Використовуйте `uv tool install graphifyy` або `pipx install graphifyy` — обидва автоматично додають CLI до PATH. При використанні звичайного `pip` додайте `~/.local/bin` (Linux) або `~/Library/Python/3.x/bin` (Mac) до вашого PATH, або запустіть `python -m graphify`.
+> **`sprawl: command not found`?** Використовуйте `uv tool install sprawl` або `pipx install sprawl` — обидва автоматично додають CLI до PATH. При використанні звичайного `pip` додайте `~/.local/bin` (Linux) або `~/Library/Python/3.x/bin` (Mac) до вашого PATH, або запустіть `python -m sprawl`.
 
 ### Оберіть платформу
 
 | Платформа | Команда встановлення |
 |----------|----------------|
-| Claude Code (Linux/Mac) | `graphify install` |
-| Claude Code (Windows) | `graphify install --platform windows` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| GitHub Copilot CLI | `graphify install --platform copilot` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify install --platform aider` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Trae CN | `graphify install --platform trae-cn` |
-| Gemini CLI | `graphify install --platform gemini` |
-| Hermes | `graphify install --platform hermes` |
-| Kimi Code | `graphify install --platform kimi` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Pi coding agent | `graphify install --platform pi` |
-| Cursor | `graphify cursor install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code (Linux/Mac) | `sprawl install` |
+| Claude Code (Windows) | `sprawl install --platform windows` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| GitHub Copilot CLI | `sprawl install --platform copilot` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl install --platform aider` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Trae CN | `sprawl install --platform trae-cn` |
+| Gemini CLI | `sprawl install --platform gemini` |
+| Hermes | `sprawl install --platform hermes` |
+| Kimi Code | `sprawl install --platform kimi` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Pi coding agent | `sprawl install --platform pi` |
+| Cursor | `sprawl cursor install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 > Користувачам Codex: також додайте `multi_agent = true` під `[features]` у `~/.codex/config.toml`.
-> Codex використовує `$graphify` замість `/graphify`.
+> Codex використовує `$sprawl` замість `/sprawl`.
 
 ### Додаткові пакети (опціонально)
 
@@ -143,20 +143,20 @@ graphify install --project --platform codex
 
 | Пакет | Що додає | Встановлення |
 |---|---|---|
-| `pdf` | Вилучення PDF | `pip install "graphifyy[pdf]"` |
-| `office` | Підтримка `.docx` та `.xlsx` | `pip install "graphifyy[office]"` |
-| `google` | Рендеринг Google Sheets | `pip install "graphifyy[google]"` |
-| `video` | Транскрипція відео/аудіо (faster-whisper + yt-dlp) | `pip install "graphifyy[video]"` |
-| `mcp` | MCP stdio-сервер | `pip install "graphifyy[mcp]"` |
-| `neo4j` | Підтримка надсилання до Neo4j | `pip install "graphifyy[neo4j]"` |
-| `svg` | Експорт графу в SVG | `pip install "graphifyy[svg]"` |
-| `leiden` | Виявлення спільнот Leiden (лише Python < 3.13) | `pip install "graphifyy[leiden]"` |
-| `ollama` | Локальний вивід Ollama | `pip install "graphifyy[ollama]"` |
-| `openai` | OpenAI / OpenAI-сумісні API | `pip install "graphifyy[openai]"` |
-| `gemini` | Google Gemini API | `pip install "graphifyy[gemini]"` |
-| `bedrock` | AWS Bedrock (використовує IAM, без API-ключа) | `pip install "graphifyy[bedrock]"` |
-| `sql` | Вилучення SQL схем | `pip install "graphifyy[sql]"` |
-| `all` | Все вищезазначене | `pip install "graphifyy[all]"` |
+| `pdf` | Вилучення PDF | `pip install "sprawl[pdf]"` |
+| `office` | Підтримка `.docx` та `.xlsx` | `pip install "sprawl[office]"` |
+| `google` | Рендеринг Google Sheets | `pip install "sprawl[google]"` |
+| `video` | Транскрипція відео/аудіо (faster-whisper + yt-dlp) | `pip install "sprawl[video]"` |
+| `mcp` | MCP stdio-сервер | `pip install "sprawl[mcp]"` |
+| `neo4j` | Підтримка надсилання до Neo4j | `pip install "sprawl[neo4j]"` |
+| `svg` | Експорт графу в SVG | `pip install "sprawl[svg]"` |
+| `leiden` | Виявлення спільнот Leiden (лише Python < 3.13) | `pip install "sprawl[leiden]"` |
+| `ollama` | Локальний вивід Ollama | `pip install "sprawl[ollama]"` |
+| `openai` | OpenAI / OpenAI-сумісні API | `pip install "sprawl[openai]"` |
+| `gemini` | Google Gemini API | `pip install "sprawl[gemini]"` |
+| `bedrock` | AWS Bedrock (використовує IAM, без API-ключа) | `pip install "sprawl[bedrock]"` |
+| `sql` | Вилучення SQL схем | `pip install "sprawl[sql]"` |
+| `all` | Все вищезазначене | `pip install "sprawl[all]"` |
 
 ---
 
@@ -166,27 +166,27 @@ graphify install --project --platform codex
 
 | Платформа | Команда |
 |----------|---------|
-| Claude Code | `graphify claude install` |
-| Codex | `graphify codex install` |
-| OpenCode | `graphify opencode install` |
-| GitHub Copilot CLI | `graphify copilot install` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify aider install` |
-| OpenClaw | `graphify claw install` |
-| Factory Droid | `graphify droid install` |
-| Trae | `graphify trae install` |
-| Trae CN | `graphify trae-cn install` |
-| Cursor | `graphify cursor install` |
-| Gemini CLI | `graphify gemini install` |
-| Hermes | `graphify hermes install` |
-| Kimi Code | `graphify install --platform kimi` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Pi coding agent | `graphify pi install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code | `sprawl claude install` |
+| Codex | `sprawl codex install` |
+| OpenCode | `sprawl opencode install` |
+| GitHub Copilot CLI | `sprawl copilot install` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl aider install` |
+| OpenClaw | `sprawl claw install` |
+| Factory Droid | `sprawl droid install` |
+| Trae | `sprawl trae install` |
+| Trae CN | `sprawl trae-cn install` |
+| Cursor | `sprawl cursor install` |
+| Gemini CLI | `sprawl gemini install` |
+| Hermes | `sprawl hermes install` |
+| Kimi Code | `sprawl install --platform kimi` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Pi coding agent | `sprawl pi install` |
+| Google Antigravity | `sprawl antigravity install` |
 
-Це записує невеликий конфігураційний файл, який каже асистенту звертатися до графу знань для питань про кодову базу — надаючи перевагу локалізованим запитам на кшталт `graphify query "<питання>"` замість читання повного звіту або пошуку по сирих файлах. На платформах, що підтримують хуки з корисним навантаженням (Claude Code, Gemini CLI), хук спрацьовує автоматично перед пошуковими викликами інструментів і спрямовує асистента до графу. На інших (Codex, OpenCode, Cursor тощо) постійні файли інструкцій (`AGENTS.md`, `.cursor/rules/` тощо) забезпечують таке саме керівництво. `GRAPH_REPORT.md` все ще доступний для загального огляду архітектури.
+Це записує невеликий конфігураційний файл, який каже асистенту звертатися до графу знань для питань про кодову базу — надаючи перевагу локалізованим запитам на кшталт `sprawl query "<питання>"` замість читання повного звіту або пошуку по сирих файлах. На платформах, що підтримують хуки з корисним навантаженням (Claude Code, Gemini CLI), хук спрацьовує автоматично перед пошуковими викликами інструментів і спрямовує асистента до графу. На інших (Codex, OpenCode, Cursor тощо) постійні файли інструкцій (`AGENTS.md`, `.cursor/rules/` тощо) забезпечують таке саме керівництво. `GRAPH_REPORT.md` все ще доступний для загального огляду архітектури.
 
-Щоб видалити graphify з усіх платформ одразу: `graphify uninstall` (додайте `--purge`, щоб також видалити `graphify-out/`). Або скористайтеся командою для конкретної платформи (напр. `graphify claude uninstall`).
+Щоб видалити sprawl з усіх платформ одразу: `sprawl uninstall` (додайте `--purge`, щоб також видалити `sprawl-out/`). Або скористайтеся командою для конкретної платформи (напр. `sprawl claude uninstall`).
 
 ---
 
@@ -206,53 +206,53 @@ graphify install --project --platform codex
 |------|-----------|
 | Код (31 мова) | `.py .ts .js .jsx .tsx .mjs .go .rs .java .c .cpp .h .hpp .rb .cs .kt .scala .php .swift .lua .luau .zig .ps1 .ex .exs .m .mm .jl .vue .svelte .astro .groovy .gradle .dart .v .sv .sql .f .f90 .f95 .f03 .f08 .pas .pp .dpr .dpk .lpr .inc .dfm .lfm .lpk .sh .bash .json` |
 | Документи | `.md .mdx .qmd .html .txt .rst .yaml .yml` |
-| Office | `.docx .xlsx` (потрібен `pip install graphifyy[office]`) |
-| Google Workspace | `.gdoc .gsheet .gslides` (опціонально; потрібна автентифікація `gws` та `--google-workspace`; Sheets потребує `pip install graphifyy[google]`) |
+| Office | `.docx .xlsx` (потрібен `pip install sprawl[office]`) |
+| Google Workspace | `.gdoc .gsheet .gslides` (опціонально; потрібна автентифікація `gws` та `--google-workspace`; Sheets потребує `pip install sprawl[google]`) |
 | PDF | `.pdf` |
 | Зображення | `.png .jpg .webp .gif` |
-| Відео / Аудіо | `.mp4 .mov .mp3 .wav` та інші (потрібен `pip install graphifyy[video]`) |
-| YouTube / URL | будь-який URL відео (потрібен `pip install graphifyy[video]`) |
+| Відео / Аудіо | `.mp4 .mov .mp3 .wav` та інші (потрібен `pip install sprawl[video]`) |
+| YouTube / URL | будь-який URL відео (потрібен `pip install sprawl[video]`) |
 
 Код витягується локально без API-викликів (AST через tree-sitter). Все інше обробляється через API моделі вашого ШІ-асистента.
 
 Файли `.gdoc`, `.gsheet` та `.gslides` з Google Drive for desktop — це ярлики-посилання, а не вміст документів. Щоб включити нативні Google Docs, Sheets та Slides у безголове витягування, встановіть та автентифікуйте [`gws` CLI](https://github.com/googleworkspace/cli), потім запустіть:
 
 ```bash
-pip install "graphifyy[google]"  # потрібен для рендерингу таблиць Google Sheets
+pip install "sprawl[google]"  # потрібен для рендерингу таблиць Google Sheets
 gws auth login -s drive
-graphify extract ./docs --google-workspace
+sprawl extract ./docs --google-workspace
 ```
 
-Також можна встановити `GRAPHIFY_GOOGLE_WORKSPACE=1`. Graphify експортує ярлики в `graphify-out/converted/` як Markdown-сайдкари, а потім витягує ці файли.
+Також можна встановити `SPRAWL_GOOGLE_WORKSPACE=1`. Sprawl експортує ярлики в `sprawl-out/converted/` як Markdown-сайдкари, а потім витягує ці файли.
 
 ---
 
 ## Часті команди
 
 ```bash
-/graphify .                        # побудувати граф для поточної папки
-/graphify ./docs --update          # повторно витягнути лише змінені файли
-/graphify . --cluster-only         # перезапустити кластеризацію без повторного витягування
-/graphify . --cluster-only --resolution 1.5      # більш дрібні спільноти
-/graphify . --cluster-only --exclude-hubs 99     # виключити утилітарні суперхаби з рейтингів “god-node” вузлів-богів
-/graphify . --no-viz               # пропустити HTML, лише звіт + JSON
-/graphify . --wiki                 # побудувати markdown-вікі з графу
-graphify export callflow-html      # Mermaid архітектура/flow-викликів HTML (автоматично регенерується на кожен git-коміт, якщо встановлений hook)
+/sprawl .                        # побудувати граф для поточної папки
+/sprawl ./docs --update          # повторно витягнути лише змінені файли
+/sprawl . --cluster-only         # перезапустити кластеризацію без повторного витягування
+/sprawl . --cluster-only --resolution 1.5      # більш дрібні спільноти
+/sprawl . --cluster-only --exclude-hubs 99     # виключити утилітарні суперхаби з рейтингів “god-node” вузлів-богів
+/sprawl . --no-viz               # пропустити HTML, лише звіт + JSON
+/sprawl . --wiki                 # побудувати markdown-вікі з графу
+sprawl export callflow-html      # Mermaid архітектура/flow-викликів HTML (автоматично регенерується на кожен git-коміт, якщо встановлений hook)
 
-/graphify query "що пов'язує auth з базою даних?"
-/graphify path "UserService" "DatabasePool"
-/graphify explain "RateLimiter"
+/sprawl query "що пов'язує auth з базою даних?"
+/sprawl path "UserService" "DatabasePool"
+/sprawl explain "RateLimiter"
 
-/graphify add https://arxiv.org/abs/1706.03762   # завантажити статтю і додати її
-/graphify add <youtube-url>                       # транскрибувати і додати відео
+/sprawl add https://arxiv.org/abs/1706.03762   # завантажити статтю і додати її
+/sprawl add <youtube-url>                       # транскрибувати і додати відео
 
-graphify hook install              # автоматичне перебудування при git-коміті
-graphify merge-graphs a.json b.json              # об'єднати два графи
+sprawl hook install              # автоматичне перебудування при git-коміті
+sprawl merge-graphs a.json b.json              # об'єднати два графи
 
-graphify prs                       # дашборд PR: стан CI, статус рев’ю, мапінг worktree
-graphify prs 42                    # детальний огляд PR #42 з впливом на граф
-graphify prs --triage              # ШІ оцінює вашу чергу рев’ю (використовує будь-який налаштований бекенд)
-graphify prs --conflicts           # PR-и, що ділять спільні графові спільноти — ризик порядку злиття
+sprawl prs                       # дашборд PR: стан CI, статус рев’ю, мапінг worktree
+sprawl prs 42                    # детальний огляд PR #42 з впливом на граф
+sprawl prs --triage              # ШІ оцінює вашу чергу рев’ю (використовує будь-який налаштований бекенд)
+sprawl prs --conflicts           # PR-и, що ділять спільні графові спільноти — ризик порядку злиття
 ```
 
 Дивіться [повний довідник команд](#повний-довідник-команд) нижче.
@@ -261,10 +261,10 @@ graphify prs --conflicts           # PR-и, що ділять спільні г�
 
 ## Ігнорування файлів
 
-Створіть `.graphifyignore` у кореневій директорії проекту — той самий синтаксис, що й `.gitignore`, включно з запереченням `!`:
+Створіть `.sprawlignore` у кореневій директорії проекту — той самий синтаксис, що й `.gitignore`, включно з запереченням `!`:
 
 ```
-# .graphifyignore
+# .sprawlignore
 node_modules/
 dist/
 *.generated.py
@@ -279,20 +279,20 @@ dist/
 
 ## Налаштування для команди
 
-`graphify-out/` призначений для коміту в git, щоб кожен у команді починав із картою.
+`sprawl-out/` призначений для коміту в git, щоб кожен у команді починав із картою.
 
 **Рекомендовані доповнення до `.gitignore`:**
 ```
-graphify-out/manifest.json    # базується на mtime, ламається після git clone
-graphify-out/cost.json        # лише локальний
-# graphify-out/cache/         # опціонально: комітьте для швидкості, пропустіть для меншого репо
+sprawl-out/manifest.json    # базується на mtime, ламається після git clone
+sprawl-out/cost.json        # лише локальний
+# sprawl-out/cache/         # опціонально: комітьте для швидкості, пропустіть для меншого репо
 ```
 
 **Робочий процес:**
-1. Одна людина запускає `/graphify .` і комітить `graphify-out/`.
+1. Одна людина запускає `/sprawl .` і комітить `sprawl-out/`.
 2. Усі виконують pull — їхній асистент одразу читає граф.
-3. Запустіть `graphify hook install` для автоматичного перебудування після кожного коміту (лише AST, без витрат API). Це також налаштовує git merge driver, щоб `graph.json` ніколи не залишався з маркерами конфліктів — два розробники, що комітять одночасно, отримають автоматично об'єднані графи.
-4. Коли документи або статті змінюються, запустіть `/graphify --update`, щоб оновити ці вузли.
+3. Запустіть `sprawl hook install` для автоматичного перебудування після кожного коміту (лише AST, без витрат API). Це також налаштовує git merge driver, щоб `graph.json` ніколи не залишався з маркерами конфліктів — два розробники, що комітять одночасно, отримають автоматично об'єднані графи.
+4. Коли документи або статті змінюються, запустіть `/sprawl --update`, щоб оновити ці вузли.
 
 ---
 
@@ -300,28 +300,28 @@ graphify-out/cost.json        # лише локальний
 
 ```bash
 # запит до графу з терміналу
-graphify query "покажи потік автентифікації"
-graphify query "що пов'язує DigestAuth з Response?" --graph graphify-out/graph.json
+sprawl query "покажи потік автентифікації"
+sprawl query "що пов'язує DigestAuth з Response?" --graph sprawl-out/graph.json
 
 # відкрити граф як MCP-сервер (для повторного доступу через інструменти)
-python -m graphify.serve graphify-out/graph.json
+python -m sprawl.serve sprawl-out/graph.json
 
 # зареєструвати в Kimi Code:
-kimi mcp add --transport stdio graphify -- python -m graphify.serve graphify-out/graph.json
+kimi mcp add --transport stdio sprawl -- python -m sprawl.serve sprawl-out/graph.json
 ```
 
 MCP-сервер надає асистенту структурований доступ: `query_graph`, `get_node`, `get_neighbors`, `shortest_path`, `list_prs`, `get_pr_impact`, `triage_prs`.
 
 > **Примітка для WSL / Linux:** Ubuntu постачає `python3`, а не `python`. Використовуйте venv, щоб уникнути конфліктів:
 > ```bash
-> python3 -m venv .venv && .venv/bin/pip install "graphifyy[mcp]"
+> python3 -m venv .venv && .venv/bin/pip install "sprawl[mcp]"
 > ```
 
 ---
 
 ## Змінні середовища
 
-Потрібні лише для **headless / CI витягування** (`graphify extract`). При запуску через навичку `/graphify` у вашому IDE API моделі надається сесією IDE — додаткових ключів не потрібно.
+Потрібні лише для **headless / CI витягування** (`sprawl extract`). При запуску через навичку `/sprawl` у вашому IDE API моделі надається сесією IDE — додаткових ключів не потрібно.
 
 | Змінна | Використання | Коли потрібна |
 |---|---|---|
@@ -336,16 +336,16 @@ MCP-сервер надає асистенту структурований до
 | `MOONSHOT_API_KEY` | Backend Kimi Code | `--backend kimi` |
 | `OLLAMA_BASE_URL` | URL локального виводу Ollama | `--backend ollama` (типово: `http://localhost:11434`) |
 | `OLLAMA_MODEL` | Назва моделі Ollama | `--backend ollama` (типово: автовизначення) |
-| `GRAPHIFY_OLLAMA_NUM_CTX` | Перевизначити розмір KV-кеш вікна Ollama | опціонально — автоматично за замовчуванням |
-| `GRAPHIFY_OLLAMA_KEEP_ALIVE` | Хвилини утримання моделі Ollama завантаженою | опціонально — встановіть `0` для вивантаження після кожного шматка |
+| `SPRAWL_OLLAMA_NUM_CTX` | Перевизначити розмір KV-кеш вікна Ollama | опціонально — автоматично за замовчуванням |
+| `SPRAWL_OLLAMA_KEEP_ALIVE` | Хвилини утримання моделі Ollama завантаженою | опціонально — встановіть `0` для вивантаження після кожного шматка |
 | `AWS_*` / `~/.aws/credentials` | AWS Bedrock — стандартний ланцюг облікових даних | `--backend bedrock` (без API-ключа, використовує IAM) |
-| `GRAPHIFY_MAX_WORKERS` | Кількість потоків паралелізму AST | опціонально — також прапор `--max-workers` |
-| `GRAPHIFY_MAX_OUTPUT_TOKENS` | Підвищити ліміт виводу для щільних корпусів | опціонально — напр. `32768` для великих файлів |
-| `GRAPHIFY_API_TIMEOUT` | HTTP тайм-аут у секундах (типово: 600) | опціонально — також прапор `--api-timeout` |
-| `GRAPHIFY_FORCE` | Примусове перебудування графу навіть із меншою кількістю вузлів | опціонально — також прапор `--force` |
-| `GRAPHIFY_GOOGLE_WORKSPACE` | Автоввімкнення експорту Google Workspace | опціонально — встановіть в `1` |
-| `GRAPHIFY_TRIAGE_BACKEND` | Backend для `graphify prs --triage` | опціонально — автовизначення з наявних ключів |
-| `GRAPHIFY_TRIAGE_MODEL` | Перевизначення моделі для triage | опціонально — напр. `claude-opus-4-7` |
+| `SPRAWL_MAX_WORKERS` | Кількість потоків паралелізму AST | опціонально — також прапор `--max-workers` |
+| `SPRAWL_MAX_OUTPUT_TOKENS` | Підвищити ліміт виводу для щільних корпусів | опціонально — напр. `32768` для великих файлів |
+| `SPRAWL_API_TIMEOUT` | HTTP тайм-аут у секундах (типово: 600) | опціонально — також прапор `--api-timeout` |
+| `SPRAWL_FORCE` | Примусове перебудування графу навіть із меншою кількістю вузлів | опціонально — також прапор `--force` |
+| `SPRAWL_GOOGLE_WORKSPACE` | Автоввімкнення експорту Google Workspace | опціонально — встановіть в `1` |
+| `SPRAWL_TRIAGE_BACKEND` | Backend для `sprawl prs --triage` | опціонально — автовизначення з наявних ключів |
+| `SPRAWL_TRIAGE_MODEL` | Перевизначення моделі для triage | опціонально — напр. `claude-opus-4-7` |
 
 ---
 
@@ -353,61 +353,61 @@ MCP-сервер надає асистенту структурований до
 
 - **Файли коду** — обробляються локально через tree-sitter. Нічого не покидає ваш комп'ютер.
 - **Відео / аудіо** — транскрибуються локально за допомогою faster-whisper. Нічого не покидає ваш комп'ютер.
-- **Документи, PDF, зображення** — надсилаються до вашого ШІ-асистента для семантичного витягування (через навичку `/graphify`, використовуючи модель, що запущена у вашому IDE). Безголове `graphify extract` потребує `GEMINI_API_KEY` / `GOOGLE_API_KEY` (Gemini), `MOONSHOT_API_KEY` (Kimi), `ANTHROPIC_API_KEY` (Claude), `OPENAI_API_KEY` (OpenAI), `DEEPSEEK_API_KEY` (DeepSeek), запущеного екземпляра Ollama (`OLLAMA_BASE_URL`), AWS-облікових даних через стандартний ланцюг провайдерів (Bedrock — без API-ключа, використовує IAM) або бінарного файлу `claude` CLI (Claude Code — без API-ключа, використовує вашу підписку Claude). Прапор `--dedup-llm` використовує той самий ключ.
+- **Документи, PDF, зображення** — надсилаються до вашого ШІ-асистента для семантичного витягування (через навичку `/sprawl`, використовуючи модель, що запущена у вашому IDE). Безголове `sprawl extract` потребує `GEMINI_API_KEY` / `GOOGLE_API_KEY` (Gemini), `MOONSHOT_API_KEY` (Kimi), `ANTHROPIC_API_KEY` (Claude), `OPENAI_API_KEY` (OpenAI), `DEEPSEEK_API_KEY` (DeepSeek), запущеного екземпляра Ollama (`OLLAMA_BASE_URL`), AWS-облікових даних через стандартний ланцюг провайдерів (Bedrock — без API-ключа, використовує IAM) або бінарного файлу `claude` CLI (Claude Code — без API-ключа, використовує вашу підписку Claude). Прапор `--dedup-llm` використовує той самий ключ.
 - Без телеметрії, без відстеження використання, без аналітики.
 
 ---
 
 ## Вирішення проблем
 
-**`graphify: command not found` після `pip install graphifyy`**
+**`sprawl: command not found` після `pip install sprawl`**
 pip встановлює скрипти в директорію bin для користувача, яка може не бути в PATH. Виправлення:
 - macOS: додайте `~/Library/Python/3.x/bin` до PATH у `~/.zshrc`
 - Linux: додайте `~/.local/bin` до PATH у `~/.bashrc`
-- Або використовуйте `uv tool install graphifyy` / `pipx install graphifyy` — обидва автоматично керують PATH.
+- Або використовуйте `uv tool install sprawl` / `pipx install sprawl` — обидва автоматично керують PATH.
 
-**`python -m graphify` працює, але команда `graphify` — ні**
+**`python -m sprawl` працює, але команда `sprawl` — ні**
 PATH вашої оболонки не включає директорію скриптів Python. Використовуйте `uv` або `pipx` замість звичайного `pip`.
 
-**`/graphify .` викликає "path not recognized" в PowerShell**
-PowerShell трактує ведучий `/` як роздільник шляху. Використовуйте `graphify .` (без слеша) на Windows.
+**`/sprawl .` викликає "path not recognized" в PowerShell**
+PowerShell трактує ведучий `/` як роздільник шляху. Використовуйте `sprawl .` (без слеша) на Windows.
 
 **Граф має менше вузлів після `--update` або перебудови**
-Якщо рефакторинг видалив файли, старі вузли залишаються. Передайте `--force` (або встановіть `GRAPHIFY_FORCE=1`), щоб перезаписати навіть якщо перебудова має менше вузлів.
+Якщо рефакторинг видалив файли, старі вузли залишаються. Передайте `--force` (або встановіть `SPRAWL_FORCE=1`), щоб перезаписати навіть якщо перебудова має менше вузлів.
 
 **Граф має дублікати вузлів для однієї сутності (фантомні дублікати)**
 Це трапляється, коли семантичне та AST-витягування не погодилось щодо формату ID вузла. Запустіть повне повторне витягування для очищення:
 ```bash
-graphify extract . --force
+sprawl extract . --force
 ```
 
 **Ollama вичерпує VRAM / перевищено вікно контексту**
 KV-кеш вікно автоматично розраховується, але може бути завеликим для вашого GPU. Зменшіть його:
 ```bash
-GRAPHIFY_OLLAMA_NUM_CTX=8192 graphify extract ./docs --backend ollama --token-budget 4000
+SPRAWL_OLLAMA_NUM_CTX=8192 sprawl extract ./docs --backend ollama --token-budget 4000
 ```
 
 **HTML графу занадто великий для відкриття в браузері (>5000 вузлів)**
 Пропустіть генерацію HTML і використовуйте JSON напряму:
 ```bash
-graphify cluster-only ./my-project --no-viz
-graphify query "..."
+sprawl cluster-only ./my-project --no-viz
+sprawl query "..."
 ```
 
 **`graph.json` має маркери конфліктів після одночасного коміту двох розробників**
-Запустіть `graphify hook install` — це налаштовує git merge driver, який автоматично об'єднує `graph.json`, щоб конфліктів ніколи не виникало.
+Запустіть `sprawl hook install` — це налаштовує git merge driver, який автоматично об'єднує `graph.json`, щоб конфліктів ніколи не виникало.
 
 **Вилучення повертає порожні вузли/ребра для документів або PDF**
 Документи та PDF потребують LLM-виклику. Перевірте, що API-ключ встановлено і backend правильний:
 ```bash
-ANTHROPIC_API_KEY=sk-... graphify extract ./docs --backend claude
+ANTHROPIC_API_KEY=sk-... sprawl extract ./docs --backend claude
 ```
 
 **Попередження про невідповідність версій навички у вашому IDE**
-Встановлена версія graphify відрізняється від файлу навички. Оновіть:
+Встановлена версія sprawl відрізняється від файлу навички. Оновіть:
 ```bash
-uv tool upgrade graphifyy
-graphify install  # перезаписує файл навички
+uv tool upgrade sprawl
+sprawl install  # перезаписує файл навички
 ```
 
 ---
@@ -415,106 +415,106 @@ graphify install  # перезаписує файл навички
 ## Повний довідник команд
 
 ```
-/graphify                          # запустити в поточному каталозі
-/graphify ./raw                    # запустити у конкретній папці
-/graphify ./raw --mode deep        # більш агресивне витягування зв'язків
-/graphify ./raw --update           # повторно витягнути лише змінені файли
-/graphify ./raw --directed         # зберегти напрямок ребер
-/graphify ./raw --cluster-only     # повторна кластеризація існуючого графу
-/graphify ./raw --no-viz           # пропустити HTML-візуалізацію
-/graphify ./raw --obsidian         # згенерувати сховище Obsidian
-/graphify ./raw --wiki             # побудувати markdown-вікі для обходу агентами
-/graphify ./raw --svg              # експортувати graph.svg
-/graphify ./raw --graphml          # експортувати для Gephi / yEd
-/graphify ./raw --neo4j            # згенерувати cypher.txt для Neo4j
-/graphify ./raw --neo4j-push bolt://localhost:7687
-/graphify ./raw --watch            # автосинхронізація при зміні файлів
-/graphify ./raw --mcp              # запустити MCP stdio-сервер
+/sprawl                          # запустити в поточному каталозі
+/sprawl ./raw                    # запустити у конкретній папці
+/sprawl ./raw --mode deep        # більш агресивне витягування зв'язків
+/sprawl ./raw --update           # повторно витягнути лише змінені файли
+/sprawl ./raw --directed         # зберегти напрямок ребер
+/sprawl ./raw --cluster-only     # повторна кластеризація існуючого графу
+/sprawl ./raw --no-viz           # пропустити HTML-візуалізацію
+/sprawl ./raw --obsidian         # згенерувати сховище Obsidian
+/sprawl ./raw --wiki             # побудувати markdown-вікі для обходу агентами
+/sprawl ./raw --svg              # експортувати graph.svg
+/sprawl ./raw --graphml          # експортувати для Gephi / yEd
+/sprawl ./raw --neo4j            # згенерувати cypher.txt для Neo4j
+/sprawl ./raw --neo4j-push bolt://localhost:7687
+/sprawl ./raw --watch            # автосинхронізація при зміні файлів
+/sprawl ./raw --mcp              # запустити MCP stdio-сервер
 
-/graphify add https://arxiv.org/abs/1706.03762
-/graphify add <video-url>
-/graphify add https://... --author "Name" --contributor "Name"
+/sprawl add https://arxiv.org/abs/1706.03762
+/sprawl add <video-url>
+/sprawl add https://... --author "Name" --contributor "Name"
 
-/graphify query "що пов'язує attention з optimizer?"
-/graphify query "..." --dfs --budget 1500
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl query "що пов'язує attention з optimizer?"
+/sprawl query "..." --dfs --budget 1500
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-graphify uninstall                 # видалити з усіх платформ одразу
-graphify uninstall --purge         # також видалити graphify-out/
-graphify uninstall --project --platform codex  # видалити лише файли проектного встановлення
+sprawl uninstall                 # видалити з усіх платформ одразу
+sprawl uninstall --purge         # також видалити sprawl-out/
+sprawl uninstall --project --platform codex  # видалити лише файли проектного встановлення
 
-graphify hook install              # хуки post-commit + post-checkout
-graphify hook uninstall
-graphify hook status
+sprawl hook install              # хуки post-commit + post-checkout
+sprawl hook uninstall
+sprawl hook status
 
-graphify claude install / uninstall
-graphify codex install / uninstall
-graphify opencode install
-graphify cursor install / uninstall
-graphify gemini install / uninstall
-graphify copilot install / uninstall
-graphify aider install / uninstall
-graphify claw install / uninstall
-graphify droid install / uninstall
-graphify trae install / uninstall
-graphify trae-cn install / uninstall
-graphify hermes install / uninstall
-graphify kiro install / uninstall
-graphify antigravity install / uninstall
+sprawl claude install / uninstall
+sprawl codex install / uninstall
+sprawl opencode install
+sprawl cursor install / uninstall
+sprawl gemini install / uninstall
+sprawl copilot install / uninstall
+sprawl aider install / uninstall
+sprawl claw install / uninstall
+sprawl droid install / uninstall
+sprawl trae install / uninstall
+sprawl trae-cn install / uninstall
+sprawl hermes install / uninstall
+sprawl kiro install / uninstall
+sprawl antigravity install / uninstall
 
-graphify extract ./docs                        # headless LLM-витягування для CI (без IDE)
-graphify extract ./docs --backend gemini       # явний backend: gemini, kimi, claude, openai, deepseek, ollama, bedrock або claude-cli
-graphify extract ./docs --backend gemini --model gemini-3.1-pro-preview
-graphify extract ./docs --backend ollama       # локальний Ollama (встановіть OLLAMA_BASE_URL / OLLAMA_MODEL) — без API-ключа для loopback
-OPENAI_BASE_URL=http://localhost:8080/v1 OPENAI_MODEL=my-model graphify extract ./docs --backend openai   # будь-який OpenAI-сумісний сервер (llama.cpp, vLLM, LM Studio)
-ANTHROPIC_BASE_URL=http://localhost:4000 ANTHROPIC_MODEL=my-model graphify extract ./docs --backend claude   # будь-який Anthropic-сумісний endpoint (LiteLLM proxy, шлюзи)
-GRAPHIFY_OLLAMA_NUM_CTX=32768 graphify extract ./docs --backend ollama   # перевизначити KV-кеш вікно (автоматично за замовчуванням)
-GRAPHIFY_OLLAMA_KEEP_ALIVE=0 graphify extract ./docs --backend ollama    # вивантажити модель після кожного шматка (економить VRAM на малих GPU)
-graphify extract ./docs --backend bedrock      # AWS Bedrock через IAM — без API-ключа, використовує ланцюг облікових даних AWS
-graphify extract ./docs --backend claude-cli   # маршрутизація через Claude Code CLI — без API-ключа, використовує вашу підписку Claude
-graphify extract ./docs --max-workers 16       # паралелізм AST (також GRAPHIFY_MAX_WORKERS)
-graphify extract ./docs --token-budget 30000   # менші семантичні шматки для локальних/малих моделей
-graphify extract ./docs --max-concurrency 2    # менше паралельних LLM-викликів (корисно для локального виводу)
-graphify extract ./docs --api-timeout 900      # довший HTTP тайм-аут для повільних локальних моделей (типово 600с)
-graphify extract ./docs --google-workspace     # експортувати .gdoc/.gsheet/.gslides через gws перед витягуванням
-graphify extract ./docs --no-cluster           # лише сире витягування, пропустити кластеризацію
-graphify extract ./docs --force                # перезаписати graph.json навіть якщо новий граф має менше вузлів (використовуйте після рефакторингу або для очищення фантомних дублікатів)
-graphify extract ./docs --dedup-llm            # LLM-арбітр для неоднозначних пар сутностей (використовує той самий API-ключ)
-graphify extract ./docs --global --as myrepo   # витягнути і зареєструвати в крос-проектний глобальний граф
-GRAPHIFY_MAX_OUTPUT_TOKENS=32768 graphify extract ./docs --backend claude  # підвищити ліміт виводу для щільних корпусів
+sprawl extract ./docs                        # headless LLM-витягування для CI (без IDE)
+sprawl extract ./docs --backend gemini       # явний backend: gemini, kimi, claude, openai, deepseek, ollama, bedrock або claude-cli
+sprawl extract ./docs --backend gemini --model gemini-3.1-pro-preview
+sprawl extract ./docs --backend ollama       # локальний Ollama (встановіть OLLAMA_BASE_URL / OLLAMA_MODEL) — без API-ключа для loopback
+OPENAI_BASE_URL=http://localhost:8080/v1 OPENAI_MODEL=my-model sprawl extract ./docs --backend openai   # будь-який OpenAI-сумісний сервер (llama.cpp, vLLM, LM Studio)
+ANTHROPIC_BASE_URL=http://localhost:4000 ANTHROPIC_MODEL=my-model sprawl extract ./docs --backend claude   # будь-який Anthropic-сумісний endpoint (LiteLLM proxy, шлюзи)
+SPRAWL_OLLAMA_NUM_CTX=32768 sprawl extract ./docs --backend ollama   # перевизначити KV-кеш вікно (автоматично за замовчуванням)
+SPRAWL_OLLAMA_KEEP_ALIVE=0 sprawl extract ./docs --backend ollama    # вивантажити модель після кожного шматка (економить VRAM на малих GPU)
+sprawl extract ./docs --backend bedrock      # AWS Bedrock через IAM — без API-ключа, використовує ланцюг облікових даних AWS
+sprawl extract ./docs --backend claude-cli   # маршрутизація через Claude Code CLI — без API-ключа, використовує вашу підписку Claude
+sprawl extract ./docs --max-workers 16       # паралелізм AST (також SPRAWL_MAX_WORKERS)
+sprawl extract ./docs --token-budget 30000   # менші семантичні шматки для локальних/малих моделей
+sprawl extract ./docs --max-concurrency 2    # менше паралельних LLM-викликів (корисно для локального виводу)
+sprawl extract ./docs --api-timeout 900      # довший HTTP тайм-аут для повільних локальних моделей (типово 600с)
+sprawl extract ./docs --google-workspace     # експортувати .gdoc/.gsheet/.gslides через gws перед витягуванням
+sprawl extract ./docs --no-cluster           # лише сире витягування, пропустити кластеризацію
+sprawl extract ./docs --force                # перезаписати graph.json навіть якщо новий граф має менше вузлів (використовуйте після рефакторингу або для очищення фантомних дублікатів)
+sprawl extract ./docs --dedup-llm            # LLM-арбітр для неоднозначних пар сутностей (використовує той самий API-ключ)
+sprawl extract ./docs --global --as myrepo   # витягнути і зареєструвати в крос-проектний глобальний граф
+SPRAWL_MAX_OUTPUT_TOKENS=32768 sprawl extract ./docs --backend claude  # підвищити ліміт виводу для щільних корпусів
 
-graphify export callflow-html                       # graphify-out/<project>-callflow.html
-graphify export callflow-html --max-sections 8      # обмежити кількість згенерованих секцій архітектури
-graphify export callflow-html --output docs/arch.html
-graphify export callflow-html ./some-repo/graphify-out
+sprawl export callflow-html                       # sprawl-out/<project>-callflow.html
+sprawl export callflow-html --max-sections 8      # обмежити кількість згенерованих секцій архітектури
+sprawl export callflow-html --output docs/arch.html
+sprawl export callflow-html ./some-repo/sprawl-out
 
-graphify global add graphify-out/graph.json myrepo   # зареєструвати граф проекту в ~/.graphify/global.json
-graphify global remove myrepo                         # видалити проект з глобального графу
-graphify global list                                  # показати всі зареєстровані репо + кількість вузлів/ребер
-graphify global path                                  # вивести шлях до файлу глобального графу
+sprawl global add sprawl-out/graph.json myrepo   # зареєструвати граф проекту в ~/.sprawl/global.json
+sprawl global remove myrepo                         # видалити проект з глобального графу
+sprawl global list                                  # показати всі зареєстровані репо + кількість вузлів/ребер
+sprawl global path                                  # вивести шлях до файлу глобального графу
 
-graphify prs                              # дашборд PR: CI, рев’ю, worktree, вплив на граф
-graphify prs 42                           # детальний огляд PR #42
-graphify prs --triage                     # AI ранжування пріоритизації (автоматично визначає бекенд з середовища)
-graphify prs --worktrees                  # worktree → гілка → PR зіставлення
-graphify prs --conflicts                  # PR-и, що ділять спільні графові спільноти (ризик порядку злиття)
-graphify prs --base main                  # фільтр PR-ів за цільовою базовою гілкою
-graphify prs --repo owner/repo            # запустити для іншого GitHub-репо
-GRAPHIFY_TRIAGE_BACKEND=kimi graphify prs --triage   # використовувати конкретний backend для triage
+sprawl prs                              # дашборд PR: CI, рев’ю, worktree, вплив на граф
+sprawl prs 42                           # детальний огляд PR #42
+sprawl prs --triage                     # AI ранжування пріоритизації (автоматично визначає бекенд з середовища)
+sprawl prs --worktrees                  # worktree → гілка → PR зіставлення
+sprawl prs --conflicts                  # PR-и, що ділять спільні графові спільноти (ризик порядку злиття)
+sprawl prs --base main                  # фільтр PR-ів за цільовою базовою гілкою
+sprawl prs --repo owner/repo            # запустити для іншого GitHub-репо
+SPRAWL_TRIAGE_BACKEND=kimi sprawl prs --triage   # використовувати конкретний backend для triage
 
-graphify clone https://github.com/karpathy/nanoGPT
-graphify merge-graphs a.json b.json --out merged.json
-graphify --version                                    # вивести встановлену версію
-graphify watch ./src
-graphify check-update ./src
-graphify update ./src
-graphify update ./src --no-cluster  # пропустити рекластеризацію, записати лише сирий AST граф
-graphify update ./src --force       # перезаписати навіть якщо новий граф має менше вузлів
-graphify cluster-only ./my-project
-graphify cluster-only ./my-project --graph path/to/graph.json  # власне розташування графу
-graphify cluster-only ./my-project --resolution 1.5            # більше, менших спільнот
-graphify cluster-only ./my-project --exclude-hubs 99           # виключити вузли p99 ступеня з розбиття
+sprawl clone https://github.com/karpathy/nanoGPT
+sprawl merge-graphs a.json b.json --out merged.json
+sprawl --version                                    # вивести встановлену версію
+sprawl watch ./src
+sprawl check-update ./src
+sprawl update ./src
+sprawl update ./src --no-cluster  # пропустити рекластеризацію, записати лише сирий AST граф
+sprawl update ./src --force       # перезаписати навіть якщо новий граф має менше вузлів
+sprawl cluster-only ./my-project
+sprawl cluster-only ./my-project --graph path/to/graph.json  # власне розташування графу
+sprawl cluster-only ./my-project --resolution 1.5            # більше, менших спільнот
+sprawl cluster-only ./my-project --exclude-hubs 99           # виключити вузли p99 ступеня з розбиття
 ```
 
 ---
@@ -527,9 +527,9 @@ graphify cluster-only ./my-project --exclude-hubs 99           # виключи�
 
 ---
 
-## Побудовано на graphify — Penpax
+## Побудовано на sprawl — Penpax
 
-[**Penpax**](https://graphify.com) — це завжди активний шар поверх graphify, він застосовує той самий графовий підхід до всього робочого життя: зустрічей, історії браузера, email-ів, файлів і коду, постійно оновлюючись у фоновому режимі.
+[**Penpax**](https://graphify.com) — це завжди активний шар поверх sprawl, він застосовує той самий графовий підхід до всього робочого життя: зустрічей, історії браузера, email-ів, файлів і коду, постійно оновлюючись у фоновому режимі.
 
 Створений для людей, чия робота розкидана по сотнях розмов і документів, які неможливо повністю відтворити. Без хмари, повністю на пристрої.
 
@@ -546,7 +546,7 @@ graphify cluster-only ./my-project --exclude-hubs 99           # виключи�
 
 ```bash
 git clone https://github.com/safishamsi/graphify.git
-cd graphify
+cd sprawl
 git checkout v8                        # гілка активної розробки
 
 # Створіть віртуальне середовище (потрібен Python 3.10+):
@@ -559,8 +559,8 @@ pip install -e ".[all]"
 
 Перевірте редаговане встановлення:
 ```bash
-graphify --version
-python -c "import graphify; print(graphify.__file__)"
+sprawl --version
+python -c "import sprawl; print(sprawl.__file__)"
 ```
 
 ### Запуск тестів
@@ -583,9 +583,9 @@ pytest tests/ -q -k "python"           # фільтрація за назвою
 
 ### Що варто додати
 
-Найкорисніший внесок — це **опрацьовані приклади**. Запустіть `/graphify` на реальному корпусі, збережіть результат у `worked/{slug}/`, напишіть чесний `review.md` про те, що граф зробив правильно і неправильно, і відкрийте PR.
+Найкорисніший внесок — це **опрацьовані приклади**. Запустіть `/sprawl` на реальному корпусі, збережіть результат у `worked/{slug}/`, напишіть чесний `review.md` про те, що граф зробив правильно і неправильно, і відкрийте PR.
 
-**Помилки витягування** — відкрийте issue з вхідним файлом, записом кешу (`graphify-out/cache/`) і тим, що було пропущено або неправильно.
+**Помилки витягування** — відкрийте issue з вхідним файлом, записом кешу (`sprawl-out/cache/`) і тим, що було пропущено або неправильно.
 
 Дивіться [ARCHITECTURE.md](../../ARCHITECTURE.md) щодо відповідальностей модулів і того, як додати мову.
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://graphify.com"><img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Graphify"/></a>
+  <a href="https://graphify.com"><img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Sprawl"/></a>
 </p>
 
 <p align="center">
@@ -26,14 +26,14 @@
 
 <div dir="rtl">
 
-הקלידו `‎/graphify` בעוזר ה-AI לכתיבת קוד שלכם, והוא ימפה את הפרויקט כולו — קוד, מסמכים, קובצי PDF, תמונות, סרטונים — לגרף ידע שאפשר לשאול עליו שאלות, במקום לחפש בקבצים עם grep.
+הקלידו `‎/sprawl` בעוזר ה-AI לכתיבת קוד שלכם, והוא ימפה את הפרויקט כולו — קוד, מסמכים, קובצי PDF, תמונות, סרטונים — לגרף ידע שאפשר לשאול עליו שאלות, במקום לחפש בקבצים עם grep.
 
 עובד ב-Claude Code, Codex, OpenCode, Kilo Code, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, Amp, OpenClaw, Factory Droid, Trae, Hermes, Kimi Code, Kiro, Pi, Devin CLI ו-Google Antigravity.
 
 </div>
 
 ```
-/graphify .
+/sprawl .
 ```
 
 <div dir="rtl">
@@ -43,7 +43,7 @@
 </div>
 
 ```
-graphify-out/
+sprawl-out/
 ├── graph.html       נפתח בכל דפדפן — לחיצה על צמתים, סינון, חיפוש
 ├── GRAPH_REPORT.md  עיקרי הדברים: מושגי מפתח, קשרים מפתיעים, שאלות מוצעות
 └── graph.json       הגרף המלא — אפשר לשאול עליו בכל רגע בלי לקרוא שוב את הקבצים
@@ -56,7 +56,7 @@ graphify-out/
 </div>
 
 ```bash
-graphify export callflow-html
+sprawl export callflow-html
 ```
 
 ---
@@ -107,19 +107,19 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## התקנה
 
-> **החבילה הרשמית:** חבילת ה-PyPI היא `graphifyy` (עם y כפולה). חבילות `graphify*` אחרות ב-PyPI אינן קשורות לפרויקט. פקודת ה-CLI היא עדיין `graphify`.
+> **החבילה הרשמית:** חבילת ה-PyPI היא `sprawl` (עם y כפולה). חבילות `sprawl*` אחרות ב-PyPI אינן קשורות לפרויקט. פקודת ה-CLI היא עדיין `sprawl`.
 
 **שלב 1 — התקנת החבילה:**
 
 </div>
 
 ```bash
-# מומלץ (סביבה מבודדת; אם הפקודה 'graphify' לא נמצאת אחר כך, הריצו: uv tool update-shell):
-uv tool install graphifyy
+# מומלץ (סביבה מבודדת; אם הפקודה 'sprawl' לא נמצאת אחר כך, הריצו: uv tool update-shell):
+uv tool install sprawl
 
 # חלופות:
-pipx install graphifyy
-pip install graphifyy  # עשוי לדרוש הגדרת PATH — ראו הערה בהמשך
+pipx install sprawl
+pip install sprawl  # עשוי לדרוש הגדרת PATH — ראו הערה בהמשך
 ```
 
 <div dir="rtl">
@@ -129,69 +129,69 @@ pip install graphifyy  # עשוי לדרוש הגדרת PATH — ראו הערה
 </div>
 
 ```bash
-graphify install
+sprawl install
 ```
 
 <div dir="rtl">
 
-זהו. פתחו את עוזר ה-AI והקלידו `‎/graphify .`
+זהו. פתחו את עוזר ה-AI והקלידו `‎/sprawl .`
 
 כדי להתקין את המיומנות בתוך המאגר הנוכחי במקום בפרופיל המשתמש, הוסיפו `--project`:
 
 </div>
 
 ```bash
-graphify install --project
-graphify install --project --platform codex
+sprawl install --project
+sprawl install --project --platform codex
 ```
 
 <div dir="rtl">
 
-התקנה ברמת הפרויקט כותבת לתוך התיקייה הנוכחית, למשל `.claude/skills/graphify/SKILL.md` או `.agents/skills/graphify/SKILL.md` (בתוספת תיקיית `references/` שהמיומנות טוענת לפי הצורך), ומדפיסה רמז `git add` לקבצים שאפשר לבצע להם commit. פקודות פר-פלטפורמה שתומכות בהתקנה ברמת הפרויקט מקבלות את אותו דגל, למשל `graphify claude install --project` או `graphify codex install --project`.
+התקנה ברמת הפרויקט כותבת לתוך התיקייה הנוכחית, למשל `.claude/skills/sprawl/SKILL.md` או `.agents/skills/sprawl/SKILL.md` (בתוספת תיקיית `references/` שהמיומנות טוענת לפי הצורך), ומדפיסה רמז `git add` לקבצים שאפשר לבצע להם commit. פקודות פר-פלטפורמה שתומכות בהתקנה ברמת הפרויקט מקבלות את אותו דגל, למשל `sprawl claude install --project` או `sprawl codex install --project`.
 
-> **הערת PowerShell:** השתמשו ב-`graphify .` ולא ב-`‎/graphify .` — הלוכסן המוביל הוא מפריד נתיבים ב-PowerShell.
+> **הערת PowerShell:** השתמשו ב-`sprawl .` ולא ב-`‎/sprawl .` — הלוכסן המוביל הוא מפריד נתיבים ב-PowerShell.
 
-> **‏`graphify: command not found`?** ‏`uv tool install` / `pipx install` מציבים את פקודת `graphify` בתיקיית הכלים שלהם (`~/.local/bin`). אם המעטפת (shell) לא מוצאת אותה מיד אחרי ההתקנה — נפוץ בהתקנת macOS + zsh טרייה — התיקייה הזו עדיין לא ב-`PATH`: הריצו `uv tool update-shell` (או `pipx ensurepath`) ופתחו טרמינל חדש. עם `pip` רגיל, הוסיפו את `~/.local/bin` (בלינוקס) או `~/Library/Python/3.x/bin` (במק) ל-PATH, או הריצו `python -m graphify`.
+> **‏`sprawl: command not found`?** ‏`uv tool install` / `pipx install` מציבים את פקודת `sprawl` בתיקיית הכלים שלהם (`~/.local/bin`). אם המעטפת (shell) לא מוצאת אותה מיד אחרי ההתקנה — נפוץ בהתקנת macOS + zsh טרייה — התיקייה הזו עדיין לא ב-`PATH`: הריצו `uv tool update-shell` (או `pipx ensurepath`) ופתחו טרמינל חדש. עם `pip` רגיל, הוסיפו את `~/.local/bin` (בלינוקס) או `~/Library/Python/3.x/bin` (במק) ל-PATH, או הריצו `python -m sprawl`.
 
-> **מריצים עם `uvx` / `uv tool run` בלי להתקין?** ציינו את שם החבילה, לא את שם הפקודה: `uvx --from graphifyy graphify install`. ‏`uvx graphify …` רגיל נכשל (`No solution found … no versions of graphify`) כי `uv tool run` קורא את המילה הראשונה כשם *חבילה*, והחבילה היא `graphifyy` — פקודת `graphify` נמצאת בתוכה.
+> **מריצים עם `uvx` / `uv tool run` בלי להתקין?** ציינו את שם החבילה, לא את שם הפקודה: `uvx --from sprawl sprawl install`. ‏`uvx sprawl …` רגיל נכשל (`No solution found … no versions of sprawl`) כי `uv tool run` קורא את המילה הראשונה כשם *חבילה*, והחבילה היא `sprawl` — פקודת `sprawl` נמצאת בתוכה.
 
-> **הימנעו מ-`pip install` במק/Windows** אם אפשר. המיומנות מאתרת את Python בזמן ריצה מתוך `graphify-out/.graphify_python`; אם הוא מצביע על סביבה שונה מזו שבה `pip` התקין את החבילה, תקבלו `ModuleNotFoundError: No module named 'graphify'`. ‏`uv tool install` ו-`pipx install` מבודדים את החבילה בסביבה משלהם ונמנעים מהבעיה לחלוטין.
+> **הימנעו מ-`pip install` במק/Windows** אם אפשר. המיומנות מאתרת את Python בזמן ריצה מתוך `sprawl-out/.sprawl_python`; אם הוא מצביע על סביבה שונה מזו שבה `pip` התקין את החבילה, תקבלו `ModuleNotFoundError: No module named 'sprawl'`. ‏`uv tool install` ו-`pipx install` מבודדים את החבילה בסביבה משלהם ונמנעים מהבעיה לחלוטין.
 
-> **הוקים של Git עם uv tool / pipx:** ‏`graphify hook install` מטמיע את נתיב המפרש הנוכחי ישירות בסקריפטי ההוק בזמן ההתקנה, כך שהוק ה-post-commit יופעל כראוי גם בלקוחות Git גרפיים וב-CI שבהם `~/.local/bin` אינו ב-PATH. אם התקנתם מחדש או שדרגתם את graphify, הריצו שוב `graphify hook install` כדי לרענן את הנתיב המוטמע.
+> **הוקים של Git עם uv tool / pipx:** ‏`sprawl hook install` מטמיע את נתיב המפרש הנוכחי ישירות בסקריפטי ההוק בזמן ההתקנה, כך שהוק ה-post-commit יופעל כראוי גם בלקוחות Git גרפיים וב-CI שבהם `~/.local/bin` אינו ב-PATH. אם התקנתם מחדש או שדרגתם את sprawl, הריצו שוב `sprawl hook install` כדי לרענן את הנתיב המוטמע.
 
 ### בחרו את הפלטפורמה שלכם
 
 | פלטפורמה | פקודת התקנה |
 |----------|----------------|
-| Claude Code (לינוקס/מק) | `graphify install` |
-| Claude Code (Windows) | `graphify install` (זיהוי אוטומטי) או `graphify install --platform windows` |
-| CodeBuddy | `graphify install --platform codebuddy` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| Kilo Code | `graphify install --platform kilo` |
-| GitHub Copilot CLI | `graphify install --platform copilot` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify install --platform aider` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Trae CN | `graphify install --platform trae-cn` |
-| Gemini CLI | `graphify install --platform gemini` |
-| Hermes | `graphify install --platform hermes` |
-| Kimi Code | `graphify install --platform kimi` |
-| Amp | `graphify amp install` |
-| Agent Skills (חוצה-פלטפורמות) | `graphify install --platform agents` (כינוי: `--platform skills`) |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Pi coding agent | `graphify install --platform pi` |
-| Cursor | `graphify cursor install` |
-| Devin CLI | `graphify devin install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code (לינוקס/מק) | `sprawl install` |
+| Claude Code (Windows) | `sprawl install` (זיהוי אוטומטי) או `sprawl install --platform windows` |
+| CodeBuddy | `sprawl install --platform codebuddy` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| Kilo Code | `sprawl install --platform kilo` |
+| GitHub Copilot CLI | `sprawl install --platform copilot` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl install --platform aider` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Trae CN | `sprawl install --platform trae-cn` |
+| Gemini CLI | `sprawl install --platform gemini` |
+| Hermes | `sprawl install --platform hermes` |
+| Kimi Code | `sprawl install --platform kimi` |
+| Amp | `sprawl amp install` |
+| Agent Skills (חוצה-פלטפורמות) | `sprawl install --platform agents` (כינוי: `--platform skills`) |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Pi coding agent | `sprawl install --platform pi` |
+| Cursor | `sprawl cursor install` |
+| Devin CLI | `sprawl devin install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 משתמשי Codex צריכים גם `multi_agent = true` תחת `[features]` בקובץ `~/.codex/config.toml` לצורך חילוץ מקבילי. CodeBuddy משתמש באותו מנגנון Agent tool והוק PreToolUse כמו Claude Code. ‏Factory Droid משתמש בכלי `Task` לשיגור תת-סוכנים במקביל. OpenClaw ו-Aider משתמשים בחילוץ טורי (תמיכה בסוכנים מקביליים עדיין מוקדמת בפלטפורמות אלו). Trae משתמש ב-Agent tool לשיגור תת-סוכנים במקביל ו**אינו** תומך בהוקים מסוג PreToolUse — ‏AGENTS.md הוא המנגנון הקבוע שם.
 
-`--platform agents` (כינוי: `--platform skills`) מכוון למיקומים הגנריים חוצי-הפלטפורמות של [Agent-Skills](https://github.com/anthropics/skills): ‏`~/.agents/skills/` הגלובלי של המשתמש (נקרא על ידי `npx skills` ומסגרות תואמות-מפרט) בהתקנה גלובלית, ו-`./.agents/skills/` בהתקנת פרויקט (`--project`). ‏`graphify install` החשוף נשאר חד-פלטפורמי (Claude Code) בכוונה — השתמשו בפלטפורמת `agents` כשתרצו שהמיומנות תהיה זמינה לכל מסגרת שקוראת `.agents/skills`.
+`--platform agents` (כינוי: `--platform skills`) מכוון למיקומים הגנריים חוצי-הפלטפורמות של [Agent-Skills](https://github.com/anthropics/skills): ‏`~/.agents/skills/` הגלובלי של המשתמש (נקרא על ידי `npx skills` ומסגרות תואמות-מפרט) בהתקנה גלובלית, ו-`./.agents/skills/` בהתקנת פרויקט (`--project`). ‏`sprawl install` החשוף נשאר חד-פלטפורמי (Claude Code) בכוונה — השתמשו בפלטפורמת `agents` כשתרצו שהמיומנות תהיה זמינה לכל מסגרת שקוראת `.agents/skills`.
 
-> Codex משתמש ב-`‎$graphify` במקום `‎/graphify`.
+> Codex משתמש ב-`‎$sprawl` במקום `‎/sprawl`.
 
 ### תוספים אופציונליים
 
@@ -199,27 +199,27 @@ graphify install --project --platform codex
 
 | תוסף | מה הוא מוסיף | התקנה |
 |---|---|---|
-| `pdf` | חילוץ PDF | `uv tool install "graphifyy[pdf]"` |
-| `office` | תמיכה ב-`.docx` ו-`.xlsx` | `uv tool install "graphifyy[office]"` |
-| `google` | רינדור Google Sheets | `uv tool install "graphifyy[google]"` |
-| `video` | תמלול וידאו/אודיו (faster-whisper + yt-dlp) | `uv tool install "graphifyy[video]"` |
-| `mcp` | שרת MCP stdio | `uv tool install "graphifyy[mcp]"` |
-| `neo4j` | דחיפה ל-Neo4j | `uv tool install "graphifyy[neo4j]"` |
-| `falkordb` | דחיפה ל-FalkorDB | `uv tool install "graphifyy[falkordb]"` |
-| `svg` | ייצוא גרף ל-SVG | `uv tool install "graphifyy[svg]"` |
-| `leiden` | זיהוי קהילות Leiden ‏(Python < 3.13 בלבד) | `uv tool install "graphifyy[leiden]"` |
-| `ollama` | הרצה מקומית עם Ollama | `uv tool install "graphifyy[ollama]"` |
-| `openai` | OpenAI / ממשקי API תואמי-OpenAI | `uv tool install "graphifyy[openai]"` |
-| `gemini` | Google Gemini API | `uv tool install "graphifyy[gemini]"` |
-| `anthropic` | Anthropic Claude API ‏(`--backend claude`, משתמש ב-`ANTHROPIC_API_KEY`) | `uv tool install "graphifyy[anthropic]"` |
-| `bedrock` | AWS Bedrock (משתמש ב-IAM, ללא מפתח API) | `uv tool install "graphifyy[bedrock]"` |
-| `azure` | Azure OpenAI Service ‏(`--backend azure`, משתמש ב-`AZURE_OPENAI_API_KEY` + ‏`AZURE_OPENAI_ENDPOINT`) | `uv tool install "graphifyy[openai]"` |
-| `sql` | חילוץ סכמות SQL | `uv tool install "graphifyy[sql]"` |
-| `postgres` | אינטרוספקציה של PostgreSQL חי (`--postgres DSN`) | `uv tool install "graphifyy[postgres]"` |
-| `dm` | חילוץ AST של BYOND DreamMaker ‏`.dm`/`.dme` (עשוי לדרוש קומפיילר C + ‏`python3-dev` אם אין wheel מתאים לפלטפורמה) | `uv tool install "graphifyy[dm]"` |
-| `terraform` | חילוץ AST של Terraform / HCL ‏`.tf`/`.tfvars`/`.hcl` | `uv tool install "graphifyy[terraform]"` |
-| `chinese` | פילוח שאילתות בסינית (jieba) | `uv tool install "graphifyy[chinese]"` |
-| `all` | כל מה שלמעלה | `uv tool install "graphifyy[all]"` |
+| `pdf` | חילוץ PDF | `uv tool install "sprawl[pdf]"` |
+| `office` | תמיכה ב-`.docx` ו-`.xlsx` | `uv tool install "sprawl[office]"` |
+| `google` | רינדור Google Sheets | `uv tool install "sprawl[google]"` |
+| `video` | תמלול וידאו/אודיו (faster-whisper + yt-dlp) | `uv tool install "sprawl[video]"` |
+| `mcp` | שרת MCP stdio | `uv tool install "sprawl[mcp]"` |
+| `neo4j` | דחיפה ל-Neo4j | `uv tool install "sprawl[neo4j]"` |
+| `falkordb` | דחיפה ל-FalkorDB | `uv tool install "sprawl[falkordb]"` |
+| `svg` | ייצוא גרף ל-SVG | `uv tool install "sprawl[svg]"` |
+| `leiden` | זיהוי קהילות Leiden ‏(Python < 3.13 בלבד) | `uv tool install "sprawl[leiden]"` |
+| `ollama` | הרצה מקומית עם Ollama | `uv tool install "sprawl[ollama]"` |
+| `openai` | OpenAI / ממשקי API תואמי-OpenAI | `uv tool install "sprawl[openai]"` |
+| `gemini` | Google Gemini API | `uv tool install "sprawl[gemini]"` |
+| `anthropic` | Anthropic Claude API ‏(`--backend claude`, משתמש ב-`ANTHROPIC_API_KEY`) | `uv tool install "sprawl[anthropic]"` |
+| `bedrock` | AWS Bedrock (משתמש ב-IAM, ללא מפתח API) | `uv tool install "sprawl[bedrock]"` |
+| `azure` | Azure OpenAI Service ‏(`--backend azure`, משתמש ב-`AZURE_OPENAI_API_KEY` + ‏`AZURE_OPENAI_ENDPOINT`) | `uv tool install "sprawl[openai]"` |
+| `sql` | חילוץ סכמות SQL | `uv tool install "sprawl[sql]"` |
+| `postgres` | אינטרוספקציה של PostgreSQL חי (`--postgres DSN`) | `uv tool install "sprawl[postgres]"` |
+| `dm` | חילוץ AST של BYOND DreamMaker ‏`.dm`/`.dme` (עשוי לדרוש קומפיילר C + ‏`python3-dev` אם אין wheel מתאים לפלטפורמה) | `uv tool install "sprawl[dm]"` |
+| `terraform` | חילוץ AST של Terraform / HCL ‏`.tf`/`.tfvars`/`.hcl` | `uv tool install "sprawl[terraform]"` |
+| `chinese` | פילוח שאילתות בסינית (jieba) | `uv tool install "sprawl[chinese]"` |
+| `all` | כל מה שלמעלה | `uv tool install "sprawl[all]"` |
 
 ---
 
@@ -229,42 +229,42 @@ graphify install --project --platform codex
 
 | פלטפורמה | פקודה |
 |----------|---------|
-| Claude Code | `graphify claude install` |
-| CodeBuddy | `graphify codebuddy install` |
-| Codex | `graphify codex install` |
-| OpenCode | `graphify opencode install` |
-| Kilo Code | `graphify kilo install` |
-| GitHub Copilot CLI | `graphify copilot install` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify aider install` |
-| OpenClaw | `graphify claw install` |
-| Factory Droid | `graphify droid install` |
-| Trae | `graphify trae install` |
-| Trae CN | `graphify trae-cn install` |
-| Cursor | `graphify cursor install` |
-| Gemini CLI | `graphify gemini install` |
-| Hermes | `graphify hermes install` |
-| Kimi Code | `graphify install --platform kimi` |
-| Amp | `graphify amp install` |
-| Agent Skills (חוצה-פלטפורמות) | `graphify agents install` (כינוי: `graphify skills install`) |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Pi coding agent | `graphify pi install` |
-| Devin CLI | `graphify devin install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code | `sprawl claude install` |
+| CodeBuddy | `sprawl codebuddy install` |
+| Codex | `sprawl codex install` |
+| OpenCode | `sprawl opencode install` |
+| Kilo Code | `sprawl kilo install` |
+| GitHub Copilot CLI | `sprawl copilot install` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl aider install` |
+| OpenClaw | `sprawl claw install` |
+| Factory Droid | `sprawl droid install` |
+| Trae | `sprawl trae install` |
+| Trae CN | `sprawl trae-cn install` |
+| Cursor | `sprawl cursor install` |
+| Gemini CLI | `sprawl gemini install` |
+| Hermes | `sprawl hermes install` |
+| Kimi Code | `sprawl install --platform kimi` |
+| Amp | `sprawl amp install` |
+| Agent Skills (חוצה-פלטפורמות) | `sprawl agents install` (כינוי: `sprawl skills install`) |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Pi coding agent | `sprawl pi install` |
+| Devin CLI | `sprawl devin install` |
+| Google Antigravity | `sprawl antigravity install` |
 
-הפקודה כותבת קובץ תצורה קטן שמנחה את העוזר שלכם להתייעץ עם גרף הידע בשאלות על בסיס הקוד — ולהעדיף שאילתות ממוקדות כמו `graphify query "<שאלה>"` על פני קריאת הדוח המלא או grep על קבצים גולמיים. בפלטפורמות שתומכות בהוקים נושאי-מטען (Claude Code, ‏Gemini CLI), הוק מופעל אוטומטית לפני קריאות כלי בסגנון חיפוש (וב-Claude Code גם לפני קריאת קובצי מקור אחד-אחד דרך הכלים Read/Glob) ומכוון את העוזר לנתיב הגרף. באחרות (Codex, ‏OpenCode, ‏Cursor וכו'), קובצי ההנחיות הקבועים (`AGENTS.md`, ‏`.cursor/rules/` וכו') מספקים את אותה הנחיית "קודם הגרף". ‏`GRAPH_REPORT.md` עדיין זמין לסקירת ארכיטקטורה רחבה.
+הפקודה כותבת קובץ תצורה קטן שמנחה את העוזר שלכם להתייעץ עם גרף הידע בשאלות על בסיס הקוד — ולהעדיף שאילתות ממוקדות כמו `sprawl query "<שאלה>"` על פני קריאת הדוח המלא או grep על קבצים גולמיים. בפלטפורמות שתומכות בהוקים נושאי-מטען (Claude Code, ‏Gemini CLI), הוק מופעל אוטומטית לפני קריאות כלי בסגנון חיפוש (וב-Claude Code גם לפני קריאת קובצי מקור אחד-אחד דרך הכלים Read/Glob) ומכוון את העוזר לנתיב הגרף. באחרות (Codex, ‏OpenCode, ‏Cursor וכו'), קובצי ההנחיות הקבועים (`AGENTS.md`, ‏`.cursor/rules/` וכו') מספקים את אותה הנחיית "קודם הגרף". ‏`GRAPH_REPORT.md` עדיין זמין לסקירת ארכיטקטורה רחבה.
 
-**CodeBuddy** עושה את אותם שני דברים כמו Claude Code: כותב קטע `CODEBUDDY.md` שמנחה את CodeBuddy לקרוא את `graphify-out/GRAPH_REPORT.md` לפני מענה על שאלות ארכיטקטורה, ומתקין **הוקים מסוג PreToolUse** ‏(`.codebuddy/settings.json`) שמופעלים לפני פקודות חיפוש ב-Bash וקריאת קבצים, ומכוונים ל-`graphify query` במקום.
+**CodeBuddy** עושה את אותם שני דברים כמו Claude Code: כותב קטע `CODEBUDDY.md` שמנחה את CodeBuddy לקרוא את `sprawl-out/GRAPH_REPORT.md` לפני מענה על שאלות ארכיטקטורה, ומתקין **הוקים מסוג PreToolUse** ‏(`.codebuddy/settings.json`) שמופעלים לפני פקודות חיפוש ב-Bash וקריאת קבצים, ומכוונים ל-`sprawl query` במקום.
 
 **Codex** כותב ל-`AGENTS.md` וגם מתקין **הוק PreToolUse** ב-`.codex/hooks.json` שמופעל לפני כל קריאת כלי Bash — אותו מנגנון קבוע כמו ב-Claude Code.
 
-להסרת graphify מכל הפלטפורמות בבת אחת: `graphify uninstall` (הוסיפו `--purge` כדי למחוק גם את `graphify-out/`). או השתמשו בפקודה הפר-פלטפורמית (למשל `graphify claude uninstall`).
+להסרת sprawl מכל הפלטפורמות בבת אחת: `sprawl uninstall` (הוסיפו `--purge` כדי למחוק גם את `sprawl-out/`). או השתמשו בפקודה הפר-פלטפורמית (למשל `sprawl claude uninstall`).
 
 ---
 
-**Kilo Code** מתקין את מיומנות Graphify ל-`~/.config/kilo/skills/graphify/SKILL.md` ופקודת `‎/graphify` נטיבית ל-`~/.config/kilo/command/graphify.md`. ‏`graphify kilo install` כותב גם `AGENTS.md` וגם **תוסף `tool.execute.before` נטיבי** (`.kilo/plugins/graphify.js` + רישום ב-`.kilo/kilo.json` או `.kilo/kilo.jsonc`) כך ש-Kilo מקבל את אותה התנהגות תזכורת-גרף קבועה דרך תצורת `.kilo` נטיבית.
+**Kilo Code** מתקין את מיומנות Sprawl ל-`~/.config/kilo/skills/sprawl/SKILL.md` ופקודת `‎/sprawl` נטיבית ל-`~/.config/kilo/command/sprawl.md`. ‏`sprawl kilo install` כותב גם `AGENTS.md` וגם **תוסף `tool.execute.before` נטיבי** (`.kilo/plugins/sprawl.js` + רישום ב-`.kilo/kilo.json` או `.kilo/kilo.jsonc`) כך ש-Kilo מקבל את אותה התנהגות תזכורת-גרף קבועה דרך תצורת `.kilo` נטיבית.
 
-**Cursor** כותב `.cursor/rules/graphify.mdc` עם `alwaysApply: true` — ‏Cursor מכליל אותו בכל שיחה אוטומטית, ללא צורך בהוק.
+**Cursor** כותב `.cursor/rules/sprawl.mdc` עם `alwaysApply: true` — ‏Cursor מכליל אותו בכל שיחה אוטומטית, ללא צורך בהוק.
 
 ## מה יש בדוח
 
@@ -280,18 +280,18 @@ graphify install --project --platform codex
 
 | סוג | סיומות |
 |------|-----------|
-| קוד (36 דקדוקי tree-sitter) | `.py .ts .js .jsx .tsx .mjs .go .rs .java .c .cpp .h .hpp .cu .cuh .metal .rb .cs .kt .scala .php .swift .lua .luau .zig .ps1 .psm1 .ex .exs .m .mm .jl .vue .svelte .astro .groovy .gradle .dart .v .sv .svh .sql .f .f90 .f95 .f03 .f08 .pas .pp .dpr .dpk .lpr .inc .dfm .lfm .lpk .sh .bash .json .dm .dme .dmi .dmm .dmf .sln .slnx .csproj .fsproj .vbproj .xaml .razor .cshtml` ‏(`.dm`/`.dme` דורש `uv tool install graphifyy[dm]`; ‏CUDA ‏`.cu`/`.cuh` ו-Metal ‏`.metal` משתמשים בדקדוק C++) |
+| קוד (36 דקדוקי tree-sitter) | `.py .ts .js .jsx .tsx .mjs .go .rs .java .c .cpp .h .hpp .cu .cuh .metal .rb .cs .kt .scala .php .swift .lua .luau .zig .ps1 .psm1 .ex .exs .m .mm .jl .vue .svelte .astro .groovy .gradle .dart .v .sv .svh .sql .f .f90 .f95 .f03 .f08 .pas .pp .dpr .dpk .lpr .inc .dfm .lfm .lpk .sh .bash .json .dm .dme .dmi .dmm .dmf .sln .slnx .csproj .fsproj .vbproj .xaml .razor .cshtml` ‏(`.dm`/`.dme` דורש `uv tool install sprawl[dm]`; ‏CUDA ‏`.cu`/`.cuh` ו-Metal ‏`.metal` משתמשים בדקדוק C++) |
 | Salesforce Apex | `.cls .trigger` (מבוסס regex; מחלקות, ממשקים, enums, מתודות, טריגרים, קשתות SOQL/DML) |
-| Terraform / HCL | `.tf .tfvars .hcl` (דורש `uv tool install graphifyy[terraform]`) |
+| Terraform / HCL | `.tf .tfvars .hcl` (דורש `uv tool install sprawl[terraform]`) |
 | תצורות MCP | `.mcp.json` ‏`mcp.json` ‏`mcp_servers.json` ‏`claude_desktop_config.json` — מחלץ צומתי שרתים, הפניות לחבילות, דרישות משתני סביבה |
 | מניפסטים של חבילות | `apm.yml` ‏`pyproject.toml` ‏`go.mod` ‏`pom.xml` — צומת חבילה קנוני אחד לכל חבילה (לפי שם) בתוספת קשתות `depends_on`, כך שחבילה שמופנית מכמה מניפסטים היא מוקד (hub) יחיד |
 | מסמכים | `.md .mdx .qmd .html .txt .rst .yaml .yml` (קישורי markdown ‏`[text](./other.md)` ו-`[[wikilinks]]` הופכים לקשתות `references` בין מסמכים) |
-| Office | `.docx .xlsx` (דורש `uv tool install graphifyy[office]`) |
-| Google Workspace | `.gdoc .gsheet .gslides` ‏(opt-in; דורש אימות `gws` ו-`--google-workspace`; ‏Sheets דורש `uv tool install graphifyy[google]`) |
+| Office | `.docx .xlsx` (דורש `uv tool install sprawl[office]`) |
+| Google Workspace | `.gdoc .gsheet .gslides` ‏(opt-in; דורש אימות `gws` ו-`--google-workspace`; ‏Sheets דורש `uv tool install sprawl[google]`) |
 | PDF | `.pdf` |
 | תמונות | `.png .jpg .webp .gif` |
-| וידאו / אודיו | `.mp4 .mov .mp3 .wav` ועוד (דורש `uv tool install graphifyy[video]`) |
-| YouTube / כתובות URL | כל כתובת וידאו (דורש `uv tool install graphifyy[video]`) |
+| וידאו / אודיו | `.mp4 .mov .mp3 .wav` ועוד (דורש `uv tool install sprawl[video]`) |
+| YouTube / כתובות URL | כל כתובת וידאו (דורש `uv tool install sprawl[video]`) |
 
 קוד מחולץ מקומית ללא קריאות API ‏(AST באמצעות tree-sitter). כל השאר עובר דרך ה-API של מודל עוזר ה-AI שלכם.
 
@@ -300,14 +300,14 @@ graphify install --project --platform codex
 </div>
 
 ```bash
-uv tool install "graphifyy[google]"  # נדרש לרינדור טבלאות Google Sheets
+uv tool install "sprawl[google]"  # נדרש לרינדור טבלאות Google Sheets
 gws auth login -s drive
-graphify extract ./docs --google-workspace
+sprawl extract ./docs --google-workspace
 ```
 
 <div dir="rtl">
 
-אפשר גם להגדיר `GRAPHIFY_GOOGLE_WORKSPACE=1`. ‏graphify מייצא קיצורי דרך אל `graphify-out/converted/` כקובצי Markdown נלווים, ואז מחלץ אותם.
+אפשר גם להגדיר `SPRAWL_GOOGLE_WORKSPACE=1`. ‏sprawl מייצא קיצורי דרך אל `sprawl-out/converted/` כקובצי Markdown נלווים, ואז מחלץ אותם.
 
 ---
 
@@ -316,29 +316,29 @@ graphify extract ./docs --google-workspace
 </div>
 
 ```bash
-/graphify .                        # בניית גרף לתיקייה הנוכחית
-/graphify ./docs --update          # חילוץ מחדש של קבצים שהשתנו בלבד
-/graphify . --cluster-only         # הרצת אשכול מחדש בלי לחלץ מחדש
-/graphify . --cluster-only --resolution 1.5      # קהילות מפורטות יותר
-/graphify . --cluster-only --exclude-hubs 99     # הסתרת מוקדי-עזר מדירוג צומתי המפתח
-/graphify . --no-viz               # דילוג על ה-HTML, רק הדוח וה-JSON
-/graphify . --wiki                 # בניית ויקי markdown מהגרף
-graphify export callflow-html      # ‏HTML ארכיטקטורה/זרימת-קריאות ב-Mermaid (מתחדש אוטומטית בכל commit אם ההוק מותקן)
+/sprawl .                        # בניית גרף לתיקייה הנוכחית
+/sprawl ./docs --update          # חילוץ מחדש של קבצים שהשתנו בלבד
+/sprawl . --cluster-only         # הרצת אשכול מחדש בלי לחלץ מחדש
+/sprawl . --cluster-only --resolution 1.5      # קהילות מפורטות יותר
+/sprawl . --cluster-only --exclude-hubs 99     # הסתרת מוקדי-עזר מדירוג צומתי המפתח
+/sprawl . --no-viz               # דילוג על ה-HTML, רק הדוח וה-JSON
+/sprawl . --wiki                 # בניית ויקי markdown מהגרף
+sprawl export callflow-html      # ‏HTML ארכיטקטורה/זרימת-קריאות ב-Mermaid (מתחדש אוטומטית בכל commit אם ההוק מותקן)
 
-/graphify query "מה מחבר את האימות למסד הנתונים?"
-/graphify path "UserService" "DatabasePool"
-/graphify explain "RateLimiter"
+/sprawl query "מה מחבר את האימות למסד הנתונים?"
+/sprawl path "UserService" "DatabasePool"
+/sprawl explain "RateLimiter"
 
-/graphify add https://arxiv.org/abs/1706.03762   # הבאת מאמר והוספתו
-/graphify add <youtube-url>                       # תמלול והוספת סרטון
+/sprawl add https://arxiv.org/abs/1706.03762   # הבאת מאמר והוספתו
+/sprawl add <youtube-url>                       # תמלול והוספת סרטון
 
-graphify hook install              # בנייה מחדש אוטומטית בכל commit
-graphify merge-graphs a.json b.json              # מיזוג שני גרפים
+sprawl hook install              # בנייה מחדש אוטומטית בכל commit
+sprawl merge-graphs a.json b.json              # מיזוג שני גרפים
 
-graphify prs                       # לוח PR: מצב CI, סטטוס ביקורת, מיפוי worktree
-graphify prs 42                    # צלילה עמוקה ל-PR ‏#42 עם השפעת גרף
-graphify prs --triage              # ‏AI מדרג את תור הביקורות שלכם (משתמש ב-backend המוגדר)
-graphify prs --conflicts           # ‏PRs שחולקים קהילות גרף — סיכון בסדר המיזוג
+sprawl prs                       # לוח PR: מצב CI, סטטוס ביקורת, מיפוי worktree
+sprawl prs 42                    # צלילה עמוקה ל-PR ‏#42 עם השפעת גרף
+sprawl prs --triage              # ‏AI מדרג את תור הביקורות שלכם (משתמש ב-backend המוגדר)
+sprawl prs --conflicts           # ‏PRs שחולקים קהילות גרף — סיכון בסדר המיזוג
 ```
 
 <div dir="rtl">
@@ -349,14 +349,14 @@ graphify prs --conflicts           # ‏PRs שחולקים קהילות גרף �
 
 ## התעלמות מקבצים
 
-צרו קובץ `.graphifyignore` בשורש הפרויקט — אותו תחביר כמו `.gitignore`, כולל שלילה עם `!`.
+צרו קובץ `.sprawlignore` בשורש הפרויקט — אותו תחביר כמו `.gitignore`, כולל שלילה עם `!`.
 
-**‏`.gitignore` נאכף אוטומטית.** ‏graphify קורא את ה-`.gitignore` בכל תיקייה. אם קיים גם `.graphifyignore`, השניים **ממוזגים** — תבניות `.graphifyignore` מוערכות אחרונות, כך שהן גוברות במקרה של התנגשות (כולל שלילות `!`). הוספת `.graphifyignore` רק מחריגה עוד; היא לעולם לא תחזיר קובץ שה-`.gitignore` כבר החריג. תחולת תת-תיקיות עובדת כמו ב-git — קובץ ignore משפיע רק על תת-העץ שלו.
+**‏`.gitignore` נאכף אוטומטית.** ‏sprawl קורא את ה-`.gitignore` בכל תיקייה. אם קיים גם `.sprawlignore`, השניים **ממוזגים** — תבניות `.sprawlignore` מוערכות אחרונות, כך שהן גוברות במקרה של התנגשות (כולל שלילות `!`). הוספת `.sprawlignore` רק מחריגה עוד; היא לעולם לא תחזיר קובץ שה-`.gitignore` כבר החריג. תחולת תת-תיקיות עובדת כמו ב-git — קובץ ignore משפיע רק על תת-העץ שלו.
 
 </div>
 
 ```
-# .graphifyignore
+# .sprawlignore
 node_modules/
 dist/
 *.generated.py
@@ -373,15 +373,15 @@ dist/
 
 ## עבודת צוות
 
-‏`graphify-out/` מיועד להיכנס ל-git כדי שכל חברי הצוות יתחילו עם מפה מוכנה.
+‏`sprawl-out/` מיועד להיכנס ל-git כדי שכל חברי הצוות יתחילו עם מפה מוכנה.
 
 **תוספות מומלצות ל-`.gitignore`:**
 
 </div>
 
 ```
-graphify-out/cost.json        # מקומי בלבד
-# graphify-out/cache/         # אופציונלי: commit למהירות, דילוג לשמירה על ריפו קטן
+sprawl-out/cost.json        # מקומי בלבד
+# sprawl-out/cache/         # אופציונלי: commit למהירות, דילוג לשמירה על ריפו קטן
 ```
 
 <div dir="rtl">
@@ -389,10 +389,10 @@ graphify-out/cost.json        # מקומי בלבד
 > ‏`manifest.json` הוא כעת נייד — המפתחות נשמרים כנתיבים יחסיים ומעוגנים מחדש בטעינה, כך שבטוח לבצע לו commit והדבר חוסך בנייה מלאה מחדש ב-checkout הראשון.
 
 **תהליך העבודה:**
-1. אחד מחברי הצוות מריץ `‎/graphify .` ומבצע commit ל-`graphify-out/`.
+1. אחד מחברי הצוות מריץ `‎/sprawl .` ומבצע commit ל-`sprawl-out/`.
 2. כולם מושכים — העוזר שלהם קורא את הגרף מיד.
-3. הריצו `graphify hook install` לבנייה אוטומטית מחדש אחרי כל commit ‏(AST בלבד, ללא עלות API). זה גם מגדיר merge driver של git כך ש-`graph.json` לעולם לא יישאר עם סימוני קונפליקט — שני מפתחים שמבצעים commit במקביל מקבלים מיזוג-איחוד אוטומטי של הגרפים.
-4. כשמסמכים או מאמרים משתנים, הריצו `‎/graphify --update` לרענון הצמתים הללו.
+3. הריצו `sprawl hook install` לבנייה אוטומטית מחדש אחרי כל commit ‏(AST בלבד, ללא עלות API). זה גם מגדיר merge driver של git כך ש-`graph.json` לעולם לא יישאר עם סימוני קונפליקט — שני מפתחים שמבצעים commit במקביל מקבלים מיזוג-איחוד אוטומטי של הגרפים.
+4. כשמסמכים או מאמרים משתנים, הריצו `‎/sprawl --update` לרענון הצמתים הללו.
 
 ---
 
@@ -402,19 +402,19 @@ graphify-out/cost.json        # מקומי בלבד
 
 ```bash
 # שאילתת גרף מהטרמינל
-graphify query "הצג את זרימת האימות"
-graphify query "מה מחבר בין DigestAuth ל-Response?" --graph graphify-out/graph.json
+sprawl query "הצג את זרימת האימות"
+sprawl query "מה מחבר בין DigestAuth ל-Response?" --graph sprawl-out/graph.json
 
 # חשיפת הגרף כשרת MCP (לגישת כלים חוזרת)
-python -m graphify.serve graphify-out/graph.json
-python -m graphify.serve --graph graphify-out/graph.json  # גם הדגל --graph מתקבל
+python -m sprawl.serve sprawl-out/graph.json
+python -m sprawl.serve --graph sprawl-out/graph.json  # גם הדגל --graph מתקבל
 
 # רישום ב-Kimi Code:
-kimi mcp add --transport stdio graphify -- python -m graphify.serve graphify-out/graph.json
+kimi mcp add --transport stdio sprawl -- python -m sprawl.serve sprawl-out/graph.json
 
-# או הגשה על HTTP כך שכל הצוות מצביע על URL אחד (בלי graphify מקומי):
-python -m graphify.serve graphify-out/graph.json --transport http --port 8080
-python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0 --api-key "$SECRET"
+# או הגשה על HTTP כך שכל הצוות מצביע על URL אחד (בלי sprawl מקומי):
+python -m sprawl.serve sprawl-out/graph.json --transport http --port 8080
+python -m sprawl.serve sprawl-out/graph.json --transport http --host 0.0.0.0 --api-key "$SECRET"
 ```
 
 <div dir="rtl">
@@ -423,14 +423,14 @@ python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0
 
 ### שרת HTTP משותף
 
-`--transport stdio` (ברירת המחדל) מריץ שרת מקומי אחד לכל מפתח. `--transport http` מגיש את אותם כלים על גבי MCP Streamable HTTP, כך שתהליך משותף אחד יכול לשרת את הגרף לכל הצוות — הלקוחות מכוונים את תצורת ה-MCP של ה-IDE אל `http://<host>:8080/mcp` במקום להריץ graphify מקומית.
+`--transport stdio` (ברירת המחדל) מריץ שרת מקומי אחד לכל מפתח. `--transport http` מגיש את אותם כלים על גבי MCP Streamable HTTP, כך שתהליך משותף אחד יכול לשרת את הגרף לכל הצוות — הלקוחות מכוונים את תצורת ה-MCP של ה-IDE אל `http://<host>:8080/mcp` במקום להריץ sprawl מקומית.
 
 | דגל | ברירת מחדל | תפקיד |
 |---|---|---|
 | `--transport {stdio,http}` | `stdio` | סוג התעבורה |
 | `--host` | `127.0.0.1` | כתובת ההאזנה ל-HTTP (השתמשו ב-`0.0.0.0` לחשיפה מעבר ל-localhost) |
 | `--port` | `8080` | פורט ההאזנה |
-| `--api-key` | משתנה סביבה `GRAPHIFY_API_KEY` | דרישת `Authorization: Bearer <key>` (או `X-API-Key`) |
+| `--api-key` | משתנה סביבה `SPRAWL_API_KEY` | דרישת `Authorization: Bearer <key>` (או `X-API-Key`) |
 | `--path` | `/mcp` | נתיב העיגון ב-HTTP |
 | `--json-response` | כבוי | החזרת JSON רגיל במקום זרמי SSE |
 | `--stateless` | כבוי | ללא מצב פר-סשן (לפריסות מאוזנות-עומס / CI) |
@@ -441,8 +441,8 @@ python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0
 </div>
 
 ```bash
-docker build -t graphify .
-docker run -p 8080:8080 -v "$(pwd)/graphify-out:/data" graphify \
+docker build -t sprawl .
+docker run -p 8080:8080 -v "$(pwd)/sprawl-out:/data" sprawl \
   /data/graph.json --transport http --host 0.0.0.0 --api-key "$SECRET"
 ```
 
@@ -453,7 +453,7 @@ docker run -p 8080:8080 -v "$(pwd)/graphify-out:/data" graphify \
 </div>
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install "graphifyy[mcp]"
+python3 -m venv .venv && .venv/bin/pip install "sprawl[mcp]"
 ```
 
 <div dir="rtl">
@@ -462,7 +462,7 @@ python3 -m venv .venv && .venv/bin/pip install "graphifyy[mcp]"
 
 ## משתני סביבה
 
-אלו נדרשים רק ל**חילוץ headless / CI** ‏(`graphify extract`). בהרצה דרך מיומנות `‎/graphify` בתוך ה-IDE, ה-API של המודל מסופק על ידי סשן ה-IDE — לא נדרשים מפתחות נוספים.
+אלו נדרשים רק ל**חילוץ headless / CI** ‏(`sprawl extract`). בהרצה דרך מיומנות `‎/sprawl` בתוך ה-IDE, ה-API של המודל מסופק על ידי סשן ה-IDE — לא נדרשים מפתחות נוספים.
 
 | משתנה | משמש עבור | מתי נדרש |
 |---|---|---|
@@ -477,59 +477,59 @@ python3 -m venv .venv && .venv/bin/pip install "graphifyy[mcp]"
 | `MOONSHOT_API_KEY` | ‏backend של Kimi Code | `--backend kimi` |
 | `OLLAMA_BASE_URL` | כתובת הרצה מקומית של Ollama | `--backend ollama` (ברירת מחדל: `http://localhost:11434`) |
 | `OLLAMA_MODEL` | שם מודל Ollama | `--backend ollama` (ברירת מחדל: זיהוי אוטומטי) |
-| `GRAPHIFY_OLLAMA_NUM_CTX` | דריסת גודל חלון ה-KV-cache של Ollama | אופציונלי — מותאם אוטומטית כברירת מחדל |
-| `GRAPHIFY_OLLAMA_KEEP_ALIVE` | דקות להשארת מודל Ollama טעון | אופציונלי — ‏`0` לפריקה אחרי כל chunk |
+| `SPRAWL_OLLAMA_NUM_CTX` | דריסת גודל חלון ה-KV-cache של Ollama | אופציונלי — מותאם אוטומטית כברירת מחדל |
+| `SPRAWL_OLLAMA_KEEP_ALIVE` | דקות להשארת מודל Ollama טעון | אופציונלי — ‏`0` לפריקה אחרי כל chunk |
 | `AZURE_OPENAI_API_KEY` | ‏backend של Azure OpenAI Service | `--backend azure` |
 | `AZURE_OPENAI_ENDPOINT` | כתובת ה-endpoint של משאב Azure | `--backend azure` (נדרש יחד עם מפתח ה-API) |
 | `AZURE_OPENAI_API_VERSION` | דריסת גרסת ה-API של Azure | אופציונלי — ברירת מחדל `2024-12-01-preview` |
-| `AZURE_OPENAI_DEPLOYMENT` או `GRAPHIFY_AZURE_MODEL` | שם הפריסה ב-Azure | אופציונלי — ברירת מחדל `gpt-4o` |
+| `AZURE_OPENAI_DEPLOYMENT` או `SPRAWL_AZURE_MODEL` | שם הפריסה ב-Azure | אופציונלי — ברירת מחדל `gpt-4o` |
 | `AWS_*` / `~/.aws/credentials` | ‏AWS Bedrock — שרשרת אישורים סטנדרטית | `--backend bedrock` (ללא מפתח API, משתמש ב-IAM) |
-| `GRAPHIFY_MAX_WORKERS` | מספר threads למקביליות AST | אופציונלי — גם דגל `--max-workers` |
-| `GRAPHIFY_MAX_OUTPUT_TOKENS` | העלאת תקרת הפלט לקורפוסים צפופים | אופציונלי — למשל `32768` לקבצים גדולים |
-| `GRAPHIFY_API_TIMEOUT` | ‏timeout לקריאה בשניות עבור HTTP, ‏claude-cli ו-Anthropic SDK ‏(ברירת מחדל: 600) | אופציונלי — גם דגל `--api-timeout` |
-| `GRAPHIFY_MAX_RETRIES` | מספר ניסיונות חוזרים לבקשה שנחסמה בקצב (429) לפני ויתור (ברירת מחדל: 6; מכבד `Retry-After`) | אופציונלי — העלו למגבלות ארגוניות נוקשות; ‏`0` מבטל |
-| `GRAPHIFY_FORCE` | כפיית בנייה מחדש של הגרף גם עם פחות צמתים | אופציונלי — גם דגל `--force` |
-| `GRAPHIFY_GOOGLE_WORKSPACE` | הפעלה אוטומטית של ייצוא Google Workspace | אופציונלי — הגדירו `1` |
-| `GRAPHIFY_TRIAGE_BACKEND` | ‏backend עבור `graphify prs --triage` | אופציונלי — מזוהה אוטומטית מהמפתחות הזמינים |
-| `GRAPHIFY_TRIAGE_MODEL` | דריסת מודל לטריאז' | אופציונלי — למשל `claude-opus-4-7` |
-| `GRAPHIFY_QUERY_LOG` | דריסת נתיב יומן השאילתות (ברירת מחדל: `~/.cache/graphify-queries.log`) | אופציונלי — ערך ריק או `/dev/null` להשתקה |
-| `GRAPHIFY_QUERY_LOG_DISABLE` | הגדירו `1` לביטול מוחלט של יומן השאילתות | אופציונלי |
-| `GRAPHIFY_QUERY_LOG_RESPONSES` | הגדירו `1` לרישום גם של תשובות תת-גרף מלאות (כבוי כברירת מחדל) | אופציונלי |
-| `GRAPHIFY_MAX_GRAPH_BYTES` | דריסת תקרת הגודל של graph.json ‏(512 MiB) — למשל `700MB`, ‏`2GB` או בייטים | אופציונלי — שימושי לקורפוסים גדולים מאוד |
-| `GRAPHIFY_LLM_TEMPERATURE` | דריסת טמפרטורת ה-LLM לחילוץ סמנטי — למשל `0.7`, או `none` להשמטה | אופציונלי — מושמט אוטומטית למודלי היסק o1/o3/o4/gpt-5 |
+| `SPRAWL_MAX_WORKERS` | מספר threads למקביליות AST | אופציונלי — גם דגל `--max-workers` |
+| `SPRAWL_MAX_OUTPUT_TOKENS` | העלאת תקרת הפלט לקורפוסים צפופים | אופציונלי — למשל `32768` לקבצים גדולים |
+| `SPRAWL_API_TIMEOUT` | ‏timeout לקריאה בשניות עבור HTTP, ‏claude-cli ו-Anthropic SDK ‏(ברירת מחדל: 600) | אופציונלי — גם דגל `--api-timeout` |
+| `SPRAWL_MAX_RETRIES` | מספר ניסיונות חוזרים לבקשה שנחסמה בקצב (429) לפני ויתור (ברירת מחדל: 6; מכבד `Retry-After`) | אופציונלי — העלו למגבלות ארגוניות נוקשות; ‏`0` מבטל |
+| `SPRAWL_FORCE` | כפיית בנייה מחדש של הגרף גם עם פחות צמתים | אופציונלי — גם דגל `--force` |
+| `SPRAWL_GOOGLE_WORKSPACE` | הפעלה אוטומטית של ייצוא Google Workspace | אופציונלי — הגדירו `1` |
+| `SPRAWL_TRIAGE_BACKEND` | ‏backend עבור `sprawl prs --triage` | אופציונלי — מזוהה אוטומטית מהמפתחות הזמינים |
+| `SPRAWL_TRIAGE_MODEL` | דריסת מודל לטריאז' | אופציונלי — למשל `claude-opus-4-7` |
+| `SPRAWL_QUERY_LOG` | דריסת נתיב יומן השאילתות (ברירת מחדל: `~/.cache/sprawl-queries.log`) | אופציונלי — ערך ריק או `/dev/null` להשתקה |
+| `SPRAWL_QUERY_LOG_DISABLE` | הגדירו `1` לביטול מוחלט של יומן השאילתות | אופציונלי |
+| `SPRAWL_QUERY_LOG_RESPONSES` | הגדירו `1` לרישום גם של תשובות תת-גרף מלאות (כבוי כברירת מחדל) | אופציונלי |
+| `SPRAWL_MAX_GRAPH_BYTES` | דריסת תקרת הגודל של graph.json ‏(512 MiB) — למשל `700MB`, ‏`2GB` או בייטים | אופציונלי — שימושי לקורפוסים גדולים מאוד |
+| `SPRAWL_LLM_TEMPERATURE` | דריסת טמפרטורת ה-LLM לחילוץ סמנטי — למשל `0.7`, או `none` להשמטה | אופציונלי — מושמט אוטומטית למודלי היסק o1/o3/o4/gpt-5 |
 
 ---
 
 ## פרטיות
 
-- **קובצי קוד** — מעובדים מקומית עם tree-sitter. שום דבר לא עוזב את המחשב. קורפוס של קוד בלבד אינו דורש מפתח API — ‏`graphify extract` רץ לגמרי offline.
+- **קובצי קוד** — מעובדים מקומית עם tree-sitter. שום דבר לא עוזב את המחשב. קורפוס של קוד בלבד אינו דורש מפתח API — ‏`sprawl extract` רץ לגמרי offline.
 - **וידאו / אודיו** — מתומלל מקומית עם faster-whisper. שום דבר לא עוזב את המחשב.
-- **מסמכים, PDF, תמונות** — נשלחים לעוזר ה-AI שלכם לחילוץ סמנטי (דרך מיומנות `‎/graphify`, עם המודל שסשן ה-IDE שלכם מריץ). ‏`graphify extract` בחילוץ headless דורש `GEMINI_API_KEY` / ‏`GOOGLE_API_KEY` ‏(Gemini), ‏`MOONSHOT_API_KEY` ‏(Kimi), ‏`ANTHROPIC_API_KEY` ‏(Claude), ‏`OPENAI_API_KEY` ‏(OpenAI), ‏`DEEPSEEK_API_KEY` ‏(DeepSeek), מופע Ollama רץ (`OLLAMA_BASE_URL`), אישורי AWS דרך שרשרת הספקים הסטנדרטית (Bedrock — ללא מפתח API, משתמש ב-IAM), או קובץ ההרצה `claude` ‏(Claude Code — ללא מפתח API, משתמש במנוי Claude שלכם). הדגל `--dedup-llm` משתמש באותו מפתח.
-- **מיקום נתונים (Data residency)** — ‏`graphify extract` מזהה אוטומטית באיזה ספק להשתמש לפי המפתח שמוגדר (עדיפות: Gemini ‏→ Kimi ‏→ Claude ‏→ OpenAI ‏→ DeepSeek ‏→ Azure ‏→ Bedrock ‏→ Ollama). לקוד עם דרישות מיקום נתונים, השתמשו ב-`--backend ollama` (מקומי לחלוטין) או העבירו דגל `--backend` מפורש. ‏Kimi ‏(`MOONSHOT_API_KEY`) מנתב לשרתי Moonshot AI בסין.
+- **מסמכים, PDF, תמונות** — נשלחים לעוזר ה-AI שלכם לחילוץ סמנטי (דרך מיומנות `‎/sprawl`, עם המודל שסשן ה-IDE שלכם מריץ). ‏`sprawl extract` בחילוץ headless דורש `GEMINI_API_KEY` / ‏`GOOGLE_API_KEY` ‏(Gemini), ‏`MOONSHOT_API_KEY` ‏(Kimi), ‏`ANTHROPIC_API_KEY` ‏(Claude), ‏`OPENAI_API_KEY` ‏(OpenAI), ‏`DEEPSEEK_API_KEY` ‏(DeepSeek), מופע Ollama רץ (`OLLAMA_BASE_URL`), אישורי AWS דרך שרשרת הספקים הסטנדרטית (Bedrock — ללא מפתח API, משתמש ב-IAM), או קובץ ההרצה `claude` ‏(Claude Code — ללא מפתח API, משתמש במנוי Claude שלכם). הדגל `--dedup-llm` משתמש באותו מפתח.
+- **מיקום נתונים (Data residency)** — ‏`sprawl extract` מזהה אוטומטית באיזה ספק להשתמש לפי המפתח שמוגדר (עדיפות: Gemini ‏→ Kimi ‏→ Claude ‏→ OpenAI ‏→ DeepSeek ‏→ Azure ‏→ Bedrock ‏→ Ollama). לקוד עם דרישות מיקום נתונים, השתמשו ב-`--backend ollama` (מקומי לחלוטין) או העבירו דגל `--backend` מפורש. ‏Kimi ‏(`MOONSHOT_API_KEY`) מנתב לשרתי Moonshot AI בסין.
 - ללא טלמטריה, ללא מעקב שימוש, ללא אנליטיקה.
-- **יומן שאילתות** — כל קריאת `graphify query`‏, `graphify path`‏, `graphify explain` ו-`query_graph` של MCP נרשמת ל-`~/.cache/graphify-queries.log` בפורמט JSON Lines ‏(חותמת זמן, שאלה, קורפוס, צמתים שהוחזרו, משך). תשובות תת-גרף מלאות **אינן** נשמרות כברירת מחדל. הגדירו `GRAPHIFY_QUERY_LOG_DISABLE=1` לביטול, או `GRAPHIFY_QUERY_LOG=/dev/null` להשתקה בלי לבטל את המנגנון.
+- **יומן שאילתות** — כל קריאת `sprawl query`‏, `sprawl path`‏, `sprawl explain` ו-`query_graph` של MCP נרשמת ל-`~/.cache/sprawl-queries.log` בפורמט JSON Lines ‏(חותמת זמן, שאלה, קורפוס, צמתים שהוחזרו, משך). תשובות תת-גרף מלאות **אינן** נשמרות כברירת מחדל. הגדירו `SPRAWL_QUERY_LOG_DISABLE=1` לביטול, או `SPRAWL_QUERY_LOG=/dev/null` להשתקה בלי לבטל את המנגנון.
 
 ---
 
 ## פתרון בעיות
 
-**‏`graphify: command not found` אחרי ההתקנה**
+**‏`sprawl: command not found` אחרי ההתקנה**
 ה-CLI מותקן אבל תיקיית ה-bin שלו אינה ב-`PATH` של המעטפת. בחרו את התיקון לפי אופן ההתקנה:
-- **uv** ‏(`uv tool install graphifyy`): הפקודה מגיעה לתיקיית הכלים של uv ‏(`~/.local/bin`), שהתקנת macOS/zsh טרייה לרוב לא כוללת ב-`PATH`. הריצו `uv tool update-shell` ופתחו טרמינל חדש. (מצאו את התיקייה עם `uv tool dir --bin`.)
-- **pipx** ‏(`pipx install graphifyy`): הריצו `pipx ensurepath` ופתחו טרמינל חדש.
-- **pip** ‏(`pip install graphifyy`): ‏pip מתקין סקריפטים לתיקיית bin של המשתמש שאולי אינה ב-`PATH` — הוסיפו את `~/Library/Python/3.x/bin` ‏(macOS) או `~/.local/bin` ‏(לינוקס) ל-`PATH` ב-`~/.zshrc`/`~/.bashrc`, או פשוט הריצו `python -m graphify`.
+- **uv** ‏(`uv tool install sprawl`): הפקודה מגיעה לתיקיית הכלים של uv ‏(`~/.local/bin`), שהתקנת macOS/zsh טרייה לרוב לא כוללת ב-`PATH`. הריצו `uv tool update-shell` ופתחו טרמינל חדש. (מצאו את התיקייה עם `uv tool dir --bin`.)
+- **pipx** ‏(`pipx install sprawl`): הריצו `pipx ensurepath` ופתחו טרמינל חדש.
+- **pip** ‏(`pip install sprawl`): ‏pip מתקין סקריפטים לתיקיית bin של המשתמש שאולי אינה ב-`PATH` — הוסיפו את `~/Library/Python/3.x/bin` ‏(macOS) או `~/.local/bin` ‏(לינוקס) ל-`PATH` ב-`~/.zshrc`/`~/.bashrc`, או פשוט הריצו `python -m sprawl`.
 
-**‏`uvx graphify …` או `uv tool run graphify …` לא מצליחים לפתור את `graphify`**
-חבילת ה-PyPI היא `graphifyy`; ‏`graphify` הוא רק הפקודה שהיא מספקת. ‏`uv tool run` מתייחס למילה הראשונה כשם *חבילה*, מחפש חבילה בשם `graphify` ומדווח `No solution found … no versions of graphify`. ציינו את החבילה במפורש: `uvx --from graphifyy graphify install` (זהה ל-`uv tool run --from graphifyy graphify install`). או התקינו פעם אחת עם `uv tool install graphifyy` וקראו ל-`graphify` ישירות.
+**‏`uvx sprawl …` או `uv tool run sprawl …` לא מצליחים לפתור את `sprawl`**
+חבילת ה-PyPI היא `sprawl`; ‏`sprawl` הוא רק הפקודה שהיא מספקת. ‏`uv tool run` מתייחס למילה הראשונה כשם *חבילה*, מחפש חבילה בשם `sprawl` ומדווח `No solution found … no versions of sprawl`. ציינו את החבילה במפורש: `uvx --from sprawl sprawl install` (זהה ל-`uv tool run --from sprawl sprawl install`). או התקינו פעם אחת עם `uv tool install sprawl` וקראו ל-`sprawl` ישירות.
 
-**‏`python -m graphify` עובד אבל פקודת `graphify` לא**
+**‏`python -m sprawl` עובד אבל פקודת `sprawl` לא**
 ה-`PATH` של המעטפת לא כולל את תיקיית ה-bin שאליה הותקנה הפקודה. העדיפו `uv tool install` / ‏`pipx install` על פני `pip` רגיל, ואז הריצו `uv tool update-shell` / ‏`pipx ensurepath` ופתחו טרמינל חדש (ראו הערות ההתקנה לעיל).
 
-**‏`‎/graphify .` גורם ל-"path not recognized" ב-PowerShell**
-‏PowerShell מתייחס ל-`/` מוביל כמפריד נתיבים. השתמשו ב-`graphify .` (בלי לוכסן) ב-Windows.
+**‏`‎/sprawl .` גורם ל-"path not recognized" ב-PowerShell**
+‏PowerShell מתייחס ל-`/` מוביל כמפריד נתיבים. השתמשו ב-`sprawl .` (בלי לוכסן) ב-Windows.
 
 **לגרף יש פחות צמתים אחרי `--update` או בנייה מחדש**
-אם refactor מחק קבצים, הצמתים הישנים נשארים. העבירו `--force` (או הגדירו `GRAPHIFY_FORCE=1`) לדריסה גם כשהבנייה החדשה קטנה יותר.
+אם refactor מחק קבצים, הצמתים הישנים נשארים. העבירו `--force` (או הגדירו `SPRAWL_FORCE=1`) לדריסה גם כשהבנייה החדשה קטנה יותר.
 
 **לגרף יש צמתים כפולים לאותה ישות (ghost duplicates)**
 כפילויות רפאים (אותו סימבול מופיע פעמיים — פעם מחילוץ AST עם מיקום מקור, ופעם מחילוץ סמנטי בלעדיו) ממוזגות כעת אוטומטית בזמן הבנייה. אם אתם רואים זאת בגרף שנבנה לפני v0.8.33, הריצו חילוץ מלא מחדש לניקוי:
@@ -537,7 +537,7 @@ python3 -m venv .venv && .venv/bin/pip install "graphifyy[mcp]"
 </div>
 
 ```bash
-graphify extract . --force
+sprawl extract . --force
 ```
 
 <div dir="rtl">
@@ -548,19 +548,19 @@ graphify extract . --force
 </div>
 
 ```bash
-GRAPHIFY_OLLAMA_NUM_CTX=8192 graphify extract ./docs --backend ollama --token-budget 4000
+SPRAWL_OLLAMA_NUM_CTX=8192 sprawl extract ./docs --backend ollama --token-budget 4000
 ```
 
 <div dir="rtl">
 
 **אזהרות `LLM returned invalid JSON` / ‏`Unterminated string`**
-תשובת ה-JSON של המודל פגעה במגבלת אסימוני הפלט ונחתכה באמצע מחרוזת. ‏graphify מתאושש אוטומטית (הוא מפצל את ה-chunk ומחלץ מחדש את החצאים, ומסמך יחיד גדול מדי נחתך תחילה בגבולות כותרות/פסקאות כך שהקובץ כולו עדיין מכוסה), כך שהאזהרות רועשות אך אין אובדן נתונים. להפחתת התופעה, העלו את תקרת הפלט או הקטינו את פלט ה-chunk:
+תשובת ה-JSON של המודל פגעה במגבלת אסימוני הפלט ונחתכה באמצע מחרוזת. ‏sprawl מתאושש אוטומטית (הוא מפצל את ה-chunk ומחלץ מחדש את החצאים, ומסמך יחיד גדול מדי נחתך תחילה בגבולות כותרות/פסקאות כך שהקובץ כולו עדיין מכוסה), כך שהאזהרות רועשות אך אין אובדן נתונים. להפחתת התופעה, העלו את תקרת הפלט או הקטינו את פלט ה-chunk:
 
 </div>
 
 ```bash
-GRAPHIFY_MAX_OUTPUT_TOKENS=16384 graphify extract . --mode deep   # הרמת התקרה
-graphify extract . --mode deep --token-budget 4000                # קלטים קטנים יותר -> פלט קטן יותר
+SPRAWL_MAX_OUTPUT_TOKENS=16384 sprawl extract . --mode deep   # הרמת התקרה
+sprawl extract . --mode deep --token-budget 4000                # קלטים קטנים יותר -> פלט קטן יותר
 ```
 
 <div dir="rtl">
@@ -573,14 +573,14 @@ graphify extract . --mode deep --token-budget 4000                # קלטים �
 </div>
 
 ```bash
-graphify cluster-only ./my-project --no-viz
-graphify query "..."
+sprawl cluster-only ./my-project --no-viz
+sprawl query "..."
 ```
 
 <div dir="rtl">
 
 **ל-`graph.json` יש סימוני קונפליקט אחרי ששני מפתחים ביצעו commit במקביל**
-הריצו `graphify hook install` — הוא מגדיר merge driver של git שממזג-מאחד את `graph.json` אוטומטית כך שקונפליקטים לא קורים בכלל.
+הריצו `sprawl hook install` — הוא מגדיר merge driver של git שממזג-מאחד את `graph.json` אוטומטית כך שקונפליקטים לא קורים בכלל.
 
 **החילוץ מחזיר צמתים/קשתות ריקים למסמכים או PDF**
 מסמכים, PDF ותמונות דורשים קריאת LLM — קורפוסים של קוד בלבד אינם דורשים מפתח. ודאו שמפתח ה-API מוגדר וה-backend נכון:
@@ -588,19 +588,19 @@ graphify query "..."
 </div>
 
 ```bash
-ANTHROPIC_API_KEY=sk-... graphify extract ./docs --backend claude
+ANTHROPIC_API_KEY=sk-... sprawl extract ./docs --backend claude
 ```
 
 <div dir="rtl">
 
 **אזהרת חוסר התאמה בגרסת המיומנות ב-IDE**
-גרסת graphify המותקנת שונה מקובץ המיומנות. עדכנו:
+גרסת sprawl המותקנת שונה מקובץ המיומנות. עדכנו:
 
 </div>
 
 ```bash
-uv tool upgrade graphifyy
-graphify install  # דורס את קובץ המיומנות
+uv tool upgrade sprawl
+sprawl install  # דורס את קובץ המיומנות
 ```
 
 <div dir="rtl">
@@ -612,158 +612,158 @@ graphify install  # דורס את קובץ המיומנות
 </div>
 
 ```
-/graphify                          # הרצה על התיקייה הנוכחית
-/graphify ./raw                    # הרצה על תיקייה מסוימת
-/graphify ./raw --mode deep        # חילוץ קשרים אגרסיבי יותר
-/graphify ./raw --update           # חילוץ מחדש של קבצים שהשתנו בלבד
-/graphify ./raw --directed         # שמירת כיוון הקשתות
-/graphify ./raw --cluster-only     # הרצת אשכול מחדש על גרף קיים
-/graphify ./raw --no-viz           # דילוג על ויזואליזציית HTML
-/graphify ./raw --obsidian         # יצירת כספת Obsidian
-/graphify ./raw --obsidian --obsidian-dir ~/vault  # כתיבה לכספת קיימת (לעולם לא דורס פתקים או תצורת .obsidian שלכם)
-/graphify ./raw --wiki             # בניית ויקי markdown שסוכנים יכולים לסרוק
-/graphify ./raw --svg              # ייצוא graph.svg
-/graphify ./raw --graphml          # ייצוא ל-Gephi / yEd
-/graphify ./raw --neo4j            # יצירת cypher.txt ל-Neo4j
-/graphify ./raw --neo4j-push bolt://localhost:7687
-/graphify ./raw --falkordb         # יצירת cypher.txt ל-FalkorDB
-/graphify ./raw --falkordb-push falkordb://localhost:6379
-/graphify ./raw --watch            # סנכרון אוטומטי כשקבצים משתנים
-/graphify ./raw --mcp              # הפעלת שרת MCP stdio
+/sprawl                          # הרצה על התיקייה הנוכחית
+/sprawl ./raw                    # הרצה על תיקייה מסוימת
+/sprawl ./raw --mode deep        # חילוץ קשרים אגרסיבי יותר
+/sprawl ./raw --update           # חילוץ מחדש של קבצים שהשתנו בלבד
+/sprawl ./raw --directed         # שמירת כיוון הקשתות
+/sprawl ./raw --cluster-only     # הרצת אשכול מחדש על גרף קיים
+/sprawl ./raw --no-viz           # דילוג על ויזואליזציית HTML
+/sprawl ./raw --obsidian         # יצירת כספת Obsidian
+/sprawl ./raw --obsidian --obsidian-dir ~/vault  # כתיבה לכספת קיימת (לעולם לא דורס פתקים או תצורת .obsidian שלכם)
+/sprawl ./raw --wiki             # בניית ויקי markdown שסוכנים יכולים לסרוק
+/sprawl ./raw --svg              # ייצוא graph.svg
+/sprawl ./raw --graphml          # ייצוא ל-Gephi / yEd
+/sprawl ./raw --neo4j            # יצירת cypher.txt ל-Neo4j
+/sprawl ./raw --neo4j-push bolt://localhost:7687
+/sprawl ./raw --falkordb         # יצירת cypher.txt ל-FalkorDB
+/sprawl ./raw --falkordb-push falkordb://localhost:6379
+/sprawl ./raw --watch            # סנכרון אוטומטי כשקבצים משתנים
+/sprawl ./raw --mcp              # הפעלת שרת MCP stdio
 
-/graphify add https://arxiv.org/abs/1706.03762
-/graphify add <video-url>
-/graphify add https://... --author "Name" --contributor "Name"
+/sprawl add https://arxiv.org/abs/1706.03762
+/sprawl add <video-url>
+/sprawl add https://... --author "Name" --contributor "Name"
 
-/graphify query "מה מחבר את ה-attention לאופטימייזר?"
-/graphify query "..." --dfs --budget 1500
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl query "מה מחבר את ה-attention לאופטימייזר?"
+/sprawl query "..." --dfs --budget 1500
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-graphify save-result --question "Q" --answer "A" --nodes Foo Bar --outcome useful   # תיעוד תוצאת שאלה-תשובה (זיכרון עבודה; outcome ∈ useful|dead_end|corrected)
-graphify reflect                   # איחוד תוצאות graphify-out/memory/ אל reflections/LESSONS.md
-graphify reflect --if-stale        # לא עושה דבר אם LESSONS.md כבר חדש מכל הקלטים (זול להרצה בכל סשן)
-graphify reflect --out docs/LESSONS.md    # כתיבת מסמך הלקחים למקום אחר
-graphify reflect --graph graphify-out/graph.json  # קיבוץ לקחים לפי קהילה + כתיבת שכבת זיכרון העבודה (.graphify_learning.json)
+sprawl save-result --question "Q" --answer "A" --nodes Foo Bar --outcome useful   # תיעוד תוצאת שאלה-תשובה (זיכרון עבודה; outcome ∈ useful|dead_end|corrected)
+sprawl reflect                   # איחוד תוצאות sprawl-out/memory/ אל reflections/LESSONS.md
+sprawl reflect --if-stale        # לא עושה דבר אם LESSONS.md כבר חדש מכל הקלטים (זול להרצה בכל סשן)
+sprawl reflect --out docs/LESSONS.md    # כתיבת מסמך הלקחים למקום אחר
+sprawl reflect --graph sprawl-out/graph.json  # קיבוץ לקחים לפי קהילה + כתיבת שכבת זיכרון העבודה (.sprawl_learning.json)
                                    # השכבה מתייגת צמתים preferred/tentative/contested (משוקלל-עדכניות, עם מקור);
-                                   # graphify explain / query מציגים אז רמז "Lesson:", מסומן "code changed — re-verify" כשהמקור התקדם
+                                   # sprawl explain / query מציגים אז רמז "Lesson:", מסומן "code changed — re-verify" כשהמקור התקדם
 
-graphify uninstall                 # הסרה מכל הפלטפורמות במכה אחת
-graphify uninstall --purge         # מחיקה גם של graphify-out/
-graphify uninstall --project --platform codex  # הסרת קובצי התקנה ברמת פרויקט בלבד
+sprawl uninstall                 # הסרה מכל הפלטפורמות במכה אחת
+sprawl uninstall --purge         # מחיקה גם של sprawl-out/
+sprawl uninstall --project --platform codex  # הסרת קובצי התקנה ברמת פרויקט בלבד
 
-graphify hook install              # הוקים של post-commit + post-checkout
-graphify hook uninstall
-graphify hook status
+sprawl hook install              # הוקים של post-commit + post-checkout
+sprawl hook uninstall
+sprawl hook status
 
 # הנחיות עוזר קבועות - פר פלטפורמה
-graphify claude install            # CLAUDE.md + הוק PreToolUse ‏(Claude Code)
-graphify claude uninstall
-graphify codebuddy install         # CODEBUDDY.md + הוק PreToolUse ‏(CodeBuddy)
-graphify codebuddy uninstall
-graphify codex install             # AGENTS.md + הוק PreToolUse ב-.codex/hooks.json ‏(Codex)
-graphify opencode install          # AGENTS.md + תוסף tool.execute.before ‏(OpenCode)
-graphify kilo install              # מיומנות Kilo נטיבית + פקודת /graphify + ‏AGENTS.md + תוסף .kilo
-graphify kilo uninstall
-graphify cursor install            # .cursor/rules/graphify.mdc ‏(Cursor)
-graphify cursor uninstall
-graphify gemini install            # GEMINI.md + הוק BeforeTool ‏(Gemini CLI)
-graphify gemini uninstall
-graphify copilot install           # קובץ מיומנות (GitHub Copilot CLI)
-graphify copilot uninstall
-graphify aider install             # AGENTS.md ‏(Aider)
-graphify aider uninstall
-graphify claw install              # AGENTS.md ‏(OpenClaw)
-graphify claw uninstall
-graphify droid install             # AGENTS.md ‏(Factory Droid)
-graphify droid uninstall
-graphify trae install              # AGENTS.md ‏(Trae)
-graphify trae uninstall
-graphify trae-cn install           # AGENTS.md ‏(Trae CN)
-graphify trae-cn uninstall
-graphify hermes install             # AGENTS.md + ~/.hermes/skills/ ‏(Hermes)
-graphify hermes uninstall
-graphify amp install               # קובץ מיומנות (Amp)
-graphify amp uninstall
-graphify agents install            # ~/.agents/skills/ + AGENTS.md ‏(חוצה-פלטפורמות; כינוי: graphify skills)
-graphify agents uninstall
-graphify kiro install               # .kiro/skills/ + .kiro/steering/graphify.md ‏(Kiro IDE/CLI)
-graphify kiro uninstall
-graphify pi install                # קובץ מיומנות (Pi coding agent)
-graphify pi uninstall
-graphify devin install             # קובץ מיומנות + .windsurf/rules/graphify.md ‏(Devin CLI)
-graphify devin uninstall
-graphify antigravity install       # .agents/rules + .agents/workflows ‏(Google Antigravity)
-graphify antigravity uninstall
+sprawl claude install            # CLAUDE.md + הוק PreToolUse ‏(Claude Code)
+sprawl claude uninstall
+sprawl codebuddy install         # CODEBUDDY.md + הוק PreToolUse ‏(CodeBuddy)
+sprawl codebuddy uninstall
+sprawl codex install             # AGENTS.md + הוק PreToolUse ב-.codex/hooks.json ‏(Codex)
+sprawl opencode install          # AGENTS.md + תוסף tool.execute.before ‏(OpenCode)
+sprawl kilo install              # מיומנות Kilo נטיבית + פקודת /sprawl + ‏AGENTS.md + תוסף .kilo
+sprawl kilo uninstall
+sprawl cursor install            # .cursor/rules/sprawl.mdc ‏(Cursor)
+sprawl cursor uninstall
+sprawl gemini install            # GEMINI.md + הוק BeforeTool ‏(Gemini CLI)
+sprawl gemini uninstall
+sprawl copilot install           # קובץ מיומנות (GitHub Copilot CLI)
+sprawl copilot uninstall
+sprawl aider install             # AGENTS.md ‏(Aider)
+sprawl aider uninstall
+sprawl claw install              # AGENTS.md ‏(OpenClaw)
+sprawl claw uninstall
+sprawl droid install             # AGENTS.md ‏(Factory Droid)
+sprawl droid uninstall
+sprawl trae install              # AGENTS.md ‏(Trae)
+sprawl trae uninstall
+sprawl trae-cn install           # AGENTS.md ‏(Trae CN)
+sprawl trae-cn uninstall
+sprawl hermes install             # AGENTS.md + ~/.hermes/skills/ ‏(Hermes)
+sprawl hermes uninstall
+sprawl amp install               # קובץ מיומנות (Amp)
+sprawl amp uninstall
+sprawl agents install            # ~/.agents/skills/ + AGENTS.md ‏(חוצה-פלטפורמות; כינוי: sprawl skills)
+sprawl agents uninstall
+sprawl kiro install               # .kiro/skills/ + .kiro/steering/sprawl.md ‏(Kiro IDE/CLI)
+sprawl kiro uninstall
+sprawl pi install                # קובץ מיומנות (Pi coding agent)
+sprawl pi uninstall
+sprawl devin install             # קובץ מיומנות + .windsurf/rules/sprawl.md ‏(Devin CLI)
+sprawl devin uninstall
+sprawl antigravity install       # .agents/rules + .agents/workflows ‏(Google Antigravity)
+sprawl antigravity uninstall
 
-graphify extract ./docs                        # חילוץ LLM ‏headless ל-CI ‏(ללא IDE)
-graphify extract ./docs --backend gemini       # ‏backend מפורש: gemini, kimi, claude, openai, deepseek, ollama, bedrock או claude-cli
-graphify extract ./docs --backend gemini --model gemini-3.1-pro-preview
-graphify extract ./docs --backend ollama       # ‏Ollama מקומי (הגדירו OLLAMA_BASE_URL / OLLAMA_MODEL) - ללא מפתח API ל-loopback
-OPENAI_BASE_URL=http://localhost:8080/v1 OPENAI_MODEL=my-model graphify extract ./docs --backend openai   # כל שרת תואם-OpenAI ‏(llama.cpp, vLLM, LM Studio)
-ANTHROPIC_BASE_URL=http://localhost:4000 ANTHROPIC_MODEL=my-model graphify extract ./docs --backend claude   # כל endpoint תואם-Anthropic ‏(פרוקסי LiteLLM, שערים)
-GRAPHIFY_OLLAMA_NUM_CTX=32768 graphify extract ./docs --backend ollama   # דריסת חלון ה-KV-cache (מותאם אוטומטית כברירת מחדל)
-GRAPHIFY_OLLAMA_KEEP_ALIVE=0 graphify extract ./docs --backend ollama    # פריקת המודל אחרי כל chunk (חוסך VRAM ב-GPU קטן)
-graphify extract ./docs --backend bedrock      # AWS Bedrock דרך IAM - ללא מפתח API, שרשרת אישורי AWS
-graphify extract ./docs --backend claude-cli   # ניתוב דרך Claude Code CLI - ללא מפתח API, דרך מנוי Claude שלכם
-graphify extract ./docs --backend azure        # Azure OpenAI (הגדירו AZURE_OPENAI_API_KEY + AZURE_OPENAI_ENDPOINT)
-graphify extract ./docs --max-workers 16       # מקביליות AST ‏(גם GRAPHIFY_MAX_WORKERS)
-graphify extract --postgres "postgresql://user:pass@host/db"   # אינטרוספקציה ישירה של סכמת PostgreSQL חיה
-graphify extract ./my-workspace --cargo        # אינטרוספקציה ישירה של תלויות Cargo workspace ברוסט
-graphify extract ./docs --token-budget 30000   # ‏chunks סמנטיים קטנים יותר למודלים מקומיים/קטנים
-graphify extract ./docs --max-concurrency 2    # פחות קריאות LLM מקביליות (שימושי להרצה מקומית)
-graphify extract ./docs --api-timeout 900      # ‏timeout ארוך יותר למודלים מקומיים איטיים (ברירת מחדל 600 שניות)
-graphify extract ./docs --google-workspace     # ייצוא .gdoc/.gsheet/.gslides דרך gws לפני החילוץ
-graphify extract ./docs --mode deep            # חילוץ סמנטי עשיר יותר עם system prompt מורחב
-graphify extract ./docs --no-cluster           # חילוץ גולמי בלבד, דילוג על אשכול
-graphify extract ./docs --timing               # הדפסת זמני ריצה פר-שלב ל-stderr ‏(עובד גם ב-cluster-only)
-graphify extract ./docs --force                # דריסת graph.json גם אם לגרף החדש פחות צמתים (אחרי refactors או לניקוי כפילויות רפאים)
-graphify extract ./docs --dedup-llm            # ‏LLM כמכריע לזוגות ישויות עמומים (משתמש באותו מפתח API)
-graphify extract ./docs --global --as myrepo   # חילוץ ורישום בגרף הגלובלי חוצה-הפרויקטים
-GRAPHIFY_MAX_OUTPUT_TOKENS=32768 graphify extract ./docs --backend claude  # הרמת תקרת הפלט לקורפוסים צפופים
+sprawl extract ./docs                        # חילוץ LLM ‏headless ל-CI ‏(ללא IDE)
+sprawl extract ./docs --backend gemini       # ‏backend מפורש: gemini, kimi, claude, openai, deepseek, ollama, bedrock או claude-cli
+sprawl extract ./docs --backend gemini --model gemini-3.1-pro-preview
+sprawl extract ./docs --backend ollama       # ‏Ollama מקומי (הגדירו OLLAMA_BASE_URL / OLLAMA_MODEL) - ללא מפתח API ל-loopback
+OPENAI_BASE_URL=http://localhost:8080/v1 OPENAI_MODEL=my-model sprawl extract ./docs --backend openai   # כל שרת תואם-OpenAI ‏(llama.cpp, vLLM, LM Studio)
+ANTHROPIC_BASE_URL=http://localhost:4000 ANTHROPIC_MODEL=my-model sprawl extract ./docs --backend claude   # כל endpoint תואם-Anthropic ‏(פרוקסי LiteLLM, שערים)
+SPRAWL_OLLAMA_NUM_CTX=32768 sprawl extract ./docs --backend ollama   # דריסת חלון ה-KV-cache (מותאם אוטומטית כברירת מחדל)
+SPRAWL_OLLAMA_KEEP_ALIVE=0 sprawl extract ./docs --backend ollama    # פריקת המודל אחרי כל chunk (חוסך VRAM ב-GPU קטן)
+sprawl extract ./docs --backend bedrock      # AWS Bedrock דרך IAM - ללא מפתח API, שרשרת אישורי AWS
+sprawl extract ./docs --backend claude-cli   # ניתוב דרך Claude Code CLI - ללא מפתח API, דרך מנוי Claude שלכם
+sprawl extract ./docs --backend azure        # Azure OpenAI (הגדירו AZURE_OPENAI_API_KEY + AZURE_OPENAI_ENDPOINT)
+sprawl extract ./docs --max-workers 16       # מקביליות AST ‏(גם SPRAWL_MAX_WORKERS)
+sprawl extract --postgres "postgresql://user:pass@host/db"   # אינטרוספקציה ישירה של סכמת PostgreSQL חיה
+sprawl extract ./my-workspace --cargo        # אינטרוספקציה ישירה של תלויות Cargo workspace ברוסט
+sprawl extract ./docs --token-budget 30000   # ‏chunks סמנטיים קטנים יותר למודלים מקומיים/קטנים
+sprawl extract ./docs --max-concurrency 2    # פחות קריאות LLM מקביליות (שימושי להרצה מקומית)
+sprawl extract ./docs --api-timeout 900      # ‏timeout ארוך יותר למודלים מקומיים איטיים (ברירת מחדל 600 שניות)
+sprawl extract ./docs --google-workspace     # ייצוא .gdoc/.gsheet/.gslides דרך gws לפני החילוץ
+sprawl extract ./docs --mode deep            # חילוץ סמנטי עשיר יותר עם system prompt מורחב
+sprawl extract ./docs --no-cluster           # חילוץ גולמי בלבד, דילוג על אשכול
+sprawl extract ./docs --timing               # הדפסת זמני ריצה פר-שלב ל-stderr ‏(עובד גם ב-cluster-only)
+sprawl extract ./docs --force                # דריסת graph.json גם אם לגרף החדש פחות צמתים (אחרי refactors או לניקוי כפילויות רפאים)
+sprawl extract ./docs --dedup-llm            # ‏LLM כמכריע לזוגות ישויות עמומים (משתמש באותו מפתח API)
+sprawl extract ./docs --global --as myrepo   # חילוץ ורישום בגרף הגלובלי חוצה-הפרויקטים
+SPRAWL_MAX_OUTPUT_TOKENS=32768 sprawl extract ./docs --backend claude  # הרמת תקרת הפלט לקורפוסים צפופים
 
-graphify export callflow-html                       # graphify-out/<project>-callflow.html
-graphify export callflow-html --max-sections 8      # הגבלת מספר קטעי הארכיטקטורה שנוצרים
-graphify export callflow-html --output docs/arch.html
-graphify export callflow-html ./some-repo/graphify-out
+sprawl export callflow-html                       # sprawl-out/<project>-callflow.html
+sprawl export callflow-html --max-sections 8      # הגבלת מספר קטעי הארכיטקטורה שנוצרים
+sprawl export callflow-html --output docs/arch.html
+sprawl export callflow-html ./some-repo/sprawl-out
 
-graphify global add graphify-out/graph.json --as myrepo   # רישום גרף פרויקט אל ~/.graphify/global-graph.json
-graphify global remove myrepo                         # הסרת פרויקט מהגרף הגלובלי
-graphify global list                                  # הצגת כל המאגרים הרשומים + ספירות צמתים/קשתות
-graphify global path                                  # הדפסת הנתיב לקובץ הגרף הגלובלי
+sprawl global add sprawl-out/graph.json --as myrepo   # רישום גרף פרויקט אל ~/.sprawl/global-graph.json
+sprawl global remove myrepo                         # הסרת פרויקט מהגרף הגלובלי
+sprawl global list                                  # הצגת כל המאגרים הרשומים + ספירות צמתים/קשתות
+sprawl global path                                  # הדפסת הנתיב לקובץ הגרף הגלובלי
 
-graphify prs                              # לוח PR: ‏CI, ביקורת, worktree, השפעת גרף
-graphify prs 42                           # צלילה עמוקה ל-PR ‏#42
-graphify prs --triage                     # דירוג טריאז' AI ‏(מזהה backend אוטומטית מהסביבה)
-graphify prs --worktrees                  # מיפוי worktree ← branch ← PR
-graphify prs --conflicts                  # ‏PRs שחולקים קהילות גרף (סיכון בסדר המיזוג)
-graphify prs --base main                  # סינון ל-PRs שמכוונים ל-branch בסיס מסוים
-graphify prs --repo owner/repo            # הרצה מול מאגר GitHub אחר
-GRAPHIFY_TRIAGE_BACKEND=kimi graphify prs --triage   # ‏backend מסוים לטריאז'
+sprawl prs                              # לוח PR: ‏CI, ביקורת, worktree, השפעת גרף
+sprawl prs 42                           # צלילה עמוקה ל-PR ‏#42
+sprawl prs --triage                     # דירוג טריאז' AI ‏(מזהה backend אוטומטית מהסביבה)
+sprawl prs --worktrees                  # מיפוי worktree ← branch ← PR
+sprawl prs --conflicts                  # ‏PRs שחולקים קהילות גרף (סיכון בסדר המיזוג)
+sprawl prs --base main                  # סינון ל-PRs שמכוונים ל-branch בסיס מסוים
+sprawl prs --repo owner/repo            # הרצה מול מאגר GitHub אחר
+SPRAWL_TRIAGE_BACKEND=kimi sprawl prs --triage   # ‏backend מסוים לטריאז'
 
-graphify clone https://github.com/karpathy/nanoGPT
-graphify merge-graphs a.json b.json --out merged.json
-graphify --version                                    # הדפסת הגרסה המותקנת
-graphify watch ./src
-graphify check-update ./src
-graphify update ./src
-graphify update ./src --no-cluster  # דילוג על אשכול מחדש, כתיבת גרף AST גולמי בלבד
-graphify update ./src --force       # דריסה גם אם לגרף החדש פחות צמתים
-graphify cluster-only ./my-project
-graphify cluster-only ./my-project --graph path/to/graph.json  # מיקום גרף מותאם
-graphify cluster-only ./my-project --max-concurrency 16 --batch-size 200  # תיוג קהילות מקבילי (גרפים גדולים)
-graphify cluster-only ./my-project --resolution 1.5            # יותר קהילות, קטנות יותר
-graphify cluster-only ./my-project --exclude-hubs 99           # החרגת צומתי p99 מהחלוקה
-graphify cluster-only ./my-project --no-label                  # השארת מצייני "Community N"
-graphify cluster-only ./my-project --backend=gemini            # ‏backend לשמות הקהילות
-graphify cluster-only ./my-project --backend=gemini --model gemini-2.5-pro  # מודל מסוים
-graphify label ./my-project                                    # מתן שמות (מחדש) לקהילות עם ה-backend המוגדר
-graphify label ./my-project --backend=openai --model gpt-4o   # כפיית backend ומודל מסוימים
+sprawl clone https://github.com/karpathy/nanoGPT
+sprawl merge-graphs a.json b.json --out merged.json
+sprawl --version                                    # הדפסת הגרסה המותקנת
+sprawl watch ./src
+sprawl check-update ./src
+sprawl update ./src
+sprawl update ./src --no-cluster  # דילוג על אשכול מחדש, כתיבת גרף AST גולמי בלבד
+sprawl update ./src --force       # דריסה גם אם לגרף החדש פחות צמתים
+sprawl cluster-only ./my-project
+sprawl cluster-only ./my-project --graph path/to/graph.json  # מיקום גרף מותאם
+sprawl cluster-only ./my-project --max-concurrency 16 --batch-size 200  # תיוג קהילות מקבילי (גרפים גדולים)
+sprawl cluster-only ./my-project --resolution 1.5            # יותר קהילות, קטנות יותר
+sprawl cluster-only ./my-project --exclude-hubs 99           # החרגת צומתי p99 מהחלוקה
+sprawl cluster-only ./my-project --no-label                  # השארת מצייני "Community N"
+sprawl cluster-only ./my-project --backend=gemini            # ‏backend לשמות הקהילות
+sprawl cluster-only ./my-project --backend=gemini --model gemini-2.5-pro  # מודל מסוים
+sprawl label ./my-project                                    # מתן שמות (מחדש) לקהילות עם ה-backend המוגדר
+sprawl label ./my-project --backend=openai --model gpt-4o   # כפיית backend ומודל מסוימים
 ```
 
 <div dir="rtl">
 
-> **שמות קהילות:** בתוך סוכן (Claude Code, ‏Gemini CLI) הסוכן נותן שמות לקהילות בעצמו. בהרצת ה-CLI החשוף, `cluster-only` נותן שמות אוטומטית עם ה-backend המוגדר (מובנה או ספק תואם-OpenAI מותאם) — העבירו `--no-label` להשארת `Community N`, או הריצו `graphify label` ליצירת שמות מחדש לפי דרישה.
+> **שמות קהילות:** בתוך סוכן (Claude Code, ‏Gemini CLI) הסוכן נותן שמות לקהילות בעצמו. בהרצת ה-CLI החשוף, `cluster-only` נותן שמות אוטומטית עם ה-backend המוגדר (מובנה או ספק תואם-OpenAI מותאם) — העבירו `--no-label` להשארת `Community N`, או הריצו `sprawl label` ליצירת שמות מחדש לפי דרישה.
 
 ---
 
@@ -775,9 +775,9 @@ graphify label ./my-project --backend=openai --model gpt-4o   # כפיית backe
 
 ---
 
-## נבנה על graphify — ‏Penpax
+## נבנה על sprawl — ‏Penpax
 
-[**Penpax**](https://graphify.com) היא השכבה התמידית שנבנתה מעל graphify — היא מיישמת את אותה גישת גרף על כל חיי העבודה שלכם: פגישות, היסטוריית דפדפן, מיילים, קבצים וקוד, ומתעדכנת ברציפות ברקע.
+[**Penpax**](https://graphify.com) היא השכבה התמידית שנבנתה מעל sprawl — היא מיישמת את אותה גישת גרף על כל חיי העבודה שלכם: פגישות, היסטוריית דפדפן, מיילים, קבצים וקוד, ומתעדכנת ברציפות ברקע.
 
 נבנתה לאנשים שהעבודה שלהם מפוזרת על פני מאות שיחות ומסמכים שהם לעולם לא יוכלו לשחזר במלואם. ללא ענן, לגמרי על המכשיר.
 
@@ -796,10 +796,10 @@ graphify label ./my-project --backend=openai --model gpt-4o   # כפיית backe
 
 ```bash
 git clone https://github.com/safishamsi/graphify.git
-cd graphify
+cd sprawl
 git checkout v8                        # ‏branch הפיתוח הפעיל
 
-# יצירת venv לפרויקט והתקנת graphify + כל התוספים + קבוצת dev
+# יצירת venv לפרויקט והתקנת sprawl + כל התוספים + קבוצת dev
 # ‏(pytest). ‏uv מתקין את קבוצת התלויות dev כברירת מחדל; העבירו --no-dev לדילוג.
 uv sync --all-extras
 ```
@@ -811,8 +811,8 @@ uv sync --all-extras
 </div>
 
 ```bash
-uv run graphify --version
-uv run python -c "import graphify; print(graphify.__file__)"
+uv run sprawl --version
+uv run python -c "import sprawl; print(sprawl.__file__)"
 ```
 
 <div dir="rtl">
@@ -840,9 +840,9 @@ uv run pytest tests/ -q -k "python"    # סינון לפי שם
 
 ### מה כדאי לתרום
 
-**דוגמאות עבודה (worked examples)** הן התרומה השימושית ביותר. הריצו `‎/graphify` על קורפוס אמיתי, שמרו את הפלט ב-`worked/{slug}/`, כתבו `review.md` כן שמכסה מה הגרף קלע ומה פספס, ופתחו PR.
+**דוגמאות עבודה (worked examples)** הן התרומה השימושית ביותר. הריצו `‎/sprawl` על קורפוס אמיתי, שמרו את הפלט ב-`worked/{slug}/`, כתבו `review.md` כן שמכסה מה הגרף קלע ומה פספס, ופתחו PR.
 
-**באגים בחילוץ** — פתחו issue עם קובץ הקלט, רשומת ה-cache ‏(`graphify-out/cache/`) ומה חסר או שגוי.
+**באגים בחילוץ** — פתחו issue עם קובץ הקלט, רשומת ה-cache ‏(`sprawl-out/cache/`) ומה חסר או שגוי.
 
 ראו [ARCHITECTURE.md](../../ARCHITECTURE.md) לאחריות המודולים ואיך מוסיפים שפה.
 

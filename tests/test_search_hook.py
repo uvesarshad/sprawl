@@ -1,6 +1,6 @@
 """The Bash PreToolUse guard nudges toward the graph before grep/find searches.
 
-Since #522 it runs as the shell-agnostic `graphify hook-guard search` subcommand
+Since #522 it runs as the shell-agnostic `sprawl hook-guard search` subcommand
 (not inline bash), so it works on Windows too. These tests invoke the subcommand
 with crafted stdin JSON and assert it nudges only for a search command when a
 graph exists, and otherwise stays silent and fails open.
@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 
-from graphify.__main__ import _claude_pretooluse_hooks
+from sprawl.__main__ import _claude_pretooluse_hooks
 
 
 def _search_matcher():
@@ -20,17 +20,17 @@ def _search_matcher():
 
 def _env():
     e = dict(os.environ)
-    e.pop("GRAPHIFY_OUT", None)
+    e.pop("SPRAWL_OUT", None)
     return e
 
 
 def _run(command, cwd, *, graph: bool):
     if graph:
-        (cwd / "graphify-out").mkdir(parents=True, exist_ok=True)
-        (cwd / "graphify-out" / "graph.json").write_text("{}", encoding="utf-8")
+        (cwd / "sprawl-out").mkdir(parents=True, exist_ok=True)
+        (cwd / "sprawl-out" / "graph.json").write_text("{}", encoding="utf-8")
     stdin = json.dumps({"tool_input": {"command": command}})
     return subprocess.run(
-        [sys.executable, "-m", "graphify", "hook-guard", "search"],
+        [sys.executable, "-m", "sprawl", "hook-guard", "search"],
         input=stdin, capture_output=True, text=True, cwd=cwd, env=_env(),
     )
 
@@ -38,11 +38,11 @@ def _run(command, cwd, *, graph: bool):
 def _run_grep_tool(tool_input, cwd, *, graph: bool):
     """Feed a Grep-tool-shaped payload (pattern/path/glob, no command) to the guard."""
     if graph:
-        (cwd / "graphify-out").mkdir(parents=True, exist_ok=True)
-        (cwd / "graphify-out" / "graph.json").write_text("{}", encoding="utf-8")
+        (cwd / "sprawl-out").mkdir(parents=True, exist_ok=True)
+        (cwd / "sprawl-out" / "graph.json").write_text("{}", encoding="utf-8")
     stdin = json.dumps({"tool_name": "Grep", "tool_input": tool_input})
     return subprocess.run(
-        [sys.executable, "-m", "graphify", "hook-guard", "search"],
+        [sys.executable, "-m", "sprawl", "hook-guard", "search"],
         input=stdin, capture_output=True, text=True, cwd=cwd, env=_env(),
     )
 
@@ -56,11 +56,11 @@ def test_matcher_targets_bash_and_grep():
 def test_hook_command_has_no_backslashes(monkeypatch):
     # On Windows the resolved exe is a backslash path; Claude Code runs command
     # hooks through Git Bash by default, which treats an unquoted backslash as an
-    # escape character and strips it (C:\Users\me\graphify.EXE -> C:Usersme...),
+    # escape character and strips it (C:\Users\me\sprawl.EXE -> C:Usersme...),
     # breaking every guard. The emitted command must use forward slashes.
-    from graphify.__main__ import _resolve_graphify_exe
-    monkeypatch.setattr("shutil.which", lambda _name: r"C:\Users\me\graphify.EXE")
-    assert _resolve_graphify_exe() == "C:/Users/me/graphify.EXE"
+    from sprawl.__main__ import _resolve_sprawl_exe
+    monkeypatch.setattr("shutil.which", lambda _name: r"C:\Users\me\sprawl.EXE")
+    assert _resolve_sprawl_exe() == "C:/Users/me/sprawl.EXE"
     for h in _claude_pretooluse_hooks():
         assert "\\" not in h["hooks"][0]["command"]
 
@@ -70,7 +70,7 @@ def test_command_has_no_shell_syntax():
     cmd = _search_matcher()["hooks"][0]["command"]
     for token in ("$(", "case ", "[ -f", "&&", "||", ";;", "echo '"):
         assert token not in cmd, f"shell syntax {token!r} leaked into the hook"
-    assert "graphify" in cmd and "hook-guard search" in cmd
+    assert "sprawl" in cmd and "hook-guard search" in cmd
 
 
 def test_nudges_on_search_commands_with_graph(tmp_path):
@@ -84,7 +84,7 @@ def test_nudges_on_search_commands_with_graph(tmp_path):
         "ag needle",
     ):
         out = _run(command, tmp_path, graph=True).stdout
-        assert "graphify query" in out, f"{command!r} should nudge"
+        assert "sprawl query" in out, f"{command!r} should nudge"
 
 
 def test_silent_without_graph(tmp_path):
@@ -102,14 +102,14 @@ def test_nudge_payload_is_valid_pretooluse_json(tmp_path):
     out = _run("grep -rn foo .", tmp_path, graph=True).stdout
     payload = json.loads(out)
     assert payload["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-    assert "graphify query" in payload["hookSpecificOutput"]["additionalContext"]
+    assert "sprawl query" in payload["hookSpecificOutput"]["additionalContext"]
 
 
 def test_fails_open_on_malformed_stdin(tmp_path):
-    (tmp_path / "graphify-out").mkdir()
-    (tmp_path / "graphify-out" / "graph.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "sprawl-out").mkdir()
+    (tmp_path / "sprawl-out" / "graph.json").write_text("{}", encoding="utf-8")
     r = subprocess.run(
-        [sys.executable, "-m", "graphify", "hook-guard", "search"],
+        [sys.executable, "-m", "sprawl", "hook-guard", "search"],
         input="not json", capture_output=True, text=True, cwd=tmp_path, env=_env(),
     )
     assert r.returncode == 0
@@ -123,18 +123,18 @@ def test_never_blocks(tmp_path):
     assert '"deny"' not in r.stdout
 
 
-def test_honors_graphify_out_override(tmp_path):
-    """The guard resolves the graph via GRAPHIFY_OUT, not a hardcoded path."""
+def test_honors_sprawl_out_override(tmp_path):
+    """The guard resolves the graph via SPRAWL_OUT, not a hardcoded path."""
     custom = tmp_path / "custom-out"
     custom.mkdir()
     (custom / "graph.json").write_text("{}", encoding="utf-8")
-    env = dict(os.environ, GRAPHIFY_OUT=str(custom))
+    env = dict(os.environ, SPRAWL_OUT=str(custom))
     stdin = json.dumps({"tool_input": {"command": "grep -rn foo ."}})
     r = subprocess.run(
-        [sys.executable, "-m", "graphify", "hook-guard", "search"],
+        [sys.executable, "-m", "sprawl", "hook-guard", "search"],
         input=stdin, capture_output=True, text=True, cwd=tmp_path, env=env,
     )
-    assert "graphify query" in r.stdout
+    assert "sprawl query" in r.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +150,7 @@ def test_grep_tool_input_nudges_with_graph(tmp_path):
         {"pattern": "foo", "path": "src/", "glob": "**/*.ts"},
     ):
         out = _run_grep_tool(tool_input, tmp_path, graph=True).stdout
-        assert "graphify query" in out, f"Grep input {tool_input!r} should nudge"
+        assert "sprawl query" in out, f"Grep input {tool_input!r} should nudge"
 
 
 def test_grep_tool_input_silent_without_graph(tmp_path):
@@ -162,7 +162,7 @@ def test_grep_tool_nudge_is_valid_pretooluse_json(tmp_path):
     out = _run_grep_tool({"pattern": "foo", "path": "."}, tmp_path, graph=True).stdout
     payload = json.loads(out)
     assert payload["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-    assert "graphify query" in payload["hookSpecificOutput"]["additionalContext"]
+    assert "sprawl query" in payload["hookSpecificOutput"]["additionalContext"]
 
 
 def test_grep_tool_never_blocks(tmp_path):
@@ -175,11 +175,11 @@ def test_grep_tool_never_blocks(tmp_path):
 def test_bash_non_search_with_stray_pattern_key_does_not_nudge(tmp_path):
     """A Bash tool_input carries `command`; the Grep-shape detection must not
     fire when a command is present but is not a search."""
-    (tmp_path / "graphify-out").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "graphify-out" / "graph.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "sprawl-out").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "sprawl-out" / "graph.json").write_text("{}", encoding="utf-8")
     stdin = json.dumps({"tool_input": {"command": "ls -la", "pattern": "x"}})
     r = subprocess.run(
-        [sys.executable, "-m", "graphify", "hook-guard", "search"],
+        [sys.executable, "-m", "sprawl", "hook-guard", "search"],
         input=stdin, capture_output=True, text=True, cwd=tmp_path, env=_env(),
     )
     assert r.stdout.strip() == ""

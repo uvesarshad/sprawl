@@ -1,8 +1,8 @@
-"""`graphify excavate` CLI dispatch (PRD M2.2, task T2.9).
+"""`sprawl excavate` CLI dispatch (PRD M2.2, task T2.9).
 
-Wires two independently-tested modules together — graphify.excavate's
+Wires two independently-tested modules together — sprawl.excavate's
 deterministic churn/scar/summary pre-pass (T2.5, tests/test_excavate.py /
-tests/test_deterministic_enrichment.py) and graphify.distill's opt-in LLM
+tests/test_deterministic_enrichment.py) and sprawl.distill's opt-in LLM
 distiller (T2.6-T2.8, tests/test_distill.py) — so these tests are deliberately
 about the *wiring*, not re-proving either module's own behavior:
 
@@ -32,9 +32,9 @@ import networkx as nx
 import pytest
 from networkx.readwrite import json_graph
 
-import graphify.__main__ as mainmod
+import sprawl.__main__ as mainmod
 
-GRAPHIFY_OUT = "graphify-out"
+SPRAWL_OUT = "sprawl-out"
 
 
 # ── repo + graph fixtures ────────────────────────────────────────────────────
@@ -73,11 +73,11 @@ def _file_node(node_id: str, source_file: str) -> dict:
 
 
 def _write_graph(root: Path, nodes: list[dict]) -> Path:
-    """Write ``<root>/graphify-out/graph.json`` from a list of node dicts."""
+    """Write ``<root>/sprawl-out/graph.json`` from a list of node dicts."""
     G = nx.DiGraph()
     for node in nodes:
         G.add_node(node["id"], **{k: v for k, v in node.items() if k != "id"})
-    out_dir = root / GRAPHIFY_OUT
+    out_dir = root / SPRAWL_OUT
     out_dir.mkdir(parents=True, exist_ok=True)
     graph_path = out_dir / "graph.json"
     graph_path.write_text(
@@ -130,10 +130,10 @@ def test_no_llm_skips_the_distill_pass(monkeypatch, tmp_path):
     def _boom_resolve(*args, **kwargs):
         raise AssertionError("resolve_backend() must never be called under --no-llm")
 
-    monkeypatch.setattr("graphify.distill.distill", _boom)
-    monkeypatch.setattr("graphify.distill.resolve_backend", _boom_resolve)
+    monkeypatch.setattr("sprawl.distill.distill", _boom)
+    monkeypatch.setattr("sprawl.distill.resolve_backend", _boom_resolve)
 
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--no-llm"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--no-llm"])
 
     out = _load_nodes(graph_path)["n0"]
     assert out.get("churn_score") is not None
@@ -144,15 +144,15 @@ def test_no_llm_skips_the_distill_pass(monkeypatch, tmp_path):
 
 
 def test_no_llm_never_imports_a_backend_credential_path(monkeypatch, tmp_path):
-    """Belt-and-suspenders: even graphify.llm.detect_backend must not run."""
+    """Belt-and-suspenders: even sprawl.llm.detect_backend must not run."""
     root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 1)
 
     def _boom(*args, **kwargs):
         raise AssertionError("llm.detect_backend() must never run under --no-llm")
 
-    monkeypatch.setattr("graphify.llm.detect_backend", _boom)
+    monkeypatch.setattr("sprawl.llm.detect_backend", _boom)
 
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--no-llm"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--no-llm"])
     assert _load_nodes(graph_path)["n0"].get("churn_score") is not None
 
 
@@ -162,7 +162,7 @@ def test_no_llm_never_imports_a_backend_credential_path(monkeypatch, tmp_path):
 def test_limit_caps_the_number_of_nodes_enriched(monkeypatch, tmp_path):
     root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 3)
 
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--no-llm", "--limit", "2"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--no-llm", "--limit", "2"])
 
     written = _load_nodes(graph_path)
     enriched = [nid for nid, n in written.items() if "churn_score" in n]
@@ -185,11 +185,11 @@ def test_limit_also_caps_the_llm_pass(monkeypatch, tmp_path):
 
         return _Rec()
 
-    monkeypatch.setattr("graphify.distill.distill", _fake_distill)
+    monkeypatch.setattr("sprawl.distill.distill", _fake_distill)
 
     _run(
         monkeypatch,
-        ["graphify", "excavate", str(root), "--backend", "claude-cli", "--limit", "2"],
+        ["sprawl", "excavate", str(root), "--backend", "claude-cli", "--limit", "2"],
     )
     assert len(calls) == 2, f"expected distill() called exactly twice, got {calls}"
 
@@ -198,8 +198,8 @@ def test_limit_also_caps_the_llm_pass(monkeypatch, tmp_path):
 
 
 def _git_hub_stub(monkeypatch, responses: dict, calls: list):
-    """Point graphify.github_enrich's transport at canned payloads."""
-    from graphify import github_enrich as gh
+    """Point sprawl.github_enrich's transport at canned payloads."""
+    from sprawl import github_enrich as gh
 
     class _Stub:
         name = "stub"
@@ -217,7 +217,7 @@ def test_github_on_a_repo_with_no_github_remote_warns_and_still_enriches(
 ):
     """Graceful degradation, not a crash: git-only mode is the documented fallback."""
     root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 2)
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--github", "--no-llm"])
 
     err = capsys.readouterr().err
     assert "no GitHub remote" in err
@@ -237,7 +237,7 @@ def test_github_writes_pr_backed_scars_and_resumes_on_a_second_run(
         check=True, capture_output=True, text=True,
     ).stdout.strip()
 
-    from graphify import github_enrich as gh
+    from sprawl import github_enrich as gh
 
     responses = {
         "repos/o/n": gh.ApiResponse(status=200, data={"fork": False}),
@@ -264,7 +264,7 @@ def test_github_writes_pr_backed_scars_and_resumes_on_a_second_run(
     calls: list[str] = []
     _git_hub_stub(monkeypatch, responses, calls)
 
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--github", "--no-llm"])
     err = capsys.readouterr().err
     assert "o/n" in err and "PR-backed scars" in err
 
@@ -277,13 +277,13 @@ def test_github_writes_pr_backed_scars_and_resumes_on_a_second_run(
     assert scar["desc"] == "fix: crash on an empty graph"
     assert scarred[0]["generated_by"] == "excavation-deterministic"
 
-    # The response cache and the progress manifest both land in graphify-out/.
-    manifest = root / GRAPHIFY_OUT / "cache" / "github" / "_progress.json"
+    # The response cache and the progress manifest both land in sprawl-out/.
+    manifest = root / SPRAWL_OUT / "cache" / "github" / "_progress.json"
     assert manifest.exists()
 
     # Second run: every node resumes, nothing is re-fetched.
     first_calls = len(calls)
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--github", "--no-llm"])
     err = capsys.readouterr().err
     assert "resumed from a previous run" in err
     assert len(calls) == first_calls
@@ -295,9 +295,9 @@ def test_github_never_reaches_the_llm_under_no_llm(monkeypatch, tmp_path):
     def _boom(*args, **kwargs):
         raise AssertionError("--no-llm must never invoke the distiller")
 
-    monkeypatch.setattr("graphify.distill.distill", _boom)
-    monkeypatch.setattr("graphify.llm.detect_backend", _boom)
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--github", "--no-llm"])
+    monkeypatch.setattr("sprawl.distill.distill", _boom)
+    monkeypatch.setattr("sprawl.llm.detect_backend", _boom)
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--github", "--no-llm"])
 
 
 # ── --backend is passed through to distill() ─────────────────────────────────
@@ -319,9 +319,9 @@ def test_backend_flag_reaches_distill_unchanged(monkeypatch, tmp_path):
 
         return _Rec()
 
-    monkeypatch.setattr("graphify.distill.distill", _fake_distill)
+    monkeypatch.setattr("sprawl.distill.distill", _fake_distill)
 
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--backend", "codex-cli"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--backend", "codex-cli"])
 
     assert captured.get("backend") == "codex-cli"
 
@@ -331,7 +331,7 @@ def test_unknown_backend_fails_fast_before_the_deterministic_pass(monkeypatch, t
     before = graph_path.read_bytes()
 
     with pytest.raises(SystemExit) as exc:
-        _run(monkeypatch, ["graphify", "excavate", str(root), "--backend", "not-a-real-backend"])
+        _run(monkeypatch, ["sprawl", "excavate", str(root), "--backend", "not-a-real-backend"])
 
     assert exc.value.code != 0
     # Fails before any write: the deterministic pass never ran either.
@@ -344,7 +344,7 @@ def test_unknown_backend_fails_fast_before_the_deterministic_pass(monkeypatch, t
 def test_end_to_end_no_llm_limit_5_produces_real_enrichment(monkeypatch, tmp_path):
     root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 7)
 
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--no-llm", "--limit", "5"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--no-llm", "--limit", "5"])
 
     written = _load_nodes(graph_path)
     enriched = {nid: n for nid, n in written.items() if "churn_score" in n}
@@ -365,7 +365,7 @@ def test_end_to_end_no_llm_limit_5_produces_real_enrichment(monkeypatch, tmp_pat
 def test_progress_is_printed_during_a_multi_node_run(monkeypatch, tmp_path, capsys):
     root, nodes, graph_path = _repo_with_n_files(tmp_path / "repo", 4)
 
-    _run(monkeypatch, ["graphify", "excavate", str(root), "--no-llm"])
+    _run(monkeypatch, ["sprawl", "excavate", str(root), "--no-llm"])
 
     err = capsys.readouterr().err
     assert "excavate" in err.lower()
@@ -381,7 +381,7 @@ def test_missing_graph_json_gives_a_clear_error_not_a_traceback(monkeypatch, tmp
     _make_repo(empty_repo)
 
     with pytest.raises(SystemExit) as exc:
-        _run(monkeypatch, ["graphify", "excavate", str(empty_repo), "--no-llm"])
+        _run(monkeypatch, ["sprawl", "excavate", str(empty_repo), "--no-llm"])
 
     assert exc.value.code != 0
     err = capsys.readouterr().err

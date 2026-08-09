@@ -1,11 +1,11 @@
-"""Deterministic subsampler for graphify's graph.json node-link format.
+"""Deterministic subsampler for sprawl's graph.json node-link format.
 
-Loads a graph.json as produced by ``graphify.export.to_json`` (top-level
+Loads a graph.json as produced by ``sprawl.export.to_json`` (top-level
 ``directed``, ``multigraph``, ``graph``, ``nodes``, ``links``, ``hyperedges``,
 ``built_at_commit``) and writes a smaller graph.json covering a target node
 count. Used to generate ``tests/fixtures/graph_200node.json`` and
 ``graph_2knode.json`` from the real (uncommitted, ~38MB) montrai source graph
-at ``/Users/uvesk/Documents/Projects/montrai/graphify-out/graph.json``, and to
+at ``/Users/uvesk/Documents/Projects/montrai/sprawl-out/graph.json``, and to
 regenerate them for the byte-identical determinism check in
 ``tests/test_make_subsample.py``.
 
@@ -95,7 +95,7 @@ def select_nodes(nodes: list[dict], target_n: int) -> list[dict]:
        list into up to 10 contiguous "size decile" buckets - one bucket of
        the biggest communities, one of the smallest, and a spread between.
        This codebase's real community-size distributions are heavily skewed
-       AND size-correlated with id (graphify's clustering output numbers
+       AND size-correlated with id (sprawl's clustering output numbers
        the largest community 0, counting down to singletons at the highest
        ids - verified against the 25k montrai graph: id-decile 0 averages
        ~108 nodes/community, id-decile 9 averages ~1). That correlation

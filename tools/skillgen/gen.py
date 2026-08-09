@@ -1,8 +1,8 @@
-"""skillgen: render graphify's committed skill artifacts from edited fragments.
+"""skillgen: render sprawl's committed skill artifacts from edited fragments.
 
 Build-time only. Nothing here ships in the wheel. Fragments under
 ``tools/skillgen/fragments/`` are the single source of truth a human edits; the
-files under ``graphify/skill*.md`` and ``graphify/skills/<platform>/references/``
+files under ``sprawl/skill*.md`` and ``sprawl/skills/<platform>/references/``
 are generated, committed artifacts. This module renders those artifacts and
 guards them against drift.
 
@@ -30,7 +30,7 @@ import sys
 from collections import Counter
 try:
     import tomllib  # Python 3.11+ stdlib
-except ModuleNotFoundError:  # Python 3.10 - graphify supports >=3.10
+except ModuleNotFoundError:  # Python 3.10 - sprawl supports >=3.10
     import tomli as tomllib  # type: ignore[no-redef]
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,8 +44,8 @@ PLATFORMS_TOML = SKILLGEN_DIR / "platforms.toml"
 
 # Immutable coverage baseline for --audit-coverage. The working-tree skill bodies
 # are being replaced by the lean core, so the audit reads each host's v8 body
-# straight from git instead of from disk. claude's v8 body is graphify/skill.md;
-# every other split host has its own graphify/skill-<host>.md. Auditing each host
+# straight from git instead of from disk. claude's v8 body is sprawl/skill.md;
+# every other split host has its own sprawl/skill-<host>.md. Auditing each host
 # against ITS OWN v8 body is the per-host guard: a drop that only hits one host
 # (e.g. trae losing its AGENTS.md integration section) is invisible when every
 # host is checked against claude's monolith, so the audit must be per-host.
@@ -70,8 +70,8 @@ def _v8_baseline_ref(platform_key: str) -> str:
     return f"{_V8_BASELINE_SHA}:graphify/skill-{platform_key}.md"
 
 # Immutable baseline for --always-on-roundtrip. The six always-on instruction
-# blocks used to be triple-quoted constants in graphify/__main__.py; they are now
-# packaged graphify/always_on/*.md files the module reads at load. This ref points
+# blocks used to be triple-quoted constants in sprawl/__main__.py; they are now
+# packaged sprawl/always_on/*.md files the module reads at load. This ref points
 # at the pre-extraction source (v8, before the extraction commit on this branch)
 # so the round-trip validator can prove each rendered file reproduces its former
 # constant byte for byte. It deliberately does NOT track HEAD: once the extraction
@@ -80,7 +80,7 @@ def _v8_baseline_ref(platform_key: str) -> str:
 ALWAYS_ON_BASELINE_REF = f"{_V8_BASELINE_SHA}:graphify/__main__.py"
 
 # The always-on instruction blocks: rendered-file basename -> the __main__.py
-# constant it must reproduce. Rendered to graphify/always_on/<basename>.md from
+# constant it must reproduce. Rendered to sprawl/always_on/<basename>.md from
 # the matching fragment under fragments/always-on/. These are not platform-
 # specific, so they render once in a full run (not under --platform).
 ALWAYS_ON_BLOCKS = {
@@ -101,13 +101,13 @@ ALWAYS_ON_BLOCKS = {
 # one-time, audited edit to the otherwise-immutable v8 baseline.
 ALWAYS_ON_SANCTIONED_EDITS: dict[str, tuple[tuple[str, str], ...]] = {
     # #1530: install guidance must stay host-generic — do not tell agents to
-    # invoke a literal `skill` tool with `skill: "graphify"`, which is
+    # invoke a literal `skill` tool with `skill: "sprawl"`, which is
     # host-specific and not valid in every environment.
     "_AGENTS_MD_SECTION": (
         (
-            "When the user types `/graphify`, invoke the `skill` tool with "
-            '`skill: "graphify"` before doing anything else.',
-            "When the user types `/graphify`, use the installed graphify skill or instructions "
+            "When the user types `/sprawl`, invoke the `skill` tool with "
+            '`skill: "sprawl"` before doing anything else.',
+            "When the user types `/sprawl`, use the installed sprawl skill or instructions "
             "before doing anything else.",
         ),
     ),
@@ -141,8 +141,8 @@ _EXTRACTION_SOURCE = {
 _QUERY_REFERENCE = "references/query/default.md"
 _QUERY_STUB = "query-stub/default.md"
 # The hooks reference is host-flavored. Most hosts read CLAUDE.md and wire
-# always-on via `graphify claude install` (the shared body). The agents-md hosts
-# (trae, trae-cn, amp) read AGENTS.md and wire it via `graphify <host> install`.
+# always-on via `sprawl claude install` (the shared body). The agents-md hosts
+# (trae, trae-cn, amp) read AGENTS.md and wire it via `sprawl <host> install`.
 # The agents-md fragment is a per-host template: the install/uninstall commands,
 # the host display name, the heading suffix, and the PreToolUse caveat are slots
 # filled from _AGENTS_MD_HOOKS per host. trae carries the v8 caveat that Trae does
@@ -162,32 +162,32 @@ _HOOKS_SOURCE = {
 _TRAE_PRETOOLUSE_NOTE = (
     "\n> **Note:** Unlike Claude Code, Trae does NOT support PreToolUse hooks. "
     "The AGENTS.md rules are the always-on mechanism — there is no automatic graph "
-    "rebuild on tool use. Run `/graphify --update` manually after code changes if "
+    "rebuild on tool use. Run `/sprawl --update` manually after code changes if "
     "the graph needs refreshing.\n"
 )
 _AGENTS_MD_HOOKS: dict[str, dict[str, str]] = {
     "trae": {
         "heading_suffix": " (Trae)",
         "host_display": "Trae",
-        "install_block": "graphify trae install       # or: graphify trae-cn install",
-        "uninstall_block": "graphify trae uninstall     # or: graphify trae-cn uninstall   # remove the section",
+        "install_block": "sprawl trae install       # or: sprawl trae-cn install",
+        "uninstall_block": "sprawl trae uninstall     # or: sprawl trae-cn uninstall   # remove the section",
         "pretooluse_note": _TRAE_PRETOOLUSE_NOTE,
     },
     "amp": {
         "heading_suffix": "",
         "host_display": "Amp",
-        "install_block": "graphify amp install",
-        "uninstall_block": "graphify amp uninstall  # remove the section",
+        "install_block": "sprawl amp install",
+        "uninstall_block": "sprawl amp uninstall  # remove the section",
         "pretooluse_note": "",
     },
     "agents": {
         # The generic cross-framework Agent-Skills target. Mirrors amp's bare,
         # caveat-free agents-md section, worded for an unspecified host and
-        # pointing at `graphify agents install` (which wires AGENTS.md, like amp).
+        # pointing at `sprawl agents install` (which wires AGENTS.md, like amp).
         "heading_suffix": "",
         "host_display": "your agent",
-        "install_block": "graphify agents install",
-        "uninstall_block": "graphify agents uninstall  # remove the section",
+        "install_block": "sprawl agents install",
+        "uninstall_block": "sprawl agents uninstall  # remove the section",
         "pretooluse_note": "",
     },
 }
@@ -204,7 +204,7 @@ _HOOKS_TARGET = {
 # are intentional consolidations, not content drops, and the audit must not flag
 # them. Two classes:
 #
-# 1. SHARED_INTRO_ALLOWLIST — the lean intro consolidation. "## What graphify is
+# 1. SHARED_INTRO_ALLOWLIST — the lean intro consolidation. "## What sprawl is
 #    for" is the lean intro the core carries; the minimal v8 bodies (kilo, vscode)
 #    had verbose intro prose with no such heading, while the richer v8 bodies
 #    already had it. Listing it documents the wave-2/3 intro consolidation; it
@@ -225,7 +225,7 @@ _HOOKS_TARGET = {
 # Adding a heading here is a deliberate, reviewed act: it asserts "this v8
 # heading was consolidated on purpose and its content is covered elsewhere."
 SHARED_INTRO_ALLOWLIST: frozenset[str] = frozenset({
-    "## What graphify is for",  # lean intro; v8 hosts had verbose intro prose, no heading.
+    "## What sprawl is for",  # lean intro; v8 hosts had verbose intro prose, no heading.
 })
 
 _CONSOLIDATION_ALLOWLIST: dict[str, frozenset[str]] = {
@@ -271,7 +271,7 @@ class Platform:
     # split-only template inputs
     core: str | None = None
     refs_dst: str | None = None
-    name: str = "graphify"
+    name: str = "sprawl"
     description: str | None = None
     trigger: str | None = None  # removed — not part of Agent Skills spec (#1180)
     dispatch: str | None = None
@@ -309,7 +309,7 @@ def load_platforms() -> dict[str, Platform]:
             skill_dst=cfg["skill_dst"],
             core=cfg.get("core"),
             refs_dst=cfg.get("refs_dst"),
-            name=cfg.get("name", "graphify"),
+            name=cfg.get("name", "sprawl"),
             description=cfg.get("description"),
             trigger=cfg.get("trigger"),
             dispatch=cfg.get("dispatch"),
@@ -456,7 +456,7 @@ def render(platform: Platform) -> list[RenderedArtifact]:
 
 
 def render_always_on() -> list[RenderedArtifact]:
-    """Render the six always-on instruction blocks to graphify/always_on/*.md.
+    """Render the six always-on instruction blocks to sprawl/always_on/*.md.
 
     These are the blocks the installer injects into shared files (CLAUDE.md,
     AGENTS.md, GEMINI.md, .github/copilot-instructions.md, Antigravity rules,
@@ -468,7 +468,7 @@ def render_always_on() -> list[RenderedArtifact]:
     out: list[RenderedArtifact] = []
     for basename in sorted(ALWAYS_ON_BLOCKS):
         body = _read_fragment(f"always-on/{basename}.md")
-        out.append(RenderedArtifact(f"graphify/always_on/{basename}.md", body))
+        out.append(RenderedArtifact(f"sprawl/always_on/{basename}.md", body))
     return out
 
 
@@ -575,8 +575,43 @@ def headings(markdown: str) -> list[str]:
     return out
 
 
+# The baselines above are blobs from the pre-rename history, when this tool was
+# still called graphify (DECIDE-0 named it sprawl on 26-08-09). The working tree
+# renders "sprawl", so a raw byte comparison would flag every heading and every
+# line as drift — branding, not content. Normalise the historical blob through
+# the same rename the tree went through, so the validators keep guarding what
+# they were written to guard. Upstream URLs and the upstream org/repo slugs are
+# preserved verbatim on both sides (they still point at the real graphify
+# project), so they are protected here too.
+_RENAME_PROTECT = re.compile(
+    r"https?://[^\s\"'<>()\[\]]*[Gg]raphif[^\s\"'<>()\[\]]*"
+    r"|Graphify-Labs(?:%2F|/)?graphify|Graphify-Labs|Graphify%20Labs|graphify-labs"
+    r"|safishamsi/graphify|uvesarshad/graphify"
+)
+_RENAME_TOKEN = re.compile(r"graphifyy|graphify|Graphifyy|Graphify|GRAPHIFYY|GRAPHIFY")
+
+
+def _rename_to_sprawl(text: str) -> str:
+    """Apply the graphify -> sprawl rename to a pre-rename blob."""
+    held: list[str] = []
+
+    def _hold(m: re.Match[str]) -> str:
+        held.append(m.group(0))
+        return f"\x00{len(held) - 1}\x00"
+
+    def _token(m: re.Match[str]) -> str:
+        t = m.group(0)
+        if t.isupper():
+            return "SPRAWL"
+        return "Sprawl" if t[0].isupper() else "sprawl"
+
+    text = _RENAME_PROTECT.sub(_hold, text)
+    text = _RENAME_TOKEN.sub(_token, text)
+    return re.sub(r"\x00(\d+)\x00", lambda m: held[int(m.group(1))], text)
+
+
 def _git_show(ref: str) -> str:
-    """Read a blob from git, normalised to LF."""
+    """Read a blob from git, normalised to LF and to the post-rename name."""
     result = subprocess.run(
         ["git", "show", ref],
         cwd=REPO_ROOT,
@@ -586,7 +621,7 @@ def _git_show(ref: str) -> str:
     )
     if result.returncode != 0:
         raise SystemExit(f"error: could not read {ref}: {result.stderr.strip()}")
-    return result.stdout
+    return _rename_to_sprawl(result.stdout)
 
 
 def _v8_available() -> bool:
@@ -610,8 +645,8 @@ def _v8_available() -> bool:
 def audit_coverage(platform: Platform) -> list[str]:
     """Assert every heading of THIS host's v8 body single-homes in its render.
 
-    The audit reads the host's OWN v8 skill body (graphify/skill.md for claude,
-    graphify/skill-<host>.md otherwise) and checks that every v8 heading lands in
+    The audit reads the host's OWN v8 skill body (sprawl/skill.md for claude,
+    sprawl/skill-<host>.md otherwise) and checks that every v8 heading lands in
     that host's generated core or in exactly one of its reference fragments. This
     is the per-host guard: a content drop that only hits one host (the trae native
     AGENTS.md integration regression that motivated this change) is invisible when
@@ -619,7 +654,7 @@ def audit_coverage(platform: Platform) -> list[str]:
     against itself.
 
     v8 headings are exempt and documented as deltas, not holes:
-      - waves 2-3 consolidations (the lean "## What graphify is for" intro and the
+      - waves 2-3 consolidations (the lean "## What sprawl is for" intro and the
         per-host re-homed step/part headings on the minimal kilo/vscode bodies),
         tracked in the audit allowlist.
     Anything NOT exempt and NOT single-homed fails the audit.
@@ -730,7 +765,7 @@ def _is_enum_line(line: str) -> bool:
 def _is_frontmatter_description_line(line: str) -> bool:
     """Whether a line is a YAML frontmatter description field.
 
-    The unified description (graphify #1106) rewrites the frontmatter
+    The unified description (sprawl #1106) rewrites the frontmatter
     ``description`` on every host, monoliths included. That line is now an
     allowed diff against v8 alongside the enum unification.
     """
@@ -740,20 +775,20 @@ def _is_frontmatter_description_line(line: str) -> bool:
 def _is_chunk_cleanup_line(line: str) -> bool:
     """Whether a line is the Step 9 chunk-file cleanup ``rm -f`` command.
 
-    The bare glob ``.graphify_chunk_*.json`` in the v8 cleanup line aborts the
+    The bare glob ``.sprawl_chunk_*.json`` in the v8 cleanup line aborts the
     whole ``rm`` under fish/zsh when no chunk files exist (no-match is a hard
-    error there, unlike bash). The fix (graphify #1172) drops the glob from the
+    error there, unlike bash). The fix (sprawl #1172) drops the glob from the
     ``rm`` and deletes the chunk files with ``find ... -delete`` instead. That
     rewrite touches the single cleanup line in place (no line added or removed),
     so it joins the enum and description unifications as an allowed monolith diff.
-    Both the v8 form (bare ``.graphify_chunk_*.json`` glob, removed) and the fixed
+    Both the v8 form (bare ``.sprawl_chunk_*.json`` glob, removed) and the fixed
     form (``find ... -delete``, added) match here so the multiset diff classifies
     each side of the change.
     """
     s = line.lstrip()
     if not s.startswith("rm -f"):
         return False
-    return ".graphify_chunk_*.json" in line or ("find " in line and "-name '.graphify_chunk_" in line)
+    return ".sprawl_chunk_*.json" in line or ("find " in line and "-name '.sprawl_chunk_" in line)
 
 
 def _is_trigger_line(line: str) -> bool:
@@ -800,13 +835,13 @@ def _is_cache_unlink_fix_line(line: str) -> bool:
     """Whether a line is part of the stale-cache unlink fix (#1392).
 
     The cache file was written only on a hit, so a miss left a prior run's
-    ``.graphify_cached.json`` for Part C to merge. The miss branch now deletes it.
+    ``.sprawl_cached.json`` for Part C to merge. The miss branch now deletes it.
     """
     return (
-        ".graphify_cached.json').unlink(missing_ok=True)" in line
+        ".sprawl_cached.json').unlink(missing_ok=True)" in line
         or line.strip() == "else:"
         or "Always (re)write the cache file" in line
-        or "stale .graphify_cached.json" in line
+        or "stale .sprawl_cached.json" in line
     )
 
 
@@ -827,7 +862,7 @@ def _is_zero_node_guard_fix_line(line: str) -> bool:
         or s == "raise SystemExit(1)"
         or "to_json(G, communities," in line
         or s == "if not wrote:"
-        or "refused to shrink graphify-out/graph.json" in line
+        or "refused to shrink sprawl-out/graph.json" in line
         or "Guard BEFORE any write" in line
         or "GRAPH_REPORT.md / analysis sidecar" in line
         or "Persist the graph first" in line
@@ -843,9 +878,9 @@ def _is_manifest_root_fix_line(line: str) -> bool:
     ``root=``, so the manifest stored absolute path keys and a clone or move
     broke ``--update`` — every cached file missed and the whole corpus
     re-extracted. The call now threads ``root='INPUT_PATH'`` so keys are
-    relativized to the scan root, matching the native ``graphify update`` path.
+    relativized to the scan root, matching the native ``sprawl update`` path.
     Both the old bare call (removed) and the new rooted call (added) match here;
-    the ``import`` guard avoids matching the ``from graphify.detect import
+    the ``import`` guard avoids matching the ``from sprawl.detect import
     save_manifest`` line.
     """
     return "save_manifest(" in line and "import" not in line
@@ -859,7 +894,7 @@ def _is_manifest_stamp_fix_line(line: str) -> bool:
     ``--update`` — its content lost forever. The manifest is now built with
     ``cli._stamped_manifest_files`` (only files that actually produced output)
     plus ``clear_semantic``/``scan_corpus``, mirroring the native
-    ``graphify extract`` path. The rooted ``save_manifest`` call itself is
+    ``sprawl extract`` path. The rooted ``save_manifest`` call itself is
     covered by ``_is_manifest_root_fix_line``; these are the added helper import
     and derivation lines, plus the single ``#2015`` explanatory comment.
     """
@@ -891,13 +926,13 @@ def _is_no_api_key_fix_line(line: str) -> bool:
     """Whether a line is part of the "no API key required" clarity (#1461).
 
     The aider/devin monoliths described Step 3 semantic extraction without ever
-    stating that graphify needs no API key, and (like the subagent-host skills)
+    stating that sprawl needs no API key, and (like the subagent-host skills)
     framed the no-key path only around dispatching subagents. Terminal hosts that
     run the CLI directly and can't dispatch subagents looped for minutes insisting
     on a missing key. A single blockquote added after the "two parts" line states
     that no key is ever required and gives a non-subagent fallback.
     """
-    return "graphify needs no API key" in line
+    return "sprawl needs no API key" in line
 
 
 def _is_shebang_allowlist_fix_line(line: str) -> bool:
@@ -906,7 +941,7 @@ def _is_shebang_allowlist_fix_line(line: str) -> bool:
     The interpreter-detection guard rejected any shebang containing a character
     outside ``[!a-zA-Z0-9/_.-]``, but Homebrew installs versioned Python under
     ``python@3.13``, so a valid interpreter path legitimately contains ``@`` and
-    detection fell through to a bare ``python3`` that lacked graphify. ``@`` is now
+    detection fell through to a bare ``python3`` that lacked sprawl. ``@`` is now
     allowed, matching the #473 hooks.py fix; injection chars are still rejected.
     Both the old (removed) and new (added) allowlist forms match here.
     """
@@ -914,9 +949,9 @@ def _is_shebang_allowlist_fix_line(line: str) -> bool:
 
 
 def _is_obsidian_usage_comment_line(line: str) -> bool:
-    """Whether a line is part of the ``/graphify`` usage-comment fix (#1681).
+    """Whether a line is part of the ``/sprawl`` usage-comment fix (#1681).
 
-    The Usage block's bare ``/graphify`` comment said "full pipeline on current
+    The Usage block's bare ``/sprawl`` comment said "full pipeline on current
     directory -> Obsidian vault", contradicting Step 6 (HTML always; Obsidian vault
     only when ``--obsidian`` is explicitly given). The comment now describes the
     real default. Both the old (removed) and new (added) comment forms match here.
@@ -927,15 +962,15 @@ def _is_obsidian_usage_comment_line(line: str) -> bool:
 def _is_uv_from_interpreter_fix_line(line: str) -> bool:
     """Whether a line is part of the uv interpreter-detection fix (#1735).
 
-    Step 1's POSIX interpreter probe ran ``uv tool run graphifyy python -c ...``,
-    but ``graphifyy`` exposes its executable as ``graphify``, so uv treated
-    ``python`` as a missing ``graphifyy`` command and the probe silently failed
+    Step 1's POSIX interpreter probe ran ``uv tool run sprawl python -c ...``,
+    but ``sprawl`` exposes its executable as ``sprawl``, so uv treated
+    ``python`` as a missing ``sprawl`` command and the probe silently failed
     (the ``2>/dev/null`` swallowed uv's "use --from" hint), leaving PYTHON on a
-    graphify-less system interpreter. The probe now runs
-    ``uv tool run --from graphifyy python -c ...``. Both the old (removed) and new
+    sprawl-less system interpreter. The probe now runs
+    ``uv tool run --from sprawl python -c ...``. Both the old (removed) and new
     (added) forms match here.
     """
-    return "uv tool run" in line and "graphifyy python" in line
+    return "uv tool run" in line and "sprawl python" in line
 
 
 def _is_semantic_cache_scope_fix_line(line: str) -> bool:
@@ -950,7 +985,7 @@ def _is_semantic_cache_scope_fix_line(line: str) -> bool:
     stripped = line.strip()
     return (
         stripped.startswith("uncached = [line for line in Path(")
-        and ".graphify_uncached.txt" in stripped
+        and ".sprawl_uncached.txt" in stripped
     ) or stripped.startswith("saved = save_semantic_cache(")
 
 
@@ -1064,7 +1099,7 @@ def always_on_roundtrip() -> list[str]:
     problems: list[str] = []
     rendered = {a.path: a.content for a in render_always_on()}
     for basename, const_name in sorted(ALWAYS_ON_BLOCKS.items()):
-        path = f"graphify/always_on/{basename}.md"
+        path = f"sprawl/always_on/{basename}.md"
         if const_name not in baseline:
             problems.append(f"could not find constant {const_name} in {ALWAYS_ON_BASELINE_REF}")
             continue
@@ -1087,7 +1122,7 @@ def always_on_roundtrip() -> list[str]:
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="python -m tools.skillgen",
-        description="Render and guard graphify's committed skill artifacts.",
+        description="Render and guard sprawl's committed skill artifacts.",
     )
     p.add_argument("--platform", help="render or check just this platform key")
     p.add_argument("--check", action="store_true", help="byte-diff render vs committed + expected/, exit 1 on drift")

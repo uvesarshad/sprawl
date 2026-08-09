@@ -22,10 +22,10 @@ import networkx as nx
 import pytest
 from networkx.readwrite import json_graph
 
-import graphify.__main__ as mainmod
-from graphify import drift as drift_mod
+import sprawl.__main__ as mainmod
+from sprawl import drift as drift_mod
 
-GRAPHIFY_OUT = "graphify-out"
+SPRAWL_OUT = "sprawl-out"
 
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
@@ -71,7 +71,7 @@ def _write_graph(root: Path, nodes: list) -> Path:
     G = nx.DiGraph()
     for node in nodes:
         G.add_node(node["id"], **{k: v for k, v in node.items() if k != "id"})
-    out_dir = root / GRAPHIFY_OUT
+    out_dir = root / SPRAWL_OUT
     out_dir.mkdir(parents=True, exist_ok=True)
     graph_path = out_dir / "graph.json"
     graph_path.write_text(
@@ -666,7 +666,7 @@ def test_cli_drift_lists_flagged_nodes(tmp_path, monkeypatch, capsys):
     root, graph_path, _sha = _repo_with_excavated_node(tmp_path / "repo")
     _change_mod(root)
 
-    _run_cli(monkeypatch, ["graphify", "drift", str(root)])
+    _run_cli(monkeypatch, ["sprawl", "drift", str(root)])
     out = capsys.readouterr().out
 
     assert "Intent drift in" in out
@@ -684,7 +684,7 @@ def test_cli_drift_json_is_machine_readable(tmp_path, monkeypatch, capsys):
     _change_mod(root)
 
     with pytest.raises(SystemExit) as exc:
-        _run_cli(monkeypatch, ["graphify", "drift", str(root), "--json"])
+        _run_cli(monkeypatch, ["sprawl", "drift", str(root), "--json"])
     assert exc.value.code == 0
     payload = json.loads(capsys.readouterr().out)
     assert [f["node_id"] for f in payload["findings"]] == ["mod"]
@@ -696,7 +696,7 @@ def test_cli_drift_no_write_leaves_the_graph_untouched(tmp_path, monkeypatch, ca
     _change_mod(root)
     before = graph_path.read_bytes()
 
-    _run_cli(monkeypatch, ["graphify", "drift", str(root), "--no-write"])
+    _run_cli(monkeypatch, ["sprawl", "drift", str(root), "--no-write"])
     capsys.readouterr()
     assert graph_path.read_bytes() == before
 
@@ -704,7 +704,7 @@ def test_cli_drift_no_write_leaves_the_graph_untouched(tmp_path, monkeypatch, ca
 def test_cli_drift_reports_a_clean_graph(tmp_path, monkeypatch, capsys):
     root, _graph_path, _sha = _repo_with_excavated_node(tmp_path / "repo")
     with pytest.raises(SystemExit) as exc:
-        _run_cli(monkeypatch, ["graphify", "drift", str(root)])
+        _run_cli(monkeypatch, ["sprawl", "drift", str(root)])
     assert exc.value.code == 0
     assert "No intent drift detected" in capsys.readouterr().out
 
@@ -727,11 +727,11 @@ def test_cli_drift_fix_re_excavates_only_the_flagged_nodes(tmp_path, monkeypatch
             }
         )
 
-    monkeypatch.setattr("graphify.distill.distill", _fake_distill)
-    monkeypatch.setattr("graphify.distill.resolve_backend", lambda *a, **k: "fake")
+    monkeypatch.setattr("sprawl.distill.distill", _fake_distill)
+    monkeypatch.setattr("sprawl.distill.resolve_backend", lambda *a, **k: "fake")
 
     with pytest.raises(SystemExit) as exc:
-        _run_cli(monkeypatch, ["graphify", "drift", str(root), "--fix"])
+        _run_cli(monkeypatch, ["sprawl", "drift", str(root), "--fix"])
     assert exc.value.code == 0
     capsys.readouterr()
 
@@ -756,12 +756,12 @@ def test_cli_drift_fix_limit_caps_re_excavation(tmp_path, monkeypatch, capsys):
 
     seen: list = []
     monkeypatch.setattr(
-        "graphify.distill.distill",
+        "sprawl.distill.distill",
         lambda node, bundle, **kw: (seen.append(node["id"]), _FakeRecord({"why": "x"}))[1],
     )
-    monkeypatch.setattr("graphify.distill.resolve_backend", lambda *a, **k: "fake")
+    monkeypatch.setattr("sprawl.distill.resolve_backend", lambda *a, **k: "fake")
 
-    _run_cli(monkeypatch, ["graphify", "drift", str(root), "--fix", "--limit", "2"])
+    _run_cli(monkeypatch, ["sprawl", "drift", str(root), "--fix", "--limit", "2"])
     capsys.readouterr()
     assert len(seen) == 2
 
@@ -771,14 +771,14 @@ def test_cli_drift_fix_without_a_backend_fails_before_writing(tmp_path, monkeypa
     _change_mod(root)
     before = graph_path.read_bytes()
 
-    from graphify.distill import NoBackendAvailable
+    from sprawl.distill import NoBackendAvailable
 
     def _no_backend(*a, **k):
         raise NoBackendAvailable("no backend here")
 
-    monkeypatch.setattr("graphify.distill.resolve_backend", _no_backend)
+    monkeypatch.setattr("sprawl.distill.resolve_backend", _no_backend)
     with pytest.raises(SystemExit) as exc:
-        _run_cli(monkeypatch, ["graphify", "drift", str(root), "--fix"])
+        _run_cli(monkeypatch, ["sprawl", "drift", str(root), "--fix"])
     assert exc.value.code == 1
     assert graph_path.read_bytes() == before
     assert "no backend here" in capsys.readouterr().err
@@ -789,27 +789,27 @@ def test_cli_drift_needs_no_backend_without_fix(tmp_path, monkeypatch, capsys):
     _change_mod(root)
 
     def _boom(*a, **k):
-        raise AssertionError("a plain `graphify drift` must never resolve a backend")
+        raise AssertionError("a plain `sprawl drift` must never resolve a backend")
 
-    monkeypatch.setattr("graphify.distill.resolve_backend", _boom)
-    monkeypatch.setattr("graphify.distill.distill", _boom)
-    _run_cli(monkeypatch, ["graphify", "drift", str(root)])
+    monkeypatch.setattr("sprawl.distill.resolve_backend", _boom)
+    monkeypatch.setattr("sprawl.distill.distill", _boom)
+    _run_cli(monkeypatch, ["sprawl", "drift", str(root)])
     assert "mod.py" in capsys.readouterr().out
 
 
 def test_cli_drift_hook_toggle_writes_and_removes_the_marker(tmp_path, monkeypatch, capsys):
-    from graphify.watch import DRIFT_HOOK_MARKER
+    from sprawl.watch import DRIFT_HOOK_MARKER
 
     root, _graph_path, _sha = _repo_with_excavated_node(tmp_path / "repo")
-    marker = root / GRAPHIFY_OUT / DRIFT_HOOK_MARKER
+    marker = root / SPRAWL_OUT / DRIFT_HOOK_MARKER
 
     with pytest.raises(SystemExit):
-        _run_cli(monkeypatch, ["graphify", "drift", str(root), "--hook", "on"])
+        _run_cli(monkeypatch, ["sprawl", "drift", str(root), "--hook", "on"])
     capsys.readouterr()
     assert marker.exists()
 
     with pytest.raises(SystemExit):
-        _run_cli(monkeypatch, ["graphify", "drift", str(root), "--hook", "off"])
+        _run_cli(monkeypatch, ["sprawl", "drift", str(root), "--hook", "off"])
     capsys.readouterr()
     assert not marker.exists()
 
@@ -817,7 +817,7 @@ def test_cli_drift_hook_toggle_writes_and_removes_the_marker(tmp_path, monkeypat
 def test_cli_drift_errors_without_a_graph(tmp_path, monkeypatch, capsys):
     root = _make_repo(tmp_path / "repo")
     with pytest.raises(SystemExit) as exc:
-        _run_cli(monkeypatch, ["graphify", "drift", str(root)])
+        _run_cli(monkeypatch, ["sprawl", "drift", str(root)])
     assert exc.value.code == 1
     assert "graph not found" in capsys.readouterr().err
 
@@ -826,7 +826,7 @@ def test_cli_drift_errors_without_a_graph(tmp_path, monkeypatch, capsys):
 
 
 def _minimal_report(drift=None) -> str:
-    from graphify.report import generate
+    from sprawl.report import generate
 
     G = nx.DiGraph()
     G.add_node("a", label="a.py", file_type="code", source_file="a.py")
@@ -865,7 +865,7 @@ def test_report_renders_the_intent_drift_section():
     assert "**Intent likely stale**" in report
     assert "**Queued for re-excavation**" in report
     assert "- `a.py` — a.py" in report
-    assert "graphify drift --fix" in report
+    assert "sprawl drift --fix" in report
 
 
 def test_report_omits_the_section_entirely_without_drift_data():
@@ -883,7 +883,7 @@ def test_report_accepts_plain_dicts_as_well_as_findings():
 
 
 def test_load_drift_for_report_reads_findings_off_the_graph(tmp_path):
-    from graphify.report import load_drift_for_report
+    from sprawl.report import load_drift_for_report
 
     root, graph_path, _sha = _repo_with_excavated_node(tmp_path / "repo")
     assert load_drift_for_report(graph_path) is None
@@ -904,16 +904,16 @@ def test_rebuild_carries_the_excavated_layer_across_a_re_extraction(tmp_path):
     """Without this, drift is unobservable: the anchor dies with the change.
 
     A node whose file changed is re-minted by the AST pass, so everything
-    ``graphify excavate`` wrote — including ``excavated_at_commit`` — used to be
+    ``sprawl excavate`` wrote — including ``excavated_at_commit`` — used to be
     dropped on exactly the files a user edits.
     """
-    from graphify.watch import _EXCAVATED_CARRY_FIELDS, _rebuild_code
+    from sprawl.watch import _EXCAVATED_CARRY_FIELDS, _rebuild_code
 
     root = _make_repo(tmp_path / "repo")
     sha = _commit(root, "feat: add", {"mod.py": _ORIGINAL})
     assert _rebuild_code(root, drift=False)
 
-    graph_path = root / GRAPHIFY_OUT / "graph.json"
+    graph_path = root / SPRAWL_OUT / "graph.json"
     data = json.loads(graph_path.read_text(encoding="utf-8"))
     target = next(n for n in data["nodes"] if n.get("source_file", "").endswith("mod.py"))
     target["why"] = "Introduced to cap request throughput."
@@ -930,9 +930,9 @@ def test_rebuild_carries_the_excavated_layer_across_a_re_extraction(tmp_path):
 
 def test_carry_fields_match_the_modules_that_own_them():
     """The literal list in watch.py must not drift from its source of truth."""
-    from graphify.distill import INTENT_FIELDS
-    from graphify.excavate import ENRICHMENT_FIELDS
-    from graphify.watch import _EXCAVATED_CARRY_FIELDS
+    from sprawl.distill import INTENT_FIELDS
+    from sprawl.excavate import ENRICHMENT_FIELDS
+    from sprawl.watch import _EXCAVATED_CARRY_FIELDS
 
     assert set(_EXCAVATED_CARRY_FIELDS) == (
         set(ENRICHMENT_FIELDS) | set(INTENT_FIELDS) | {drift_mod.DRIFT_FIELD}
@@ -940,14 +940,14 @@ def test_carry_fields_match_the_modules_that_own_them():
 
 
 def test_rebuild_runs_drift_when_enabled_and_writes_the_report_section(tmp_path):
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root = _make_repo(tmp_path / "repo")
     _commit(root, "feat: other", {"other.py": '"""Other."""\n\ndef go():\n    pass\n'})
     sha = _commit(root, "feat: add", {"mod.py": _ORIGINAL})
     assert _rebuild_code(root, drift=False)
 
-    graph_path = root / GRAPHIFY_OUT / "graph.json"
+    graph_path = root / SPRAWL_OUT / "graph.json"
     data = json.loads(graph_path.read_text(encoding="utf-8"))
     target = next(n for n in data["nodes"] if n.get("source_file", "").endswith("mod.py"))
     target["why"] = "Introduced to cap request throughput."
@@ -957,19 +957,19 @@ def test_rebuild_runs_drift_when_enabled_and_writes_the_report_section(tmp_path)
     _commit(root, "chore: tidy", {"mod.py": _CHANGED})
     assert _rebuild_code(root, drift=True)
 
-    report = (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(encoding="utf-8")
+    report = (root / SPRAWL_OUT / "GRAPH_REPORT.md").read_text(encoding="utf-8")
     assert "## Intent drift" in report
     assert "mod.py" in report
     assert _load_nodes(graph_path)[target["id"]]["drift"]["status"] == "stale"
 
 
 def test_rebuild_leaves_the_graph_drift_free_when_not_enabled(tmp_path):
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root = _make_repo(tmp_path / "repo")
     sha = _commit(root, "feat: add", {"mod.py": _ORIGINAL})
     assert _rebuild_code(root, drift=False)
-    graph_path = root / GRAPHIFY_OUT / "graph.json"
+    graph_path = root / SPRAWL_OUT / "graph.json"
     data = json.loads(graph_path.read_text(encoding="utf-8"))
     target = next(n for n in data["nodes"] if n.get("source_file", "").endswith("mod.py"))
     target["why"] = "Introduced to cap request throughput."
@@ -979,23 +979,23 @@ def test_rebuild_leaves_the_graph_drift_free_when_not_enabled(tmp_path):
     _commit(root, "chore: tidy", {"mod.py": _CHANGED})
     assert _rebuild_code(root, drift=False)
 
-    assert "Intent drift" not in (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(encoding="utf-8")
+    assert "Intent drift" not in (root / SPRAWL_OUT / "GRAPH_REPORT.md").read_text(encoding="utf-8")
     assert all("drift" not in n for n in json.loads(graph_path.read_text(encoding="utf-8"))["nodes"])
 
 
 def test_rebuild_reads_the_hook_marker_as_the_opt_in(tmp_path):
-    from graphify.watch import DRIFT_HOOK_MARKER, _rebuild_code
+    from sprawl.watch import DRIFT_HOOK_MARKER, _rebuild_code
 
     root = _make_repo(tmp_path / "repo")
     sha = _commit(root, "feat: add", {"mod.py": _ORIGINAL})
     assert _rebuild_code(root, drift=False)
-    graph_path = root / GRAPHIFY_OUT / "graph.json"
+    graph_path = root / SPRAWL_OUT / "graph.json"
     data = json.loads(graph_path.read_text(encoding="utf-8"))
     target = next(n for n in data["nodes"] if n.get("source_file", "").endswith("mod.py"))
     target["why"] = "Introduced to cap request throughput."
     target["excavated_at_commit"] = sha
     graph_path.write_text(json.dumps(data), encoding="utf-8")
-    (root / GRAPHIFY_OUT / DRIFT_HOOK_MARKER).write_text("", encoding="utf-8")
+    (root / SPRAWL_OUT / DRIFT_HOOK_MARKER).write_text("", encoding="utf-8")
 
     _commit(root, "chore: tidy", {"mod.py": _CHANGED})
     assert _rebuild_code(root)  # drift=None -> marker decides
@@ -1061,7 +1061,7 @@ def _viz_graph(with_drift: bool) -> nx.DiGraph:
 
 def test_viz_badge_is_a_true_noop_when_no_node_carries_drift(tmp_path):
     """T1.10's contract, applied to T4.2: absent attr -> zero behaviour change."""
-    from graphify.exporters.webgl_html import (
+    from sprawl.exporters.webgl_html import (
         DRIFT_FIELD, NODE_FIELDS, TILE_FIELDS, _node_drift_values, to_webgl_html,
     )
 
@@ -1084,7 +1084,7 @@ def test_viz_badge_is_a_true_noop_when_no_node_carries_drift(tmp_path):
 
 
 def test_viz_badge_ships_exactly_one_extra_column_when_drift_is_present(tmp_path):
-    from graphify.exporters.webgl_html import DRIFT_FIELD, to_webgl_html
+    from sprawl.exporters.webgl_html import DRIFT_FIELD, to_webgl_html
 
     plain = tmp_path / "plain.html"
     flagged = tmp_path / "flagged.html"
@@ -1105,7 +1105,7 @@ def test_viz_badge_ships_exactly_one_extra_column_when_drift_is_present(tmp_path
 
 
 def test_tile_drift_is_the_max_of_member_codes(tmp_path):
-    from graphify.exporters.webgl_html import _community_tiles
+    from sprawl.exporters.webgl_html import _community_tiles
 
     nodes = [
         {"id": "a", "community": 0, "x": 0.0, "y": 0.0, "drift": 0},
@@ -1119,7 +1119,7 @@ def test_tile_drift_is_the_max_of_member_codes(tmp_path):
 
 
 def test_unknown_drift_status_scores_zero_in_the_renderer():
-    from graphify.exporters.webgl_html import _drift_code
+    from sprawl.exporters.webgl_html import _drift_code
 
     assert _drift_code({"status": "possible"}) == 3
     assert _drift_code({"status": "stale"}) == 2
@@ -1133,7 +1133,7 @@ def test_unknown_drift_status_scores_zero_in_the_renderer():
 
 def test_graph_json_without_drift_serialises_identically(tmp_path):
     """PRD hard rule: additive-only. No analysis run -> byte-identical output."""
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     G = _viz_graph(with_drift=False)
     a = tmp_path / "a.json"
@@ -1147,7 +1147,7 @@ def test_graph_json_without_drift_serialises_identically(tmp_path):
 
 
 def test_to_json_sanitises_and_emits_a_present_drift_field(tmp_path):
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     G = _viz_graph(with_drift=True)
     G.nodes["n2"]["drift"] = {
@@ -1190,7 +1190,7 @@ def test_sanitizer_never_touches_a_node_without_the_field():
 
 
 def test_validate_accepts_a_well_formed_drift_field():
-    from graphify.validate import validate_extraction
+    from sprawl.validate import validate_extraction
 
     data = {
         "nodes": [
@@ -1223,7 +1223,7 @@ def test_validate_accepts_a_well_formed_drift_field():
     ],
 )
 def test_validate_rejects_a_malformed_drift_field(bad, needle):
-    from graphify.validate import validate_extraction
+    from sprawl.validate import validate_extraction
 
     data = {
         "nodes": [{"id": "n", "label": "n", "file_type": "code", "source_file": "n.py",
@@ -1235,7 +1235,7 @@ def test_validate_rejects_a_malformed_drift_field(bad, needle):
 
 
 def test_validate_rejects_a_non_object_drift_field():
-    from graphify.validate import validate_extraction
+    from sprawl.validate import validate_extraction
 
     data = {
         "nodes": [{"id": "n", "label": "n", "file_type": "code", "source_file": "n.py",
@@ -1246,7 +1246,7 @@ def test_validate_rejects_a_non_object_drift_field():
 
 
 def test_validate_statuses_stay_in_sync_with_the_drift_module():
-    from graphify.validate import VALID_DRIFT_STATUS as validated
+    from sprawl.validate import VALID_DRIFT_STATUS as validated
 
     assert validated == set(drift_mod.VALID_DRIFT_STATUS)
 
@@ -1293,7 +1293,7 @@ def test_head_sha_is_none_outside_a_repo(tmp_path):
 #       was never drift-checked at all. Drift only ever fired on rebuilds that
 #       happened to also change the graph's shape.
 #   F2  `report.load_drift_for_report` had no production caller: the section
-#       existed only because `watch` passed `drift=`, so `graphify drift` never
+#       existed only because `watch` passed `drift=`, so `sprawl drift` never
 #       reached the report and `cluster-only` actively STRIPPED an existing
 #       section from a graph still carrying flags.
 
@@ -1331,14 +1331,14 @@ def _excavated_rebuild_repo(tmp_path: Path):
     Returns ``(root, graph_path, node_id)``. ``other.py`` is present and never
     touched, so "only the edited file moves" stays testable.
     """
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root = _make_repo(tmp_path / "repo")
     _commit(root, "feat: other", {"other.py": '"""Other."""\n\ndef go():\n    pass\n'})
     sha = _commit(root, "feat: add rate limiter", {"mod.py": _ORIGINAL})
     assert _rebuild_code(root, drift=False)
 
-    graph_path = root / GRAPHIFY_OUT / "graph.json"
+    graph_path = root / SPRAWL_OUT / "graph.json"
     data = json.loads(graph_path.read_text(encoding="utf-8"))
     target = next(n for n in data["nodes"] if n.get("source_file", "").endswith("mod.py"))
     target["why"] = "Introduced to cap request throughput with a token bucket."
@@ -1356,7 +1356,7 @@ def test_a_body_only_edit_is_drift_checked_through_the_rebuild_path(tmp_path, ca
     the regression the day the extractor starts minting a node for it. The
     second is the fix: the same edit, drift enabled, is flagged anyway.
     """
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
     before = _topology_of(graph_path)
@@ -1381,7 +1381,7 @@ def test_a_body_only_edit_is_drift_checked_through_the_rebuild_path(tmp_path, ca
     others = [nid for nid, n in flagged.items() if nid != node_id and "drift" in n]
     assert others == []
 
-    report = (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(encoding="utf-8")
+    report = (root / SPRAWL_OUT / "GRAPH_REPORT.md").read_text(encoding="utf-8")
     assert "## Intent drift" in report and "mod.py" in report
 
 
@@ -1391,10 +1391,10 @@ def test_the_hook_opt_ins_also_reach_a_body_only_edit(tmp_path):
     Both opt-ins were read correctly all along; control flow simply never got
     to the block that used them, so a hook-driven rebuild saw nothing.
     """
-    from graphify.watch import DRIFT_HOOK_MARKER, _rebuild_code
+    from sprawl.watch import DRIFT_HOOK_MARKER, _rebuild_code
 
     root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
-    (root / GRAPHIFY_OUT / DRIFT_HOOK_MARKER).write_text("", encoding="utf-8")
+    (root / SPRAWL_OUT / DRIFT_HOOK_MARKER).write_text("", encoding="utf-8")
     _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
 
     assert _rebuild_code(root)  # drift=None -> the marker decides
@@ -1402,11 +1402,11 @@ def test_the_hook_opt_ins_also_reach_a_body_only_edit(tmp_path):
 
 
 def test_the_env_var_opt_in_also_reaches_a_body_only_edit(tmp_path, monkeypatch):
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
     _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
-    monkeypatch.setenv("GRAPHIFY_DRIFT", "1")
+    monkeypatch.setenv("SPRAWL_DRIFT", "1")
 
     assert _rebuild_code(root)
     assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
@@ -1420,7 +1420,7 @@ def test_an_unchanged_drift_verdict_keeps_the_cheap_early_return(tmp_path, capsy
     the graph write — otherwise every commit in a drifting repo pays for a full
     rebuild forever.
     """
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
     _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
@@ -1428,7 +1428,7 @@ def test_an_unchanged_drift_verdict_keeps_the_cheap_early_return(tmp_path, capsy
     assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
 
     settled = graph_path.read_text(encoding="utf-8")
-    report_path = root / GRAPHIFY_OUT / "GRAPH_REPORT.md"
+    report_path = root / SPRAWL_OUT / "GRAPH_REPORT.md"
     settled_report = report_path.read_text(encoding="utf-8")
 
     capsys.readouterr()
@@ -1444,26 +1444,26 @@ def test_a_resolved_verdict_also_re_opens_the_gate(tmp_path):
     A stale flag that is left in graph.json after the code goes back to what
     the intent describes would be a lie the report keeps repeating.
     """
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
     _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
     assert _rebuild_code(root, drift=True)
     assert _load_nodes(graph_path)[node_id]["drift"]["status"] == "stale"
-    assert "## Intent drift" in (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(
+    assert "## Intent drift" in (root / SPRAWL_OUT / "GRAPH_REPORT.md").read_text(
         encoding="utf-8")
 
     _commit(root, "revert: back to the flat charge", {"mod.py": _ORIGINAL})
     assert _rebuild_code(root, drift=True)
 
     assert "drift" not in _load_nodes(graph_path)[node_id]
-    assert "## Intent drift" not in (root / GRAPHIFY_OUT / "GRAPH_REPORT.md").read_text(
+    assert "## Intent drift" not in (root / SPRAWL_OUT / "GRAPH_REPORT.md").read_text(
         encoding="utf-8")
 
 
 def test_a_body_only_edit_is_untouched_when_drift_is_off(tmp_path, capsys):
     """No opt-in, no cost: the gate behaves exactly as it did before M4."""
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root, graph_path, _node_id = _excavated_rebuild_repo(tmp_path)
     settled = graph_path.read_text(encoding="utf-8")
@@ -1494,7 +1494,7 @@ def test_generate_reads_drift_off_the_graph_when_no_caller_passes_it(tmp_path):
     Any report generated from a graph that carries them surfaces the section,
     so no code path has to remember to wire a `drift=` kwarg in.
     """
-    from graphify.report import generate
+    from sprawl.report import generate
 
     G = nx.DiGraph()
     G.add_node("a", label="a.py", file_type="code", source_file="a.py",
@@ -1514,19 +1514,19 @@ def test_generate_reads_drift_off_the_graph_when_no_caller_passes_it(tmp_path):
 
 def test_cluster_only_preserves_an_existing_intent_drift_section(tmp_path, monkeypatch):
     """F2(b): a re-cluster used to silently strip the section off a flagged graph."""
-    import graphify.__main__ as cli
-    from graphify.watch import _rebuild_code
+    import sprawl.__main__ as cli
+    from sprawl.watch import _rebuild_code
 
     root, graph_path, node_id = _excavated_rebuild_repo(tmp_path)
     _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
     assert _rebuild_code(root, drift=True)
-    report_path = root / GRAPHIFY_OUT / "GRAPH_REPORT.md"
+    report_path = root / SPRAWL_OUT / "GRAPH_REPORT.md"
     assert "## Intent drift" in report_path.read_text(encoding="utf-8")
 
     monkeypatch.setattr(cli, "_check_skill_version", lambda _: None)
     monkeypatch.setattr(
         cli.sys, "argv",
-        ["graphify", "cluster-only", str(root), "--no-label", "--no-viz"],
+        ["sprawl", "cluster-only", str(root), "--no-label", "--no-viz"],
     )
     cli.main()
 
@@ -1537,20 +1537,20 @@ def test_cluster_only_preserves_an_existing_intent_drift_section(tmp_path, monke
 
 
 def test_cli_drift_surfaces_its_verdicts_in_the_report(tmp_path, monkeypatch, capsys):
-    """F2(a): `graphify drift` wrote flags nobody could see.
+    """F2(a): `sprawl drift` wrote flags nobody could see.
 
     It re-clusters nothing, so it splices its own section into the existing
     report rather than regenerating one it has no analysis for.
     """
-    from graphify.watch import _rebuild_code
+    from sprawl.watch import _rebuild_code
 
     root, graph_path, _node_id = _excavated_rebuild_repo(tmp_path)
     assert _rebuild_code(root, drift=False)
-    report_path = root / GRAPHIFY_OUT / "GRAPH_REPORT.md"
+    report_path = root / SPRAWL_OUT / "GRAPH_REPORT.md"
     assert "## Intent drift" not in report_path.read_text(encoding="utf-8")
 
     _commit(root, "perf: retune the charge", {"mod.py": _BEHAVIOUR_ONLY})
-    _run_cli(monkeypatch, ["graphify", "drift", str(root)])
+    _run_cli(monkeypatch, ["sprawl", "drift", str(root)])
     capsys.readouterr()
 
     assert "## Intent drift" in report_path.read_text(encoding="utf-8")
@@ -1564,7 +1564,7 @@ def test_the_spliced_section_is_identical_to_a_generated_one(tmp_path):
     discipline — so a report that has been refreshed in place and one built
     from scratch cannot diverge.
     """
-    from graphify.report import generate, refresh_drift_section
+    from sprawl.report import generate, refresh_drift_section
 
     G = nx.DiGraph()
     G.add_node("a", label="a.py", file_type="code", source_file="a.py")
@@ -1593,7 +1593,7 @@ def test_the_spliced_section_is_identical_to_a_generated_one(tmp_path):
 
 def test_refresh_drift_section_is_best_effort(tmp_path):
     """Never raises, whatever it is pointed at — a report is not worth a crash."""
-    from graphify.report import refresh_drift_section
+    from sprawl.report import refresh_drift_section
 
     assert refresh_drift_section(tmp_path / "missing.md", []) is False
     assert refresh_drift_section(tmp_path, []) is False

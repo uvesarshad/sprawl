@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Graphify"/>
+  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Sprawl"/>
 </p>
 
 <p align="center">
@@ -14,28 +14,28 @@
   <a href="https://www.linkedin.com/company/graphify-labs"><img src="https://img.shields.io/badge/LinkedIn-Graphify%20Labs-0077B5?logo=linkedin" alt="LinkedIn"/></a>
 </p>
 
-**Sun'iy intellektga asoslangan kod yordamchilari uchun ko'nikma.** Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, OpenClaw, Factory Droid, Trae, Hermes, Kiro yoki Google Antigravity da `/graphify` deb yozing — u sizning fayllaringizni o'qiydi, bilim grafini quradi va siz bilmagan tuzilmani sizga qaytaradi. Kod bazasini tezroq tushuning. Arxitektura qarorlari ortidagi "nima uchun" savoliga javob toping.
+**Sun'iy intellektga asoslangan kod yordamchilari uchun ko'nikma.** Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, OpenClaw, Factory Droid, Trae, Hermes, Kiro yoki Google Antigravity da `/sprawl` deb yozing — u sizning fayllaringizni o'qiydi, bilim grafini quradi va siz bilmagan tuzilmani sizga qaytaradi. Kod bazasini tezroq tushuning. Arxitektura qarorlari ortidagi "nima uchun" savoliga javob toping.
 
-To'liq multimodal. Kod, PDF, markdown, ekran tasvirlari, diagrammalar, doska suratlari, boshqa tillardagi tasvirlar, video va audio fayllarni qo'shing — graphify ularning barchasidan tushuncha va aloqalarni chiqarib, bitta grafga birlashtiradi. Videolar Whisper yordamida mahalliy ravishda transkripsiya qilinadi, sizning korpusingizdan olingan domen-maxsus so'rov bilan. tree-sitter AST orqali 25 ta dasturlash tilini qo'llab-quvvatlaydi (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
+To'liq multimodal. Kod, PDF, markdown, ekran tasvirlari, diagrammalar, doska suratlari, boshqa tillardagi tasvirlar, video va audio fayllarni qo'shing — sprawl ularning barchasidan tushuncha va aloqalarni chiqarib, bitta grafga birlashtiradi. Videolar Whisper yordamida mahalliy ravishda transkripsiya qilinadi, sizning korpusingizdan olingan domen-maxsus so'rov bilan. tree-sitter AST orqali 25 ta dasturlash tilini qo'llab-quvvatlaydi (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
 
-> Andrej Karpati maqolalar, tvitlar, ekran tasvirlari va eslatmalarni saqlaydigan `/raw` papkasini yuritadi. graphify ushbu muammoga javob — xom fayllarni o'qishga nisbatan har bir so'rov uchun **71,5 marta** kamroq token, sessiyalar orasida saqlanadi, topilgan va xulosa qilinganlar haqida halol.
-
-```
-/graphify .                        # istalgan papka bilan ishlaydi — kod, eslatmalar, maqolalar, hammasi
-```
+> Andrej Karpati maqolalar, tvitlar, ekran tasvirlari va eslatmalarni saqlaydigan `/raw` papkasini yuritadi. sprawl ushbu muammoga javob — xom fayllarni o'qishga nisbatan har bir so'rov uchun **71,5 marta** kamroq token, sessiyalar orasida saqlanadi, topilgan va xulosa qilinganlar haqida halol.
 
 ```
-graphify-out/
+/sprawl .                        # istalgan papka bilan ishlaydi — kod, eslatmalar, maqolalar, hammasi
+```
+
+```
+sprawl-out/
 ├── graph.html       interaktiv graf — brauzerda oching, tugunlarni bosing, qidiring, filtrlang
 ├── GRAPH_REPORT.md  god-tugunlar, kutilmagan aloqalar, taklif qilingan savollar
 ├── graph.json       doimiy graf — haftalardan keyin qayta o'qimasdan so'rov qiling
 └── cache/           SHA256-kesh — qayta ishga tushirish faqat o'zgargan fayllarni qayta ishlaydi
 ```
 
-Papkalarni istisno qilish uchun `.graphifyignore` faylini qo'shing:
+Papkalarni istisno qilish uchun `.sprawlignore` faylini qo'shing:
 
 ```
-# .graphifyignore
+# .sprawlignore
 vendor/
 node_modules/
 dist/
@@ -46,7 +46,7 @@ Sintaksisi `.gitignore` ga o'xshash.
 
 ## Qanday ishlaydi
 
-graphify uch bosqichda ishlaydi. Birinchi navbatda, deterministik AST bosqichi kod fayllaridan tuzilmani chiqaradi (klasslar, funksiyalar, importlar, chaqiruv graflari, docstring lar, sabab izohlari) — LLM ishtirokisiz. Keyin video va audio fayllar faster-whisper yordamida mahalliy ravishda transkripsiya qilinadi. Nihoyat, Claude subagentlari hujjatlar, maqolalar, tasvirlar va transkriptlar ustida parallel ishlab, tushunchalar, aloqalar va dizayn asoslarini chiqarib oladi. Natijalar NetworkX grafiga birlashtiriladi, Leiden hamjamiyat aniqlash algoritmi bilan klasterlanadi va interaktiv HTML, so'rov qilinadigan JSON hamda tabiiy tildagi audit hisoboti sifatida eksport qilinadi.
+sprawl uch bosqichda ishlaydi. Birinchi navbatda, deterministik AST bosqichi kod fayllaridan tuzilmani chiqaradi (klasslar, funksiyalar, importlar, chaqiruv graflari, docstring lar, sabab izohlari) — LLM ishtirokisiz. Keyin video va audio fayllar faster-whisper yordamida mahalliy ravishda transkripsiya qilinadi. Nihoyat, Claude subagentlari hujjatlar, maqolalar, tasvirlar va transkriptlar ustida parallel ishlab, tushunchalar, aloqalar va dizayn asoslarini chiqarib oladi. Natijalar NetworkX grafiga birlashtiriladi, Leiden hamjamiyat aniqlash algoritmi bilan klasterlanadi va interaktiv HTML, so'rov qilinadigan JSON hamda tabiiy tildagi audit hisoboti sifatida eksport qilinadi.
 
 **Klasterlash graf topologiyasiga asoslangan — embedding ishlatilmaydi.** Leiden hamjamiyatlarni qirralar zichligi bo'yicha topadi. Claude tomonidan chiqarilgan semantik o'xshashlik qirralari (`semantically_similar_to`, INFERRED deb belgilangan) allaqachon grafda. Graf tuzilmasining o'zi o'xshashlik signali. Alohida embedding bosqichi yoki vektor ma'lumotlar bazasi shart emas.
 
@@ -58,43 +58,43 @@ Har bir aloqa `EXTRACTED` (manbada to'g'ridan-to'g'ri topilgan), `INFERRED` (ish
 
 ```bash
 # Tavsiya etiladi — Mac va Linux da PATH ni sozlashsiz ishlaydi
-uv tool install graphifyy && graphify install
+uv tool install sprawl && sprawl install
 # yoki pipx bilan
-pipx install graphifyy && graphify install
+pipx install sprawl && sprawl install
 # yoki oddiy pip
-pip install graphifyy && graphify install
+pip install sprawl && sprawl install
 ```
 
-> **Rasmiy paket:** PyPI dagi paket nomi `graphifyy` (`pip install graphifyy` orqali o'rnatiladi). PyPI dagi boshqa `graphify*` nomli paketlar bu loyiha bilan bog'liq emas. Yagona rasmiy repozitoriy — [safishamsi/graphify](https://github.com/safishamsi/graphify).
+> **Rasmiy paket:** PyPI dagi paket nomi `sprawl` (`pip install sprawl` orqali o'rnatiladi). PyPI dagi boshqa `sprawl*` nomli paketlar bu loyiha bilan bog'liq emas. Yagona rasmiy repozitoriy — [safishamsi/graphify](https://github.com/safishamsi/graphify).
 
 ### Platforma qo'llab-quvvatlash
 
 | Platforma | O'rnatish buyrug'i |
 |-----------|--------------------|
-| Claude Code (Linux/Mac) | `graphify install` |
-| Claude Code (Windows) | `graphify install` (avto-aniqlash) yoki `graphify install --platform windows` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| GitHub Copilot CLI | `graphify install --platform copilot` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify install --platform aider` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Trae CN | `graphify install --platform trae-cn` |
-| Gemini CLI | `graphify install --platform gemini` |
-| Hermes | `graphify install --platform hermes` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Cursor | `graphify cursor install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code (Linux/Mac) | `sprawl install` |
+| Claude Code (Windows) | `sprawl install` (avto-aniqlash) yoki `sprawl install --platform windows` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| GitHub Copilot CLI | `sprawl install --platform copilot` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl install --platform aider` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Trae CN | `sprawl install --platform trae-cn` |
+| Gemini CLI | `sprawl install --platform gemini` |
+| Hermes | `sprawl install --platform hermes` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Cursor | `sprawl cursor install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 Keyin AI yordamchingizni oching va kiriting:
 
 ```
-/graphify .
+/sprawl .
 ```
 
-Eslatma: Codex ko'nikmalar uchun `/` o'rniga `$` ishlatadi, shuning uchun `$graphify .` deb kiriting.
+Eslatma: Codex ko'nikmalar uchun `/` o'rniga `$` ishlatadi, shuning uchun `$sprawl .` deb kiriting.
 
 ### Yordamchini har doim grafdan foydalanishga majbur qilish (tavsiya etiladi)
 
@@ -102,35 +102,35 @@ Graf qurilgandan so'ng, loyihangizda buni bir marta bajaring:
 
 | Platforma | Buyruq |
 |-----------|--------|
-| Claude Code | `graphify claude install` |
-| Codex | `graphify codex install` |
-| OpenCode | `graphify opencode install` |
-| Cursor | `graphify cursor install` |
-| Gemini CLI | `graphify gemini install` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code | `sprawl claude install` |
+| Codex | `sprawl codex install` |
+| OpenCode | `sprawl opencode install` |
+| Cursor | `sprawl cursor install` |
+| Gemini CLI | `sprawl gemini install` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 ## Foydalanish
 
 ```
-/graphify                          # joriy katalog
-/graphify ./raw                    # ma'lum bir papka
-/graphify ./raw --mode deep        # INFERRED qirralarini agressivroq chiqarish
-/graphify ./raw --update           # faqat o'zgargan fayllarni qayta chiqarish
-/graphify ./raw --directed         # yo'naltirilgan graf
-/graphify ./raw --cluster-only     # mavjud grafda klasterlashni qayta ishga tushirish
-/graphify ./raw --no-viz           # HTML siz, faqat hisobot + JSON
-/graphify ./raw --obsidian         # Obsidian vault yaratish (opsional)
+/sprawl                          # joriy katalog
+/sprawl ./raw                    # ma'lum bir papka
+/sprawl ./raw --mode deep        # INFERRED qirralarini agressivroq chiqarish
+/sprawl ./raw --update           # faqat o'zgargan fayllarni qayta chiqarish
+/sprawl ./raw --directed         # yo'naltirilgan graf
+/sprawl ./raw --cluster-only     # mavjud grafda klasterlashni qayta ishga tushirish
+/sprawl ./raw --no-viz           # HTML siz, faqat hisobot + JSON
+/sprawl ./raw --obsidian         # Obsidian vault yaratish (opsional)
 
-/graphify add https://arxiv.org/abs/1706.03762   # maqolani olish
-/graphify add <video-url>                         # audio yuklab olish, transkripsiya qilish va qo'shish
-/graphify query "Attention ni optimallashtiruvchi bilan nima bog'laydi?"
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl add https://arxiv.org/abs/1706.03762   # maqolani olish
+/sprawl add <video-url>                         # audio yuklab olish, transkripsiya qilish va qo'shish
+/sprawl query "Attention ni optimallashtiruvchi bilan nima bog'laydi?"
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-graphify hook install              # Git ilgaklarini o'rnatish
-graphify update ./src              # kod fayllarini qayta chiqarish, LLM siz
-graphify watch ./src               # grafni avtomatik yangilash
+sprawl hook install              # Git ilgaklarini o'rnatish
+sprawl update ./src              # kod fayllarini qayta chiqarish, LLM siz
+sprawl watch ./src               # grafni avtomatik yangilash
 ```
 
 ## Nima olasiz
@@ -149,19 +149,19 @@ graphify watch ./src               # grafni avtomatik yangilash
 
 **Avto-sinxronlash** (`--watch`) — kod o'zgarganida grafni avtomatik yangilaydi.
 
-**Git ilgaklari** (`graphify hook install`) — post-commit va post-checkout ilgaklarini o'rnatadi.
+**Git ilgaklari** (`sprawl hook install`) — post-commit va post-checkout ilgaklarini o'rnatadi.
 
 ## Maxfiylik
 
-graphify hujjatlar, maqolalar va tasvirlardan semantik chiqarish uchun fayl mazmunini AI yordamchingizning model API siga yuboradi. Kod fayllari tree-sitter AST orqali mahalliy ravishda qayta ishlanadi. Video va audio fayllar faster-whisper bilan mahalliy ravishda transkripsiya qilinadi. Hech qanday telemetriya, foydalanishni kuzatish yo'q.
+sprawl hujjatlar, maqolalar va tasvirlardan semantik chiqarish uchun fayl mazmunini AI yordamchingizning model API siga yuboradi. Kod fayllari tree-sitter AST orqali mahalliy ravishda qayta ishlanadi. Video va audio fayllar faster-whisper bilan mahalliy ravishda transkripsiya qilinadi. Hech qanday telemetriya, foydalanishni kuzatish yo'q.
 
 ## Texnologiyalar to'plami
 
 NetworkX + Leiden (graspologic) + tree-sitter + vis.js. Semantik chiqarish Claude, GPT-4 yoki sizning platformangiz modeli orqali. Video transkripsiyasi faster-whisper + yt-dlp orqali (opsional).
 
-## graphify ustida qurilgan — Penpax
+## sprawl ustida qurilgan — Penpax
 
-[**Penpax**](https://safishamsi.github.io/penpax.ai) — graphify ustidagi korporativ qatlam. graphify fayllar papkasini bilim grafiga aylantirganidek, Penpax o'sha yondashuvni butun ish hayotingizga uzluksiz qo'llaydi.
+[**Penpax**](https://safishamsi.github.io/penpax.ai) — sprawl ustidagi korporativ qatlam. sprawl fayllar papkasini bilim grafiga aylantirganidek, Penpax o'sha yondashuvni butun ish hayotingizga uzluksiz qo'llaydi.
 
 **Tez orada bepul sinov muddati.** [Kutish ro'yxatiga qo'shiling →](https://safishamsi.github.io/penpax.ai)
 

@@ -5,7 +5,7 @@ import subprocess
 from types import SimpleNamespace
 from pathlib import Path
 import pytest
-from graphify.hooks import install, uninstall, status, _hooks_dir, _HOOK_MARKER, _CHECKOUT_MARKER
+from sprawl.hooks import install, uninstall, status, _hooks_dir, _HOOK_MARKER, _CHECKOUT_MARKER
 
 
 def _make_git_repo(tmp_path: Path) -> Path:
@@ -158,19 +158,19 @@ def test_hooks_dir_accepts_absolute_git_hooks_path(tmp_path, monkeypatch):
 
 def test_hook_skips_head_on_exe():
     """Hook script must skip shebang extraction for .exe binaries (Windows)."""
-    from graphify.hooks import _PYTHON_DETECT
+    from sprawl.hooks import _PYTHON_DETECT
     assert "*.exe) _SHEBANG=" in _PYTHON_DETECT or '*.exe)' in _PYTHON_DETECT
 
 
 def test_install_embeds_pinned_interpreter(tmp_path):
     """Hook scripts must embed sys.executable so the hook works without the
-    graphify launcher on PATH (uv tool / pipx isolation, #1127).
+    sprawl launcher on PATH (uv tool / pipx isolation, #1127).
 
-    When graphify is installed via `uv tool install graphifyy` or `pipx install
-    graphifyy`, the interpreter lives in an isolated venv and the launcher is in
+    When sprawl is installed via `uv tool install sprawl` or `pipx install
+    sprawl`, the interpreter lives in an isolated venv and the launcher is in
     ~/.local/bin.  GUI git clients and CI runners often run with a minimal PATH
-    that omits that directory, so `command -v graphify` fails, the python3/python
-    fallbacks cannot import graphify (wrong venv), and the hook silently exits 0.
+    that omits that directory, so `command -v sprawl` fails, the python3/python
+    fallbacks cannot import sprawl (wrong venv), and the hook silently exits 0.
     Pinning sys.executable at install time makes the hook work regardless of PATH.
     """
     import re, sys
@@ -194,21 +194,21 @@ def test_install_fallback_is_loud_not_silent(tmp_path):
     A silent no-op (the pre-fix behaviour) leaves the user with no indication
     that the hook ran but found nothing, making the bug extremely hard to diagnose.
     """
-    from graphify.hooks import _PYTHON_DETECT
+    from sprawl.hooks import _PYTHON_DETECT
     assert "could not locate" in _PYTHON_DETECT, (
         "fallback branch must print a diagnostic message; bare 'exit 0' is silent and unhelpful"
     )
 
 
 def test_hook_check_no_additionalContext(tmp_path):
-    """graphify hook-check must not emit additionalContext — Codex Desktop rejects it."""
+    """sprawl hook-check must not emit additionalContext — Codex Desktop rejects it."""
     import sys
-    out = tmp_path / "graphify-out"
+    out = tmp_path / "sprawl-out"
     out.mkdir()
     (out / "graph.json").write_text("{}", encoding="utf-8")
 
     result = subprocess.run(
-        [sys.executable, "-m", "graphify", "hook-check"],
+        [sys.executable, "-m", "sprawl", "hook-check"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -224,7 +224,7 @@ def test_hook_check_no_additionalContext(tmp_path):
 import ast  # noqa: E402
 import re  # noqa: E402
 
-from graphify.hooks import (  # noqa: E402
+from sprawl.hooks import (  # noqa: E402
     _HOOK_SCRIPT,
     _CHECKOUT_SCRIPT,
     _REBUILD_BODY_COMMIT,
@@ -261,11 +261,11 @@ def test_hooks_limit_windows_workers_by_default(name, script):
     ProcessPoolExecutor children. Hook-triggered rebuilds should default to one
     worker there, while still allowing explicit user overrides."""
     assert '[ -n "${WINDIR:-}" ] || [ -n "${MSYSTEM:-}" ]' in script
-    assert 'export GRAPHIFY_MAX_WORKERS="${GRAPHIFY_MAX_WORKERS:-1}"' in script
+    assert 'export SPRAWL_MAX_WORKERS="${SPRAWL_MAX_WORKERS:-1}"' in script
 
 
 def _launcher_payload(script: str) -> str:
-    """Extract the `python -c "<payload>"` the hook hands to GRAPHIFY_PYTHON.
+    """Extract the `python -c "<payload>"` the hook hands to SPRAWL_PYTHON.
 
     The launcher is the only `-c` invocation whose body begins with
     `import os, subprocess, sys` (the interpreter-detection probes in
@@ -309,22 +309,22 @@ def test_rebuild_bodies_are_shell_quote_safe():
     "name,body",
     [("post-commit", _REBUILD_BODY_COMMIT), ("post-checkout", _REBUILD_BODY_CHECKOUT)],
 )
-def test_rebuild_bodies_read_graphify_root(name, body):
+def test_rebuild_bodies_read_sprawl_root(name, body):
     """The rebuild must honour the persisted scan root rather than hardcoding the
-    repo top (#1173). Both bodies read <output-dir>/.graphify_root and pass the
+    repo top (#1173). Both bodies read <output-dir>/.sprawl_root and pass the
     recovered root to _rebuild_code instead of the bare Path('.')."""
-    assert ".graphify_root" in body, f"{name} ignores .graphify_root (#1173)"
-    # The output dir is resolved from GRAPHIFY_OUT at hook-run time, not hardcoded
-    # to graphify-out/, so a renamed output dir is still found (#1423).
-    assert "GRAPHIFY_OUT" in body, f"{name} ignores the GRAPHIFY_OUT override (#1423)"
+    assert ".sprawl_root" in body, f"{name} ignores .sprawl_root (#1173)"
+    # The output dir is resolved from SPRAWL_OUT at hook-run time, not hardcoded
+    # to sprawl-out/, so a renamed output dir is still found (#1423).
+    assert "SPRAWL_OUT" in body, f"{name} ignores the SPRAWL_OUT override (#1423)"
     # The recovered root is what gets rebuilt, not a hardcoded cwd.
     assert "_rebuild_code(_root" in body, f"{name} does not pass the recovered root"
     # Quote-safe inside the shell-double-quoted launcher: single quotes only.
     assert "read_text(encoding='utf-8')" in body, f"{name} root read is not single-quoted"
 
 
-def test_rebuild_bodies_with_graphify_root_are_valid_python():
-    """The .graphify_root snippet must parse so a quoting slip can't ship a hook
+def test_rebuild_bodies_with_sprawl_root_are_valid_python():
+    """The .sprawl_root snippet must parse so a quoting slip can't ship a hook
     that crashes the moment git fires it (#1173)."""
     for body in (_REBUILD_BODY_COMMIT, _REBUILD_BODY_CHECKOUT):
         ast.parse(body)
@@ -355,11 +355,11 @@ def test_rebuild_bodies_arm_a_timeout_without_sigalrm(name, body):
     assert len(prefixes) == 1, f"{name} mixes log prefixes {sorted(prefixes)} (#2148)"
 
 
-def test_detached_launch_targets_graphify_python():
-    """The launcher must run via the resolved $GRAPHIFY_PYTHON, not a bare
+def test_detached_launch_targets_sprawl_python():
+    """The launcher must run via the resolved $SPRAWL_PYTHON, not a bare
     `python`, so it uses the same interpreter the detection block selected."""
     snippet = _detached_launch(_REBUILD_BODY_COMMIT)
-    assert snippet.startswith('"$GRAPHIFY_PYTHON" -c "')
+    assert snippet.startswith('"$SPRAWL_PYTHON" -c "')
     assert "nohup" not in snippet
 
 
@@ -389,7 +389,7 @@ def _set_hookspath(repo: Path, value: str) -> None:
 def test_windows_hookspath_rejected_no_junk_dir_on_posix(tmp_path, monkeypatch, winpath):
     """A Windows-style core.hooksPath must raise (loud failure), not silently
     create a backslash-named junk directory and report success on POSIX/WSL (#1385)."""
-    monkeypatch.setattr("graphify.hooks.os.name", "posix")
+    monkeypatch.setattr("sprawl.hooks.os.name", "posix")
     repo = _make_git_repo(tmp_path)
     _set_hookspath(repo, winpath)
     with pytest.raises(RuntimeError, match="Windows path"):
@@ -418,34 +418,34 @@ def test_default_hooks_dir_unaffected(tmp_path):
 # ── foreground hook cost: probes must be cheap and quiet ─────────────────────
 
 def test_probes_use_find_spec_not_full_import():
-    """`python -c "import graphify"` executes the FULL package import — 10s+ on a
+    """`python -c "import sprawl"` executes the FULL package import — 10s+ on a
     cold cache or AV-scanned site-packages — and could run up to four times
     synchronously before the detached launch even started, so every commit
     stalled for tens of seconds. Probes must locate the package with
     importlib.util.find_spec (no execution); the detached rebuild still reports
     a broken install loudly in its log."""
-    from graphify.hooks import _PYTHON_DETECT
-    assert '-c "import graphify"' not in _PYTHON_DETECT, (
+    from sprawl.hooks import _PYTHON_DETECT
+    assert '-c "import sprawl"' not in _PYTHON_DETECT, (
         "interpreter probe still imports the full package in the hook foreground"
     )
     assert "find_spec" in _PYTHON_DETECT
 
 
 def test_shebang_read_is_null_byte_safe():
-    """On Windows, `command -v graphify` can return the launcher path WITHOUT its
+    """On Windows, `command -v sprawl` can return the launcher path WITHOUT its
     .exe suffix, so the `*.exe)` guard misses and the shebang probe reads a
     BINARY: the shell then warns 'ignored null byte in input' on every commit and
     the extracted garbage always falls through to the slow fallbacks. The read
     must strip NULs before the command substitution sees them."""
-    from graphify.hooks import _PYTHON_DETECT
+    from sprawl.hooks import _PYTHON_DETECT
     assert "tr -d '\\000'" in _PYTHON_DETECT, "shebang read is not NUL-safe"
 
 
 def test_probe_prefers_sibling_python_exe_on_windows_layouts():
-    """pip on Windows puts Scripts/graphify(.exe) beside ..\\python.exe (or
+    """pip on Windows puts Scripts/sprawl(.exe) beside ..\\python.exe (or
     .\\python.exe in a venv). Resolving that directly beats shebang-parsing a
     binary launcher — and works whether or not command -v kept the suffix."""
-    from graphify.hooks import _PYTHON_DETECT
+    from sprawl.hooks import _PYTHON_DETECT
     assert "/../python.exe" in _PYTHON_DETECT
     assert "/python.exe" in _PYTHON_DETECT
 
@@ -453,7 +453,7 @@ def test_probe_prefers_sibling_python_exe_on_windows_layouts():
 def _extract_case_pattern(marker: str) -> str:
     """Pull the `*[!...]*` glob portion of a real case arm out of _PYTHON_DETECT
     by a unique anchor, so tests run against the emitted text, not a copy."""
-    from graphify.hooks import _PYTHON_DETECT
+    from sprawl.hooks import _PYTHON_DETECT
     for line in _PYTHON_DETECT.splitlines():
         if marker in line:
             return line.strip().split(")")[0]
@@ -479,7 +479,7 @@ def _shell_verdict(pattern: str, candidate: str) -> str:
     r"C:\Python311\python.exe",
 ])
 def test_file_path_allowlist_accepts_windows_backslash_path(winpath):
-    """#2126: the .graphify_python FILE allowlist must accept real Windows paths
+    """#2126: the .sprawl_python FILE allowlist must accept real Windows paths
     at actual shell runtime. Old pattern rejected them due to bash bracket-escape."""
     pattern = _extract_case_pattern('_FROM_FILE=""')
     assert _shell_verdict(pattern, winpath) == "ACCEPTED", (
@@ -494,7 +494,7 @@ def test_file_path_allowlist_accepts_windows_backslash_path(winpath):
 def test_shebang_allowlist_accepts_windows_backslash_path(shebang_path):
     """#2126: the shebang-parsed launcher allowlist had no `:` or `\\` at all, so
     any Windows-style shebang path was unconditionally emptied. Must ACCEPT now."""
-    pattern = _extract_case_pattern('GRAPHIFY_PYTHON="" ;;')
+    pattern = _extract_case_pattern('SPRAWL_PYTHON="" ;;')
     assert _shell_verdict(pattern, shebang_path) == "ACCEPTED", (
         f"Windows shebang path {shebang_path!r} rejected by launcher allowlist"
     )
@@ -505,7 +505,7 @@ def test_shebang_allowlist_accepts_windows_backslash_path(shebang_path):
 def test_python_detect_allowlists_still_reject_shell_metacharacters(dangerous):
     """Guard against a naive fix (backslash right before `]`) that forms a
     `:`-to-`\\` range admitting `;`, backtick, `$`. Both allowlists must reject."""
-    for marker in ('_FROM_FILE=""', 'GRAPHIFY_PYTHON="" ;;'):
+    for marker in ('_FROM_FILE=""', 'SPRAWL_PYTHON="" ;;'):
         pattern = _extract_case_pattern(marker)
         assert _shell_verdict(pattern, dangerous) == "REJECTED", (
             f"{marker} allowlist wrongly accepted dangerous input {dangerous!r}"
@@ -522,11 +522,11 @@ def test_hooks_reuse_git_dir_from_env(name, script):
 
 @pytest.mark.parametrize("name,script", _HOOK_SCRIPTS)
 def test_hooks_honor_skip_env(name, script):
-    """GRAPHIFY_SKIP_HOOK=1 must suppress BOTH hooks. post-checkout previously
+    """SPRAWL_SKIP_HOOK=1 must suppress BOTH hooks. post-checkout previously
     lacked the check, so the var stopped commit rebuilds but not branch-switch
     ones (#1809)."""
-    assert '[ "${GRAPHIFY_SKIP_HOOK:-0}" = "1" ] && exit 0' in script, (
-        f"{name} does not honor GRAPHIFY_SKIP_HOOK"
+    assert '[ "${SPRAWL_SKIP_HOOK:-0}" = "1" ] && exit 0' in script, (
+        f"{name} does not honor SPRAWL_SKIP_HOOK"
     )
 
 
@@ -543,7 +543,7 @@ def test_hooks_skip_linked_worktrees(name, script):
 
 
 def _worktree_guard_snippet() -> str:
-    from graphify.hooks import _WORKTREE_GUARD
+    from sprawl.hooks import _WORKTREE_GUARD
     return _WORKTREE_GUARD + "echo RAN\n"
 
 
@@ -621,12 +621,12 @@ def test_hooks_dir_duplicate_config_keys_honor_custom_hookspath(tmp_path, capsys
 # ── #1902: hook install must register the graph.json union merge driver ─────
 
 def test_install_registers_merge_driver(tmp_path):
-    """install() must set merge.graphify.* via git config and add the
+    """install() must set merge.sprawl.* via git config and add the
     .gitattributes line that README/CHANGELOG 0.7.0 document (#1902)."""
     repo = _make_git_repo(tmp_path)
     result = install(repo)
     res = subprocess.run(
-        ["git", "-C", str(repo), "config", "--get", "merge.graphify.driver"],
+        ["git", "-C", str(repo), "config", "--get", "merge.sprawl.driver"],
         capture_output=True, text=True,
     )
     assert res.returncode == 0
@@ -635,7 +635,7 @@ def test_install_registers_merge_driver(tmp_path):
     assert "merge-driver %O %A %B" in driver
     attrs = (repo / ".gitattributes").read_text(encoding="utf-8")
     assert any(
-        "graph.json" in line and "merge=graphify" in line
+        "graph.json" in line and "merge=sprawl" in line
         for line in attrs.splitlines()
     )
     assert "merge driver" in result
@@ -647,7 +647,7 @@ def test_install_merge_driver_idempotent(tmp_path):
     install(repo)
     install(repo)
     lines = (repo / ".gitattributes").read_text(encoding="utf-8").splitlines()
-    matches = [l for l in lines if "merge=graphify" in l]
+    matches = [l for l in lines if "merge=sprawl" in l]
     assert len(matches) == 1
 
 
@@ -658,30 +658,30 @@ def test_install_preserves_existing_gitattributes(tmp_path):
     install(repo)
     content = (repo / ".gitattributes").read_text(encoding="utf-8")
     assert "*.png binary" in content
-    assert "merge=graphify" in content
+    assert "merge=sprawl" in content
 
 
 def test_uninstall_removes_merge_driver_keeps_other_attrs(tmp_path):
-    """uninstall() must unset merge.graphify.* and remove only the graphify
+    """uninstall() must unset merge.sprawl.* and remove only the sprawl
     .gitattributes line, keeping the file when other entries exist."""
     repo = _make_git_repo(tmp_path)
     (repo / ".gitattributes").write_text("*.png binary\n", encoding="utf-8")
     install(repo)
     uninstall(repo)
     res = subprocess.run(
-        ["git", "-C", str(repo), "config", "--get", "merge.graphify.driver"],
+        ["git", "-C", str(repo), "config", "--get", "merge.sprawl.driver"],
         capture_output=True, text=True,
     )
     assert res.returncode != 0
     content = (repo / ".gitattributes").read_text(encoding="utf-8")
     assert "*.png binary" in content
-    assert "merge=graphify" not in content
+    assert "merge=sprawl" not in content
 
 
 @pytest.mark.parametrize("exe", [
-    r"C:\Users\First Last\AppData\Roaming\uv\tools\graphifyy\Scripts\python.exe",
+    r"C:\Users\First Last\AppData\Roaming\uv\tools\sprawl\Scripts\python.exe",
     r"C:\Program Files\Python312\python.exe",
-    "/home/first last/.local/share/uv/tools/graphifyy/bin/python",
+    "/home/first last/.local/share/uv/tools/sprawl/bin/python",
 ])
 def test_pinned_python_accepts_paths_containing_spaces(exe, monkeypatch):
     """#2166: a space must not empty the pin.
@@ -694,7 +694,7 @@ def test_pinned_python_accepts_paths_containing_spaces(exe, monkeypatch):
     """
     import sys as _sys
 
-    from graphify.hooks import _pinned_python
+    from sprawl.hooks import _pinned_python
 
     monkeypatch.setattr(_sys, "executable", exe)
     assert _pinned_python() == exe, "a path containing a space must still be pinned"
@@ -713,7 +713,7 @@ def test_pinned_python_still_rejects_shell_metacharacters(exe, monkeypatch):
     start a substitution, end the single-quoted assignment, or chain a command."""
     import sys as _sys
 
-    from graphify.hooks import _pinned_python
+    from sprawl.hooks import _pinned_python
 
     monkeypatch.setattr(_sys, "executable", exe)
     assert _pinned_python() == "", f"dangerous interpreter path accepted: {exe!r}"
@@ -725,28 +725,28 @@ def test_merge_driver_quotes_interpreter_with_spaces(tmp_path, monkeypatch):
     import subprocess
     import sys as _sys
 
-    from graphify.hooks import install
+    from sprawl.hooks import install
 
-    exe = r"C:\Users\First Last\AppData\Roaming\uv\tools\graphifyy\Scripts\python.exe"
+    exe = r"C:\Users\First Last\AppData\Roaming\uv\tools\sprawl\Scripts\python.exe"
     repo = _make_git_repo(tmp_path)
     monkeypatch.setattr(_sys, "executable", exe)
     install(repo)
 
     driver = subprocess.run(
-        ["git", "-C", str(repo), "config", "--get", "merge.graphify.driver"],
+        ["git", "-C", str(repo), "config", "--get", "merge.sprawl.driver"],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
     assert driver.startswith(f'"{exe}"'), f"interpreter not quoted in merge driver: {driver!r}"
-    assert driver.endswith("-m graphify merge-driver %O %A %B")
+    assert driver.endswith("-m sprawl merge-driver %O %A %B")
 
 
 def test_install_pins_interpreter_path_with_spaces(tmp_path, monkeypatch):
     """#2166 end to end: the emitted hooks must carry the real interpreter, not ''."""
     import sys as _sys
 
-    from graphify.hooks import install
+    from sprawl.hooks import install
 
-    exe = r"C:\Users\First Last\AppData\Roaming\uv\tools\graphifyy\Scripts\python.exe"
+    exe = r"C:\Users\First Last\AppData\Roaming\uv\tools\sprawl\Scripts\python.exe"
     repo = _make_git_repo(tmp_path)
     monkeypatch.setattr(_sys, "executable", exe)
     install(repo)

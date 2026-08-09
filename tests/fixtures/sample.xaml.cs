@@ -1,6 +1,6 @@
 using System.Windows;
 
-namespace GraphifyDemo
+namespace SprawlDemo
 {
     public partial class MainWindow : Window
     {

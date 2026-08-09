@@ -1,10 +1,10 @@
-"""Tests for graphify/layout.py — server-side layout precompute (PRD M1.1).
+"""Tests for sprawl/layout.py — server-side layout precompute (PRD M1.1).
 
 The committed fixtures (200 and 1650 nodes, subsampled from a real 25k-node
 graph by tests/fixtures/make_subsample.py) stand in for the 25k fixture, which
 is local-only and must never be committed. The 25k performance target (<30s) is
 verified by hand against
-``/Users/uvesk/Documents/Projects/montrai/graphify-out/graph.json``; the CI-safe
+``/Users/uvesk/Documents/Projects/montrai/sprawl-out/graph.json``; the CI-safe
 proxy here is the 2k fixture.
 """
 
@@ -18,9 +18,9 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from graphify.affected import load_graph
-from graphify.export import to_json
-from graphify.layout import (
+from sprawl.affected import load_graph
+from sprawl.export import to_json
+from sprawl.layout import (
     LAYOUT_EXTENT,
     SPRING_LAYOUT_MAX_NODES,
     apply_layout,

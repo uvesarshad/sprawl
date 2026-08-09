@@ -5,8 +5,8 @@ from pathlib import Path
 
 pytest.importorskip("tree_sitter_sql", reason="tree-sitter-sql not installed; skip pg_introspect tests")
 
-from graphify.pg_introspect import introspect_postgres
-from graphify.validate import validate_extraction
+from sprawl.pg_introspect import introspect_postgres
+from sprawl.validate import validate_extraction
 
 
 # ---------------------------------------------------------------------------
@@ -363,8 +363,8 @@ def test_pg_introspect_import_error():
     with patch.dict("sys.modules", {"psycopg": None}):
         with pytest.raises(ImportError, match="psycopg is required") as exc_info:
             introspect_postgres("postgresql://localhost/db")
-    # #1906: the PyPI package is graphifyy (double-y), so the install hint must match
-    assert "graphifyy[postgres]" in str(exc_info.value)
+    # #1906: the PyPI package is sprawl (double-y), so the install hint must match
+    assert "sprawl[postgres]" in str(exc_info.value)
 
 
 def test_pg_introspect_uri_forward_slashes():

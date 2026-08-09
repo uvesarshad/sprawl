@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from graphify.extract import extract
+from sprawl.extract import extract
 
 
 def _extract(tmp_path, files: dict[str, str]):

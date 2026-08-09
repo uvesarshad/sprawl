@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from graphify import detect
+from sprawl import detect
 
 
 def test_os_path_noop_on_posix(monkeypatch):

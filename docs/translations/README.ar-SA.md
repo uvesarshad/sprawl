@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Graphify"/>
+  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Sprawl"/>
 </p>
 
 <p align="center">
@@ -16,20 +16,20 @@
 
 <div dir="rtl">
 
-**مهارة لمساعد برمجة الذكاء الاصطناعي.** اكتب `/graphify` في Claude Code أو Codex أو OpenCode أو Cursor أو Gemini CLI أو GitHub Copilot CLI أو VS Code Copilot Chat أو Aider أو OpenClaw أو Factory Droid أو Trae أو Hermes أو Kiro أو Google Antigravity — يقرأ ملفاتك ويبني رسماً بيانياً للمعرفة ويعيد إليك البنية التي لم تكن تعلم بوجودها. افهم قاعدة الكود بشكل أسرع. اكتشف "السبب" وراء القرارات المعمارية.
+**مهارة لمساعد برمجة الذكاء الاصطناعي.** اكتب `/sprawl` في Claude Code أو Codex أو OpenCode أو Cursor أو Gemini CLI أو GitHub Copilot CLI أو VS Code Copilot Chat أو Aider أو OpenClaw أو Factory Droid أو Trae أو Hermes أو Kiro أو Google Antigravity — يقرأ ملفاتك ويبني رسماً بيانياً للمعرفة ويعيد إليك البنية التي لم تكن تعلم بوجودها. افهم قاعدة الكود بشكل أسرع. اكتشف "السبب" وراء القرارات المعمارية.
 
-متعدد الوسائط بالكامل. أضف كوداً أو ملفات PDF أو markdown أو لقطات شاشة أو رسوماً بيانية أو صور سبورة أو صوراً بلغات أخرى أو ملفات فيديو وصوت — يستخرج graphify المفاهيم والعلاقات من كل ذلك ويربطها في رسم بياني واحد. يتم نسخ مقاطع الفيديو محلياً باستخدام Whisper. يدعم 25 لغة برمجة عبر tree-sitter AST (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
+متعدد الوسائط بالكامل. أضف كوداً أو ملفات PDF أو markdown أو لقطات شاشة أو رسوماً بيانية أو صور سبورة أو صوراً بلغات أخرى أو ملفات فيديو وصوت — يستخرج sprawl المفاهيم والعلاقات من كل ذلك ويربطها في رسم بياني واحد. يتم نسخ مقاطع الفيديو محلياً باستخدام Whisper. يدعم 25 لغة برمجة عبر tree-sitter AST (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
 
-> يحتفظ Andrej Karpathy بمجلد `/raw` يضع فيه الأوراق البحثية والتغريدات ولقطات الشاشة والملاحظات. graphify هو الإجابة على تلك المشكلة — **71.5 مرة** أقل في الرموز لكل استعلام مقارنةً بقراءة الملفات الخام، مستمر عبر الجلسات، صادق حول ما تم العثور عليه مقابل ما تم استنتاجه.
+> يحتفظ Andrej Karpathy بمجلد `/raw` يضع فيه الأوراق البحثية والتغريدات ولقطات الشاشة والملاحظات. sprawl هو الإجابة على تلك المشكلة — **71.5 مرة** أقل في الرموز لكل استعلام مقارنةً بقراءة الملفات الخام، مستمر عبر الجلسات، صادق حول ما تم العثور عليه مقابل ما تم استنتاجه.
 
 </div>
 
 ```
-/graphify .                        # يعمل مع أي مجلد — الكود، الملاحظات، الأوراق البحثية، كل شيء
+/sprawl .                        # يعمل مع أي مجلد — الكود، الملاحظات، الأوراق البحثية، كل شيء
 ```
 
 ```
-graphify-out/
+sprawl-out/
 ├── graph.html       رسم بياني تفاعلي — افتحه في أي متصفح، انقر على العقد، ابحث، صفّ
 ├── GRAPH_REPORT.md  عقد الإله، الاتصالات المفاجئة، الأسئلة المقترحة
 ├── graph.json       رسم بياني دائم — استعلم بعد أسابيع دون إعادة القراءة
@@ -38,12 +38,12 @@ graphify-out/
 
 <div dir="rtl">
 
-أضف ملف `.graphifyignore` لاستبعاد المجلدات:
+أضف ملف `.sprawlignore` لاستبعاد المجلدات:
 
 </div>
 
 ```
-# .graphifyignore
+# .sprawlignore
 vendor/
 node_modules/
 dist/
@@ -56,7 +56,7 @@ dist/
 
 ## كيف يعمل
 
-يعمل graphify في ثلاث مراحل. أولاً، تمريرة AST حتمية تستخرج البنية من ملفات الكود (الفئات، الدوال، الاستيرادات، رسوم بيانية الاستدعاء، docstrings، تعليقات المبرر) — دون الحاجة إلى LLM. ثانياً، يتم نسخ ملفات الفيديو والصوت محلياً باستخدام faster-whisper. ثالثاً، تعمل عوامل Claude الفرعية بالتوازي على المستندات والأوراق البحثية والصور والنصوص المكتوبة لاستخراج المفاهيم والعلاقات ومبررات التصميم. يتم دمج النتائج في رسم بياني NetworkX وتجميعها باستخدام Leiden وتصديرها كـ HTML تفاعلي وJSON قابل للاستعلام وتقرير تدقيق بلغة طبيعية.
+يعمل sprawl في ثلاث مراحل. أولاً، تمريرة AST حتمية تستخرج البنية من ملفات الكود (الفئات، الدوال، الاستيرادات، رسوم بيانية الاستدعاء، docstrings، تعليقات المبرر) — دون الحاجة إلى LLM. ثانياً، يتم نسخ ملفات الفيديو والصوت محلياً باستخدام faster-whisper. ثالثاً، تعمل عوامل Claude الفرعية بالتوازي على المستندات والأوراق البحثية والصور والنصوص المكتوبة لاستخراج المفاهيم والعلاقات ومبررات التصميم. يتم دمج النتائج في رسم بياني NetworkX وتجميعها باستخدام Leiden وتصديرها كـ HTML تفاعلي وJSON قابل للاستعلام وتقرير تدقيق بلغة طبيعية.
 
 **التجميع مبني على طوبولوجيا الرسم البياني — بدون embeddings.** يجد Leiden المجتمعات بواسطة كثافة الحواف. حواف التشابه الدلالي التي يستخرجها Claude (`semantically_similar_to`، مصنفة INFERRED) موجودة بالفعل في الرسم البياني. بنية الرسم البياني هي إشارة التشابه — لا حاجة لخطوة embedding منفصلة أو قاعدة بيانات متجهية.
 
@@ -70,70 +70,70 @@ dist/
 
 ```bash
 # موصى به — يعمل على Mac وLinux دون إعداد PATH
-uv tool install graphifyy && graphify install
+uv tool install sprawl && sprawl install
 # أو مع pipx
-pipx install graphifyy && graphify install
+pipx install sprawl && sprawl install
 # أو pip العادي
-pip install graphifyy && graphify install
+pip install sprawl && sprawl install
 ```
 
 <div dir="rtl">
 
-> **الحزمة الرسمية:** اسم حزمة PyPI هو `graphifyy` (تثبيت بـ `pip install graphifyy`). الحزم الأخرى المسماة `graphify*` على PyPI ليست تابعة لهذا المشروع. المستودع الرسمي الوحيد هو [safishamsi/graphify](https://github.com/safishamsi/graphify).
+> **الحزمة الرسمية:** اسم حزمة PyPI هو `sprawl` (تثبيت بـ `pip install sprawl`). الحزم الأخرى المسماة `sprawl*` على PyPI ليست تابعة لهذا المشروع. المستودع الرسمي الوحيد هو [safishamsi/graphify](https://github.com/safishamsi/graphify).
 
 ### دعم المنصات
 
 | المنصة | أمر التثبيت |
 |--------|-------------|
-| Claude Code (Linux/Mac) | `graphify install` |
-| Claude Code (Windows) | `graphify install` (كشف تلقائي) أو `graphify install --platform windows` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| GitHub Copilot CLI | `graphify install --platform copilot` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify install --platform aider` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Gemini CLI | `graphify install --platform gemini` |
-| Hermes | `graphify install --platform hermes` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Cursor | `graphify cursor install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code (Linux/Mac) | `sprawl install` |
+| Claude Code (Windows) | `sprawl install` (كشف تلقائي) أو `sprawl install --platform windows` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| GitHub Copilot CLI | `sprawl install --platform copilot` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl install --platform aider` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Gemini CLI | `sprawl install --platform gemini` |
+| Hermes | `sprawl install --platform hermes` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Cursor | `sprawl cursor install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 افتح مساعد الكود الذكاء الاصطناعي واكتب:
 
 </div>
 
 ```
-/graphify .
+/sprawl .
 ```
 
 <div dir="rtl">
 
-ملاحظة: يستخدم Codex `$` بدلاً من `/` للمهارات، لذا اكتب `$graphify .`.
+ملاحظة: يستخدم Codex `$` بدلاً من `/` للمهارات، لذا اكتب `$sprawl .`.
 
 ## الاستخدام
 
 </div>
 
 ```
-/graphify                          # المجلد الحالي
-/graphify ./raw                    # مجلد محدد
-/graphify ./raw --update           # إعادة استخراج الملفات المتغيرة فقط
-/graphify ./raw --directed         # رسم بياني موجّه
-/graphify ./raw --no-viz           # تقرير + JSON فقط، بدون HTML
-/graphify ./raw --obsidian         # إنشاء Obsidian vault
+/sprawl                          # المجلد الحالي
+/sprawl ./raw                    # مجلد محدد
+/sprawl ./raw --update           # إعادة استخراج الملفات المتغيرة فقط
+/sprawl ./raw --directed         # رسم بياني موجّه
+/sprawl ./raw --no-viz           # تقرير + JSON فقط، بدون HTML
+/sprawl ./raw --obsidian         # إنشاء Obsidian vault
 
-/graphify add https://arxiv.org/abs/1706.03762   # جلب ورقة بحثية
-/graphify add <video-url>                         # تحميل صوت، نسخ، إضافة
-/graphify query "ما الذي يربط Attention بالمحسِّن؟"
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl add https://arxiv.org/abs/1706.03762   # جلب ورقة بحثية
+/sprawl add <video-url>                         # تحميل صوت، نسخ، إضافة
+/sprawl query "ما الذي يربط Attention بالمحسِّن؟"
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-graphify hook install              # تثبيت Git hooks
-graphify update ./src              # إعادة استخراج ملفات الكود، بدون LLM
-graphify watch ./src               # تحديث تلقائي للرسم البياني
+sprawl hook install              # تثبيت Git hooks
+sprawl update ./src              # إعادة استخراج ملفات الكود، بدون LLM
+sprawl watch ./src               # تحديث تلقائي للرسم البياني
 ```
 
 <div dir="rtl">
@@ -154,19 +154,19 @@ graphify watch ./src               # تحديث تلقائي للرسم البي
 
 **المزامنة التلقائية** (`--watch`) — يحدّث الرسم البياني تلقائياً عند تغيير الكود.
 
-**Git hooks** (`graphify hook install`) — يثبّت خطافات post-commit وpost-checkout.
+**Git hooks** (`sprawl hook install`) — يثبّت خطافات post-commit وpost-checkout.
 
 ## الخصوصية
 
-يرسل graphify محتوى الملفات إلى API نموذج مساعد الذكاء الاصطناعي الخاص بك للاستخراج الدلالي من المستندات والأوراق البحثية والصور. تتم معالجة ملفات الكود محلياً عبر tree-sitter AST. يتم نسخ ملفات الفيديو والصوت محلياً باستخدام faster-whisper. لا قياس عن بُعد، لا تتبع للاستخدام.
+يرسل sprawl محتوى الملفات إلى API نموذج مساعد الذكاء الاصطناعي الخاص بك للاستخراج الدلالي من المستندات والأوراق البحثية والصور. تتم معالجة ملفات الكود محلياً عبر tree-sitter AST. يتم نسخ ملفات الفيديو والصوت محلياً باستخدام faster-whisper. لا قياس عن بُعد، لا تتبع للاستخدام.
 
 ## المكدس التقني
 
 NetworkX + Leiden (graspologic) + tree-sitter + vis.js. استخراج دلالي عبر Claude أو GPT-4 أو نموذج منصتك. نسخ الفيديو عبر faster-whisper + yt-dlp (اختياري).
 
-## مبني على graphify — Penpax
+## مبني على sprawl — Penpax
 
-[**Penpax**](https://safishamsi.github.io/penpax.ai) هو الطبقة المؤسسية فوق graphify. حيث يحوّل graphify مجلداً من الملفات إلى رسم بياني للمعرفة، يطبّق Penpax نفس الرسم البياني على حياتك المهنية بأكملها — باستمرار.
+[**Penpax**](https://safishamsi.github.io/penpax.ai) هو الطبقة المؤسسية فوق sprawl. حيث يحوّل sprawl مجلداً من الملفات إلى رسم بياني للمعرفة، يطبّق Penpax نفس الرسم البياني على حياتك المهنية بأكملها — باستمرار.
 
 **نسخة تجريبية مجانية قريباً.** [انضم إلى قائمة الانتظار →](https://safishamsi.github.io/penpax.ai)
 

@@ -5,11 +5,11 @@ from pathlib import Path
 
 import networkx as nx
 
-from graphify.build import build_from_json
-from graphify.cluster import cluster, score_all
-from graphify.analyze import god_nodes, surprising_connections
-from graphify.export import to_json
-from graphify.report import generate
+from sprawl.build import build_from_json
+from sprawl.cluster import cluster, score_all
+from sprawl.analyze import god_nodes, surprising_connections
+from sprawl.export import to_json
+from sprawl.report import generate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

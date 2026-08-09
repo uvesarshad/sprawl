@@ -1,4 +1,4 @@
-"""Tests for graphify.github_enrich — the GitHub layer of the excavation pass (T2.3/T2.4).
+"""Tests for sprawl.github_enrich — the GitHub layer of the excavation pass (T2.3/T2.4).
 
 Split from ``tests/test_excavate.py`` (81 cases on ``node -> git log``) and
 ``tests/test_deterministic_enrichment.py`` (142 on ``HistoryBundle -> node
@@ -26,8 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from graphify import github_enrich as gh
-from graphify.excavate import CommitInfo, HistoryBundle, harvest, harvest_with_github
+from sprawl import github_enrich as gh
+from sprawl.excavate import CommitInfo, HistoryBundle, harvest, harvest_with_github
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -335,7 +335,7 @@ def test_a_script_tag_in_a_pr_body_is_escaped_not_stored_raw(tmp_path):
     assert "<script>" not in pull.body and "</script>" not in pull.body
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in pull.body
     assert "<script" not in pull.title
-    # And it survives a JSON round-trip through graphify-out/ unchanged.
+    # And it survives a JSON round-trip through sprawl-out/ unchanged.
     assert "<script>" not in json.dumps(result.to_dict())
 
 
@@ -484,49 +484,49 @@ def test_use_cache_false_bypasses_both_read_and_write(tmp_path):
     client.get("o/n", endpoint)
     client.get("o/n", endpoint)
     assert transport.count(endpoint) == 2
-    assert not (tmp_path / "graphify-out" / "cache" / "github").glob("*.json") or True
+    assert not (tmp_path / "sprawl-out" / "cache" / "github").glob("*.json") or True
     fresh = gh.GitHubClient(root=tmp_path, transport=transport, sleep=lambda _s: None)
     fresh.get("o/n", endpoint)
     assert transport.count(endpoint) == 3  # nothing was written for it to hit
 
 
 def test_cache_keys_separate_repos_with_the_same_endpoint_shape(tmp_path):
-    from graphify.cache import github_cache_key
+    from sprawl.cache import github_cache_key
 
     assert github_cache_key("a/b", "x") != github_cache_key("c/d", "x")
     assert github_cache_key("a/b", "x") == github_cache_key("a/b", "x")
 
 
 def test_an_expired_entry_is_a_miss(tmp_path, monkeypatch):
-    from graphify.cache import load_github_cache, save_github_cache
+    from sprawl.cache import load_github_cache, save_github_cache
 
     save_github_cache("o/n", "e", 200, {"v": 1}, tmp_path)
     assert load_github_cache("o/n", "e", tmp_path)["data"] == {"v": 1}
-    monkeypatch.setenv("GRAPHIFY_GITHUB_CACHE_TTL", "0.0001")
+    monkeypatch.setenv("SPRAWL_GITHUB_CACHE_TTL", "0.0001")
     time.sleep(0.01)
     assert load_github_cache("o/n", "e", tmp_path) is None
-    monkeypatch.setenv("GRAPHIFY_GITHUB_CACHE_TTL", "-1")  # 0/negative = never expire
+    monkeypatch.setenv("SPRAWL_GITHUB_CACHE_TTL", "-1")  # 0/negative = never expire
     assert load_github_cache("o/n", "e", tmp_path) is not None
 
 
 def test_a_corrupt_cache_entry_is_a_miss_not_an_exception(tmp_path):
-    from graphify.cache import github_cache_dir, github_cache_key, load_github_cache
+    from sprawl.cache import github_cache_dir, github_cache_key, load_github_cache
 
     entry = github_cache_dir(tmp_path) / f"{github_cache_key('o/n', 'e')}.json"
     entry.write_text("{not json", encoding="utf-8")
     assert load_github_cache("o/n", "e", tmp_path) is None
 
 
-def test_github_entries_live_under_graphify_out_cache_github(tmp_path):
-    from graphify.cache import github_cache_dir
+def test_github_entries_live_under_sprawl_out_cache_github(tmp_path):
+    from sprawl.cache import github_cache_dir
 
     directory = github_cache_dir(tmp_path)
-    assert directory.parts[-3:] == ("graphify-out", "cache", "github")
+    assert directory.parts[-3:] == ("sprawl-out", "cache", "github")
     assert directory.is_dir()
 
 
 def test_clear_cache_sweeps_github_entries_too(tmp_path):
-    from graphify.cache import clear_cache, github_cache_dir, save_github_cache
+    from sprawl.cache import clear_cache, github_cache_dir, save_github_cache
 
     save_github_cache("o/n", "e", 200, {"v": 1}, tmp_path)
     assert list(github_cache_dir(tmp_path).glob("*.json"))
@@ -572,7 +572,7 @@ def test_progress_manifest_save_is_a_noop_when_nothing_changed(tmp_path):
 
 
 def test_progress_manifest_lives_beside_the_github_cache(tmp_path):
-    from graphify.cache import github_cache_dir
+    from sprawl.cache import github_cache_dir
 
     assert gh.ProgressManifest(tmp_path).path.parent == github_cache_dir(tmp_path)
 
@@ -967,8 +967,8 @@ def test_github_intent_attrs_is_empty_without_github_data():
 
 
 def test_github_intent_attrs_output_passes_validate_and_the_sanitizer(tmp_path):
-    from graphify.distill import sanitize_intent_fields
-    from graphify.validate import validate_extraction
+    from sprawl.distill import sanitize_intent_fields
+    from sprawl.validate import validate_extraction
 
     sha = "a" * 40
     transport = FakeTransport(
@@ -998,7 +998,7 @@ def test_github_intent_attrs_output_passes_validate_and_the_sanitizer(tmp_path):
 
 
 def test_the_prompt_gains_a_pr_section_only_when_github_data_is_present(tmp_path):
-    from graphify.distill import build_prompt
+    from sprawl.distill import build_prompt
 
     node = {"id": "a", "label": "a.py", "source_file": "a.py"}
     plain = bundle_with("a" * 40)
@@ -1032,7 +1032,7 @@ def test_the_prompt_gains_a_pr_section_only_when_github_data_is_present(tmp_path
 
 
 def test_a_scar_gains_its_pr_number_from_the_cited_sha(tmp_path):
-    from graphify.distill import IntentRecord, _apply_citation_filter
+    from sprawl.distill import IntentRecord, _apply_citation_filter
 
     sha = "a" * 40
     bundle = bundle_with(sha)
@@ -1048,7 +1048,7 @@ def test_a_scar_gains_its_pr_number_from_the_cited_sha(tmp_path):
 
 
 def test_a_scar_without_github_data_still_has_a_null_pr():
-    from graphify.distill import IntentRecord, _apply_citation_filter
+    from sprawl.distill import IntentRecord, _apply_citation_filter
 
     sha = "a" * 40
     record = IntentRecord()
@@ -1059,7 +1059,7 @@ def test_a_scar_without_github_data_still_has_a_null_pr():
 
 
 def test_the_model_cannot_smuggle_a_pr_number_it_invented():
-    from graphify.distill import IntentRecord, _apply_citation_filter
+    from sprawl.distill import IntentRecord, _apply_citation_filter
 
     sha = "a" * 40
     bundle = bundle_with(sha)
@@ -1075,7 +1075,7 @@ def test_the_model_cannot_smuggle_a_pr_number_it_invented():
 
 
 def test_safe_fetch_without_headers_is_unchanged(monkeypatch):
-    import graphify.security as security
+    import sprawl.security as security
 
     seen = {}
 
@@ -1099,7 +1099,7 @@ def test_safe_fetch_without_headers_is_unchanged(monkeypatch):
     monkeypatch.setattr(security, "validate_url", lambda u: u)
     monkeypatch.setattr(security, "_build_opener", lambda: _Opener())
     security.safe_fetch("https://example.com/x")
-    assert seen["headers"] == {"User-agent": "Mozilla/5.0 graphify/1.0"}
+    assert seen["headers"] == {"User-agent": "Mozilla/5.0 sprawl/1.0"}
     security.safe_fetch("https://example.com/x", headers={"Authorization": "Bearer t"})
     assert seen["headers"]["Authorization"] == "Bearer t"
 
@@ -1107,7 +1107,7 @@ def test_safe_fetch_without_headers_is_unchanged(monkeypatch):
 def test_credential_headers_are_stripped_on_a_cross_origin_redirect():
     import urllib.request
 
-    from graphify.security import _NoFileRedirectHandler
+    from sprawl.security import _NoFileRedirectHandler
 
     handler = _NoFileRedirectHandler()
     req = urllib.request.Request(
@@ -1121,7 +1121,7 @@ def test_credential_headers_are_stripped_on_a_cross_origin_redirect():
 def test_credential_headers_survive_a_same_origin_redirect():
     import urllib.request
 
-    from graphify.security import _NoFileRedirectHandler
+    from sprawl.security import _NoFileRedirectHandler
 
     handler = _NoFileRedirectHandler()
     req = urllib.request.Request("https://api.github.com/x", headers={"Authorization": "Bearer secret"})
@@ -1132,7 +1132,7 @@ def test_credential_headers_survive_a_same_origin_redirect():
 def test_a_redirect_to_a_disallowed_scheme_still_raises():
     import urllib.request
 
-    from graphify.security import _NoFileRedirectHandler
+    from sprawl.security import _NoFileRedirectHandler
 
     handler = _NoFileRedirectHandler()
     req = urllib.request.Request("https://api.github.com/x")
@@ -1196,7 +1196,7 @@ def test_gh_cli_transport_survives_a_timeout(monkeypatch):
 def test_token_transport_turns_an_http_error_into_a_status_with_headers(monkeypatch):
     import urllib.error
 
-    import graphify.security as security
+    import sprawl.security as security
 
     def boom(url, **kw):
         raise urllib.error.HTTPError(url, 403, "rate limited", {"X-RateLimit-Remaining": "0"}, None)
@@ -1208,7 +1208,7 @@ def test_token_transport_turns_an_http_error_into_a_status_with_headers(monkeypa
 
 
 def test_token_transport_sends_the_bearer_token_and_api_version(monkeypatch):
-    import graphify.security as security
+    import sprawl.security as security
 
     seen = {}
 
@@ -1258,7 +1258,7 @@ def test_live_the_fork_resolves_pr_detail_against_the_real_parent(tmp_path):
 def test_live_a_real_commit_maps_to_its_real_pr_body_and_linked_issues():
     """The chain the PRD names, end to end, on real history.
 
-    ``graphify/tree_html.py`` was hardened against a stored XSS by commit
+    ``sprawl/tree_html.py`` was hardened against a stored XSS by commit
     ``d8fa70e``, which arrived as PR #1357 — a PR whose body explains the bug in
     a way its commit subject does not. That is Finding C in one file.
     """
@@ -1266,11 +1266,11 @@ def test_live_a_real_commit_maps_to_its_real_pr_body_and_linked_issues():
     node = {
         "id": "tree_html",
         "label": "tree_html.py",
-        "source_file": "graphify/tree_html.py",
+        "source_file": "sprawl/tree_html.py",
         "source_location": "L1",
     }
     bundle = harvest_with_github(node, REPO_ROOT, enricher=enricher)
-    assert bundle.commits, "expected real git history for graphify/tree_html.py"
+    assert bundle.commits, "expected real git history for sprawl/tree_html.py"
     github = bundle.github
     assert github.error is None
 
@@ -1296,7 +1296,7 @@ def test_live_a_real_issue_referenced_from_a_commit_message_is_fetched():
     node = {
         "id": "tree_html",
         "label": "tree_html.py",
-        "source_file": "graphify/tree_html.py",
+        "source_file": "sprawl/tree_html.py",
         "source_location": "L1",
     }
     github = harvest_with_github(node, REPO_ROOT, enricher=enricher).github
@@ -1312,7 +1312,7 @@ def test_live_real_review_comments_come_back_for_a_reviewed_pr():
     node = {
         "id": "multigraph_compat",
         "label": "multigraph_compat.py",
-        "source_file": "graphify/multigraph_compat.py",
+        "source_file": "sprawl/multigraph_compat.py",
         "source_location": "L1",
     }
     github = harvest_with_github(node, REPO_ROOT, enricher=enricher).github
@@ -1327,7 +1327,7 @@ def test_live_a_second_pass_over_the_same_node_makes_no_requests():
     node = {
         "id": "tree_html",
         "label": "tree_html.py",
-        "source_file": "graphify/tree_html.py",
+        "source_file": "sprawl/tree_html.py",
         "source_location": "L1",
     }
     warm = gh.GitHubEnricher(LIVE_REPO, root=REPO_ROOT)
@@ -1344,7 +1344,7 @@ def test_live_deterministic_github_scars_on_a_real_file():
     node = {
         "id": "tree_html",
         "label": "tree_html.py",
-        "source_file": "graphify/tree_html.py",
+        "source_file": "sprawl/tree_html.py",
         "source_location": "L1",
     }
     bundle = harvest_with_github(node, REPO_ROOT, enricher=enricher)

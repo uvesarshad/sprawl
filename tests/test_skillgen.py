@@ -1,6 +1,6 @@
 """Tests for the tools/skillgen generator and the claude lean-core split.
 
-skillgen renders graphify's committed skill artifacts from human-edited
+skillgen renders sprawl's committed skill artifacts from human-edited
 fragments. These tests lock in the anti-drift guards (``--check``,
 ``--audit-coverage``), the render idempotency, and the lean-core invariant: the
 core runs a default extraction with zero reference reads, on-demand content
@@ -60,7 +60,7 @@ def test_render_output_is_lf_only():
 
 def test_no_version_or_timestamp_in_output():
     """No generated artifact carries the package version string."""
-    from graphify.__main__ import __version__
+    from sprawl.__main__ import __version__
 
     platforms = gen.load_platforms()
     for art in gen.render_all(platforms, only="claude"):
@@ -70,8 +70,8 @@ def test_no_version_or_timestamp_in_output():
 def _claude_artifacts():
     platforms = gen.load_platforms()
     arts = gen.render_all(platforms, only="claude")
-    core = next(a for a in arts if a.path == "graphify/skill.md")
-    refs = {a.path.rsplit("/", 1)[-1]: a.content for a in arts if a.path != "graphify/skill.md"}
+    core = next(a for a in arts if a.path == "sprawl/skill.md")
+    refs = {a.path.rsplit("/", 1)[-1]: a.content for a in arts if a.path != "sprawl/skill.md"}
     return core.content, refs
 
 
@@ -86,18 +86,18 @@ def test_lean_core_has_no_reference_only_content():
     # The full embedded subagent prompt lives only in extraction-spec.md.
     assert '"file_type":"code|document|paper|image|rationale|concept"' not in core
     # The incremental-update merge machinery lives only in update.md.
-    assert "from graphify.build import build_merge" not in core
-    assert "graphify cluster-only ." not in core
+    assert "from sprawl.build import build_merge" not in core
+    assert "sprawl cluster-only ." not in core
     # The vocab-expansion query flow lives only in query.md.
     assert "Constrained query expansion" not in core
     assert "save-result --question" not in core
     # The export commands live only in exports.md.
-    assert "graphify export wiki" not in core
-    assert "graphify export neo4j" not in core
+    assert "sprawl export wiki" not in core
+    assert "sprawl export neo4j" not in core
     # The add / watch / hook flows live only in their references.
-    assert "from graphify.ingest import ingest" not in core
-    assert "graphify hook install" not in core
-    assert "python3 -m graphify.watch" not in core
+    assert "from sprawl.ingest import ingest" not in core
+    assert "sprawl hook install" not in core
+    assert "python3 -m sprawl.watch" not in core
 
 
 def test_lean_core_runs_default_pipeline_with_zero_references():
@@ -106,7 +106,7 @@ def test_lean_core_runs_default_pipeline_with_zero_references():
     # The whole default pipeline (detect -> AST -> build -> label -> HTML ->
     # report) must be present in the core so a plain run reads no reference.
     for needed in (
-        "### Step 1 - Ensure graphify is installed",
+        "### Step 1 - Ensure sprawl is installed",
         "### Step 2 - Detect files",
         "### Step 3 - Extract entities and relationships",
         "#### Part A - Structural extraction for code files",
@@ -116,7 +116,7 @@ def test_lean_core_runs_default_pipeline_with_zero_references():
         "### Step 6 - Generate Obsidian vault (opt-in) + HTML",
         "### Step 9 - Save manifest, update cost tracker, clean up, and report",
         "## Honesty Rules",
-        "graphify export html",
+        "sprawl export html",
     ):
         assert needed in core, f"lean core is missing default-pipeline content: {needed!r}"
 
@@ -136,7 +136,7 @@ def test_extraction_states_no_api_key_required_for_every_host():
               if "### Step 3 - Extract entities and relationships" in a.content]
     assert bodies, "no rendered skill body contains the Step 3 extraction section"
     for a in bodies:
-        assert "graphify needs no API key" in a.content, a.path
+        assert "sprawl needs no API key" in a.content, a.path
         assert "Never ask the user for one, and never block on one." in a.content, a.path
         # the no-key fallback must not be framed *only* around subagent dispatch
         assert "cannot dispatch subagents" in a.content, a.path
@@ -145,7 +145,7 @@ def test_extraction_states_no_api_key_required_for_every_host():
         # tip — they are the model themselves — so the check only applies if present)
         tip = "Tip: set `GEMINI_API_KEY`"
         if tip in a.content:
-            assert a.content.index("graphify needs no API key") < a.content.index(tip), \
+            assert a.content.index("sprawl needs no API key") < a.content.index(tip), \
                 f"{a.path}: no-key clarity is not hoisted above the GEMINI tip"
 
 
@@ -155,7 +155,7 @@ def test_references_contain_no_core_pipeline_content():
     # Distinctive lines from the core build/label steps must not appear in any
     # reference, or the same content would be double-homed.
     core_only_markers = (
-        "from graphify.cluster import cluster, score_all",
+        "from sprawl.cluster import cluster, score_all",
         "### Step 4 - Build graph, cluster, analyze, generate outputs",
         "### Step 5 - Label communities",
         "## Honesty Rules",
@@ -181,12 +181,12 @@ def test_query_heading_is_homed_in_core_stub_only():
     core, refs = _claude_artifacts()
     core_headings = set(gen.headings(core))
     query_headings = set(gen.headings(refs["query.md"]))
-    assert "## For /graphify query" in core_headings
-    assert "## For /graphify query" not in query_headings
+    assert "## For /sprawl query" in core_headings
+    assert "## For /sprawl query" not in query_headings
     # The deeper query content moved into the reference.
-    assert "## For /graphify path" in query_headings
-    assert "## For /graphify explain" in query_headings
-    assert "## For /graphify path" not in core_headings
+    assert "## For /sprawl path" in query_headings
+    assert "## For /sprawl explain" in query_headings
+    assert "## For /sprawl path" not in core_headings
 
 
 def test_eight_references_render_for_claude():
@@ -258,8 +258,8 @@ def test_audit_coverage_passes_for_codex_and_windows():
 
 UNIFIED_DESCRIPTION = (
     "Use for any question about a codebase, its architecture, file relationships, "
-    "or project content — especially when graphify-out/ exists, where the question "
-    "should be treated as a graphify query first. Turns any input (code, docs, "
+    "or project content — especially when sprawl-out/ exists, where the question "
+    "should be treated as a sprawl query first. Turns any input (code, docs, "
     "papers, images, videos) into a persistent knowledge graph with god nodes, "
     "community detection, and query/path/explain tools."
 )
@@ -280,19 +280,19 @@ def test_descriptions_are_unified():
         assert expected_line in body, f"[{key}] missing the unified description line"
         # None of the drifted v8 wording may survive on any platform.
         assert "Provides persistent graph with god nodes" not in body, f"[{key}] kept old wording"
-        assert "treat the question as a /graphify query." not in body, f"[{key}] kept old wording"
+        assert "treat the question as a /sprawl query." not in body, f"[{key}] kept old wording"
         assert "clustered communities" not in body, f"[{key}] kept old wording"
 
 
 def test_windows_frontmatter_name_and_shell_and_extra():
-    """windows: name must be `graphify` (folder-name rule, #1635), powershell
+    """windows: name must be `sprawl` (folder-name rule, #1635), powershell
     install, troubleshooting tail."""
     core, _ = _platform_artifacts("windows")
     # Claude Code requires the frontmatter name to equal the install folder
-    # (graphify); a `graphify-windows` name broke skill discovery (#1635).
-    assert core.startswith("---\nname: graphify\n")
+    # (sprawl); a `sprawl-windows` name broke skill discovery (#1635).
+    assert core.startswith("---\nname: sprawl\n")
     assert "```powershell" in core
-    assert "function Find-GraphifyPython" in core
+    assert "function Find-SprawlPython" in core
     assert "## Troubleshooting" in core
     assert "### PowerShell 5.1: Vertical scrolling stops working" in core
     # The troubleshooting section sits before Honesty Rules, single separator.
@@ -349,8 +349,8 @@ def test_every_platform_query_has_expansion_and_fallback():
         q = refs["query.md"]
         assert "Constrained query expansion" in q
         assert "If the CLI is unavailable" in q
-        assert "## For /graphify path" in q
-        assert "## For /graphify explain" in q
+        assert "## For /sprawl path" in q
+        assert "## For /sprawl explain" in q
 
 
 def test_schema_singleton_passes_across_all_platforms():
@@ -469,7 +469,7 @@ def test_monoliths_render_inline_single_file_no_references():
         assert platforms[key].bucket == "monolith"
         arts = gen.render(platforms[key])
         assert len(arts) == 1, f"[{key}] monolith should render exactly one file"
-        assert arts[0].path == f"graphify/skill-{key}.md"
+        assert arts[0].path == f"sprawl/skill-{key}.md"
         assert "references/" not in arts[0].content or "see `references/" not in arts[0].content.lower()
 
 
@@ -521,7 +521,7 @@ def test_monoliths_carry_the_1392_runbook_fixes():
         assert "detect['files'].values()" not in body
 
         # #12 stale-cache unlink on a miss.
-        assert ".graphify_cached.json').unlink(missing_ok=True)" in body
+        assert ".sprawl_cached.json').unlink(missing_ok=True)" in body
 
         # #18/#20 zero-node guard before any write, report/analysis gated on
         # to_json's return.
@@ -541,7 +541,7 @@ def test_monoliths_scope_semantic_cache_writes_to_uncached_files():
     platforms = gen.load_platforms()
     for key in ("aider", "devin"):
         body = gen.render(platforms[key])[0].content
-        assert ".graphify_uncached.txt').read_text(" in body
+        assert ".sprawl_uncached.txt').read_text(" in body
         assert "allowed_source_files=uncached" in body
 
 
@@ -555,11 +555,11 @@ def test_generated_runbooks_pass_root_to_save_manifest():
     shipped artifacts; --check keeps them in sync with the fragments.
     """
     targets = [
-        REPO_ROOT / "graphify" / "skill.md",
-        REPO_ROOT / "graphify" / "skill-aider.md",
-        REPO_ROOT / "graphify" / "skill-devin.md",
+        REPO_ROOT / "sprawl" / "skill.md",
+        REPO_ROOT / "sprawl" / "skill-aider.md",
+        REPO_ROOT / "sprawl" / "skill-devin.md",
     ]
-    targets += sorted((REPO_ROOT / "graphify" / "skills").glob("*/references/update.md"))
+    targets += sorted((REPO_ROOT / "sprawl" / "skills").glob("*/references/update.md"))
     checked = 0
     for path in targets:
         for ln in path.read_text(encoding="utf-8").splitlines():
@@ -589,12 +589,12 @@ def test_always_on_renders_six_blocks():
     arts = gen.render_always_on()
     paths = sorted(a.path for a in arts)
     assert paths == [
-        "graphify/always_on/agents-md.md",
-        "graphify/always_on/antigravity-rules.md",
-        "graphify/always_on/claude-md.md",
-        "graphify/always_on/gemini-md.md",
-        "graphify/always_on/kiro-steering.md",
-        "graphify/always_on/vscode-instructions.md",
+        "sprawl/always_on/agents-md.md",
+        "sprawl/always_on/antigravity-rules.md",
+        "sprawl/always_on/claude-md.md",
+        "sprawl/always_on/gemini-md.md",
+        "sprawl/always_on/kiro-steering.md",
+        "sprawl/always_on/vscode-instructions.md",
     ]
 
 
@@ -603,8 +603,8 @@ def test_always_on_included_in_full_render_not_per_platform():
     platforms = gen.load_platforms()
     full = {a.path for a in gen.render_all(platforms)}
     claude_only = {a.path for a in gen.render_all(platforms, only="claude")}
-    assert "graphify/always_on/claude-md.md" in full
-    assert "graphify/always_on/claude-md.md" not in claude_only
+    assert "sprawl/always_on/claude-md.md" in full
+    assert "sprawl/always_on/claude-md.md" not in claude_only
 
 
 def test_always_on_roundtrip_is_byte_faithful():
@@ -612,7 +612,7 @@ def test_always_on_roundtrip_is_byte_faithful():
 
     This is the load-bearing fidelity check behind the D2-a extraction: the
     install-string / issue-#580 tests still import the constants from
-    graphify.__main__, so the packaged markdown must round-trip exactly or those
+    sprawl.__main__, so the packaged markdown must round-trip exactly or those
     contracts silently change.
     """
     # The guard passes with zero problems: every always-on block reproduces its
@@ -624,14 +624,14 @@ def test_always_on_roundtrip_is_byte_faithful():
     rendered_agents = next(
         a.content
         for a in gen.render_always_on()
-        if a.path == "graphify/always_on/agents-md.md"
+        if a.path == "sprawl/always_on/agents-md.md"
     )
     old_instruction = (
-        "When the user types `/graphify`, invoke the `skill` tool with "
-        '`skill: "graphify"` before doing anything else.'
+        "When the user types `/sprawl`, invoke the `skill` tool with "
+        '`skill: "sprawl"` before doing anything else.'
     )
     new_instruction = (
-        "When the user types `/graphify`, use the installed graphify skill or instructions "
+        "When the user types `/sprawl`, use the installed sprawl skill or instructions "
         "before doing anything else."
     )
     # The sanctioned-edit registry holds exactly this single old->new substitution.
@@ -644,12 +644,12 @@ def test_always_on_roundtrip_is_byte_faithful():
     assert old_instruction in baseline_agents
     assert baseline_agents.replace(old_instruction, new_instruction) == rendered_agents
     assert "`skill` tool" not in rendered_agents
-    assert 'skill: "graphify"' not in rendered_agents
+    assert 'skill: "sprawl"' not in rendered_agents
 
 
 def test_extracted_constants_equal_the_packaged_always_on_files():
     """The live module constants now equal the packaged files they read at load."""
-    from graphify import __main__ as mainmod
+    from sprawl import __main__ as mainmod
 
     pairs = {
         "_CLAUDE_MD_SECTION": "claude-md",
@@ -674,7 +674,7 @@ def test_always_on_files_are_guarded_by_check(tmp_path):
     # A mutated artifact is flagged.
     mutated = [
         gen.RenderedArtifact(a.path, a.content + "drift\n")
-        if a.path == "graphify/always_on/claude-md.md"
+        if a.path == "sprawl/always_on/claude-md.md"
         else a
         for a in arts
     ]
@@ -782,20 +782,20 @@ def test_audit_allowlist_documents_only_consolidations():
 
 
 def test_trae_renders_native_agents_md_integration_not_claude():
-    """trae wires `graphify trae install` -> AGENTS.md, never `graphify claude install`."""
+    """trae wires `sprawl trae install` -> AGENTS.md, never `sprawl claude install`."""
     core, refs = _platform_artifacts("trae")
     hooks = refs["hooks.md"]
     # The hooks reference carries the v8 native AGENTS.md integration section.
     assert "## For native AGENTS.md integration (Trae)" in hooks
-    assert "graphify trae install" in hooks
-    assert "graphify trae-cn install" in hooks
-    assert "writes a `## graphify` section to the local `AGENTS.md`" in hooks
+    assert "sprawl trae install" in hooks
+    assert "sprawl trae-cn install" in hooks
+    assert "writes a `## sprawl` section to the local `AGENTS.md`" in hooks
     # The claude-flavored install command must NOT appear for trae.
-    assert "graphify claude install" not in hooks
+    assert "sprawl claude install" not in hooks
     assert "native CLAUDE.md integration" not in hooks
     # The lean-core pointer names AGENTS.md, not CLAUDE.md.
     assert "## For the commit hook and native AGENTS.md integration" in core
-    assert "wire graphify into a project's AGENTS.md" in core
+    assert "wire sprawl into a project's AGENTS.md" in core
     assert "native CLAUDE.md integration" not in core
 
 
@@ -812,7 +812,7 @@ def test_trae_hooks_reference_includes_the_pretooluse_note():
     _, refs = _platform_artifacts("trae")
     hooks = refs["hooks.md"]
     assert "Unlike Claude Code, Trae does NOT support PreToolUse hooks" in hooks
-    assert "Run `/graphify --update` manually after code changes" in hooks
+    assert "Run `/sprawl --update` manually after code changes" in hooks
 
 
 def test_claude_flavored_hosts_keep_their_hooks_text_unchanged():
@@ -824,7 +824,7 @@ def test_claude_flavored_hosts_keep_their_hooks_text_unchanged():
     for key in ("claude", "droid", "codex", "windows", "kilo", "vscode"):
         core, refs = _platform_artifacts(key)
         hooks = refs["hooks.md"]
-        assert "graphify claude install" in hooks, f"[{key}] lost the claude install command"
+        assert "sprawl claude install" in hooks, f"[{key}] lost the claude install command"
         assert "native CLAUDE.md integration" in hooks, f"[{key}] lost the CLAUDE.md heading"
         assert "Trae does NOT support PreToolUse hooks" not in core, f"[{key}] leaked the trae caveat"
         assert "Trae does NOT support PreToolUse hooks" not in hooks, f"[{key}] leaked the trae caveat"
@@ -835,7 +835,7 @@ def test_claude_flavored_hosts_keep_their_hooks_text_unchanged():
 
 
 def test_amp_renders_native_agents_md_integration_v8_faithfully():
-    """amp wires `graphify amp install` -> AGENTS.md exactly as its v8 body had it.
+    """amp wires `sprawl amp install` -> AGENTS.md exactly as its v8 body had it.
 
     amp shares the agents-md hooks variant with trae but renders its OWN wording:
     a bare "## For native AGENTS.md integration" heading (no "(Trae)" suffix),
@@ -847,20 +847,20 @@ def test_amp_renders_native_agents_md_integration_v8_faithfully():
     # amp's bare v8 heading and Amp-worded prose.
     assert "## For native AGENTS.md integration" in hooks
     assert "## For native AGENTS.md integration (Trae)" not in hooks
-    assert "make graphify always-on in Amp sessions" in hooks
+    assert "make sprawl always-on in Amp sessions" in hooks
     assert "instructs Amp to check the graph" in hooks
     # amp's single-line install/uninstall, no trae-cn alt comments.
-    assert "graphify amp install" in hooks
-    assert "graphify amp uninstall  # remove the section" in hooks
-    assert "graphify trae install" not in hooks
-    assert "graphify trae-cn" not in hooks
-    assert "or: graphify" not in hooks
+    assert "sprawl amp install" in hooks
+    assert "sprawl amp uninstall  # remove the section" in hooks
+    assert "sprawl trae install" not in hooks
+    assert "sprawl trae-cn" not in hooks
+    assert "or: sprawl" not in hooks
     # No claude flavoring on amp.
-    assert "graphify claude install" not in hooks
+    assert "sprawl claude install" not in hooks
     assert "native CLAUDE.md integration" not in hooks
     # The lean-core pointer names AGENTS.md, not CLAUDE.md.
     assert "## For the commit hook and native AGENTS.md integration" in core
-    assert "wire graphify into a project's AGENTS.md" in core
+    assert "wire sprawl into a project's AGENTS.md" in core
     assert "native CLAUDE.md integration" not in core
 
 
@@ -903,19 +903,19 @@ def test_agents_renders_its_own_agents_md_hooks_wording():
 
     It shares amp's bare, caveat-free `## For native AGENTS.md integration`
     section (no `(Trae)` suffix, no PreToolUse note) but points at
-    `graphify agents install` and is worded for an unspecified host.
+    `sprawl agents install` and is worded for an unspecified host.
     """
     core, refs = _platform_artifacts("agents")
     hooks = refs["hooks.md"]
     assert "## For native AGENTS.md integration" in hooks
     assert "## For native AGENTS.md integration (Trae)" not in hooks
-    assert "make graphify always-on in your agent sessions" in hooks
-    assert "graphify agents install" in hooks
-    assert "graphify agents uninstall  # remove the section" in hooks
+    assert "make sprawl always-on in your agent sessions" in hooks
+    assert "sprawl agents install" in hooks
+    assert "sprawl agents uninstall  # remove the section" in hooks
     # No amp/trae/claude wording leaks into the agents render.
-    assert "graphify amp install" not in hooks
-    assert "graphify trae" not in hooks
-    assert "graphify claude install" not in hooks
+    assert "sprawl amp install" not in hooks
+    assert "sprawl trae" not in hooks
+    assert "sprawl claude install" not in hooks
     assert "PreToolUse" not in hooks and "PreToolUse" not in core
     # The lean-core pointer names AGENTS.md, not CLAUDE.md.
     assert "## For the commit hook and native AGENTS.md integration" in core

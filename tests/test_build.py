@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import networkx as nx
 from networkx.readwrite import json_graph
-from graphify.build import build_from_json, build, build_merge, edge_data, edge_datas, dedupe_edges, dedupe_nodes
+from sprawl.build import build_from_json, build, build_merge, edge_data, edge_datas, dedupe_edges, dedupe_nodes
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -62,7 +62,7 @@ def test_null_weight_edge_builds_and_clusters(tmp_path):
     """#1960: an explicit ``"weight": null`` (JSON null -> None) used to survive
     ``.get("weight", 1.0)`` and crash Louvain/Leiden modularity with a TypeError.
     It must now coerce to the 1.0 default, build, and cluster without raising."""
-    from graphify.cluster import cluster
+    from sprawl.cluster import cluster
     extraction = {
         "nodes": [
             {"id": "a", "label": "A", "file_type": "code", "source_file": "a.py"},
@@ -139,7 +139,7 @@ def test_legacy_node_name_path_aliases_folded():
     """#2194: nodes carrying `name`/`path` instead of `label`/`source_file` must
     be canonicalized before validation, not enter the graph as label-less
     ghosts. After build the canonicalized dict also passes validation."""
-    from graphify.validate import validate_extraction
+    from sprawl.validate import validate_extraction
     ext = {"nodes": [{"id": "n1", "name": "Foo", "path": "a/b.md", "file_type": "concept"}],
            "edges": [], "input_tokens": 0, "output_tokens": 0}
     G = build_from_json(ext)
@@ -201,7 +201,7 @@ def test_alias_node_ghost_merges_into_ast_twin():
 def test_alias_node_gets_nonempty_norm_label(tmp_path):
     """#2194: a recovered alias node must serialize with a non-empty norm_label
     so query/explain can find it."""
-    from graphify.export import to_json
+    from sprawl.export import to_json
     ext = {"nodes": [{"id": "n1", "name": "Foo", "path": "a/b.md", "file_type": "concept"}],
            "edges": [], "input_tokens": 0, "output_tokens": 0}
     G = build_from_json(ext)
@@ -237,7 +237,7 @@ def test_absolute_derived_semantic_ids_rekeyed(tmp_path):
     """#2197: a semantic fragment whose ids were derived from an ABSOLUTE
     source_file (Windows detect() emits them) must re-key to the canonical
     repo-relative stem instead of ghosting against the existing graph."""
-    from graphify.ids import make_id
+    from sprawl.ids import make_id
     (tmp_path / "docs").mkdir()
     abs_sf = str(tmp_path / "docs" / "DATAFLOW.md")
     abs_stem = make_id(str(tmp_path / "docs" / "DATAFLOW"))
@@ -261,7 +261,7 @@ def test_absolute_derived_semantic_ids_rekeyed(tmp_path):
 def test_absolute_derived_semantic_ids_rekeyed_backslash(tmp_path):
     """#2197 (separator variant): the same absolute-derived-id fragment with
     backslash separators in source_file re-keys identically."""
-    from graphify.ids import make_id
+    from sprawl.ids import make_id
     (tmp_path / "docs").mkdir()
     abs_sf = str(tmp_path / "docs" / "DATAFLOW.md").replace("/", "\\")
     abs_stem = make_id(str(tmp_path / "docs" / "DATAFLOW"))
@@ -509,8 +509,8 @@ def test_build_merge_preserves_call_edge_direction(tmp_path):
     build_merge must read the saved JSON's source/target verbatim instead
     of round-tripping through NetworkX.
     """
-    from graphify.extract import extract_js
-    from graphify.export import to_json
+    from sprawl.extract import extract_js
+    from sprawl.export import to_json
 
     # Callee `b` is defined before caller `a` so node insertion order
     # is b, a. An undirected Graph then yields the edge as (b, a) on
@@ -569,8 +569,8 @@ def test_build_merge_directed_edge_direction_survives_round_trip(tmp_path):
     """Regression for #2342: once build_merge correctly inherits the on-disk
     `directed` flag, the resulting graph must actually be a DiGraph whose
     edges are readable in the right direction (a -> b, not b -> a)."""
-    from graphify.extract import extract_js
-    from graphify.export import to_json
+    from sprawl.extract import extract_js
+    from sprawl.export import to_json
 
     src = "function b() {}\nfunction a() { b(); }\n"
     src_file = tmp_path / "x.js"
@@ -604,7 +604,7 @@ def test_build_merge_inherits_directed_flag_from_disk(tmp_path):
                    "source_file": "x.md", "source_location": "L1"}],
         "edges": [],
     }
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     graph_path = tmp_path / "graph.json"
 
@@ -639,7 +639,7 @@ def test_build_merge_explicit_directed_overrides_disk_flag(tmp_path):
                    "source_file": "x.md", "source_location": "L1"}],
         "edges": [],
     }
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     graph_path = tmp_path / "graph.json"
 
@@ -670,7 +670,7 @@ def test_build_from_json_preserves_first_direction_on_bidirectional_pair(tmp_pat
     build_from_json must keep the first-seen direction for the surviving edge
     instead of letting the second add_edge overwrite _src/_tgt.
     """
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     # Lexicographic order of (src, tgt, rel) puts `a` < `z` first, so the sort
     # processes `a -> z` BEFORE `z -> a`. Without the fix, the second write
@@ -853,7 +853,7 @@ def test_build_from_json_ambiguous_old_stem_alias_stays_dangling(tmp_path):
     extraction = {
         "nodes": [
             # Ids given in their canonical (post-extract.py, extension-stripped)
-            # form, matching what a real graphify update run would already have
+            # form, matching what a real sprawl update run would already have
             # produced before build_from_json assembles the final graph.
             {"id": "dev_monitoring_ping", "label": "ping.h", "file_type": "code",
              "source_file": "Dev/monitoring/ping.h"},
@@ -1143,7 +1143,7 @@ def test_merge_raw_extraction_tier_scoped(tmp_path):
     """#2333 raw-path mirror: merge_raw_extraction (extract --no-cluster
     incremental) applies the same tier-scoped replace as build_merge — a
     semantic-only re-extract keeps the file's AST nodes/edges."""
-    from graphify.build import merge_raw_extraction
+    from sprawl.build import merge_raw_extraction
 
     graph_path = tmp_path / "graph.json"
     _write_two_tier_graph(graph_path)
@@ -1172,7 +1172,7 @@ def test_merge_raw_extraction_tier_scoped(tmp_path):
 def test_is_ast_tier_legacy_fallback():
     """#2334: _origin wins when present; unstamped legacy items fall back to
     the source_location shape (AST emits 'L<line>', semantic emits null)."""
-    from graphify.build import _is_ast_tier
+    from sprawl.build import _is_ast_tier
 
     assert _is_ast_tier({"_origin": "ast"}) is True
     assert _is_ast_tier({"_origin": "ast", "source_location": None}) is True
@@ -1193,7 +1193,7 @@ def test_build_merge_root_collapses_convention_drift(tmp_path):
     import networkx as nx
 
     root = tmp_path
-    graph_path = tmp_path / "graphify-out" / "graph.json"
+    graph_path = tmp_path / "sprawl-out" / "graph.json"
     graph_path.parent.mkdir(parents=True)
 
     # Stored graph: nested project-relative convention + a STALE node for the same
@@ -1239,7 +1239,7 @@ def test_build_merge_rejects_oversized_existing_graph(monkeypatch, tmp_path):
 
     graph_path = tmp_path / "graph.json"
     graph_path.write_text(json.dumps({"nodes": [], "links": []}), encoding="utf-8")
-    monkeypatch.setattr("graphify.security._MAX_GRAPH_FILE_BYTES", 8)
+    monkeypatch.setattr("sprawl.security._MAX_GRAPH_FILE_BYTES", 8)
     with pytest.raises(ValueError, match="exceeds"):
         build_merge([], graph_path, dedup=False)
 
@@ -1286,7 +1286,7 @@ def test_build_from_json_skips_edge_with_non_hashable_endpoint():
 def test_graph_has_legacy_ids_detects_old_scheme():
     """The read-only-consumer nudge (query/serve) flags a pre-#1504 graph and
     leaves a canonical one alone."""
-    from graphify.build import graph_has_legacy_ids
+    from sprawl.build import graph_has_legacy_ids
     old = [{"id": "api_readme", "source_file": "docs/v1/api/README.md", "type": "document", "source_location": "L1"}]
     new = [{"id": "docs_v1_api_readme", "source_file": "docs/v1/api/README.md", "type": "document", "source_location": "L1"}]
     assert graph_has_legacy_ids(old, root=".") is True
@@ -1304,7 +1304,7 @@ def test_graph_has_legacy_ids_detects_old_scheme():
 def test_semantic_rekey_relative_vs_absolute_source_file():
     """Re-key contract: a relative source_file is migrated; an absolute one is left
     untouched (it can't be relativized, so its on-disk path must not leak into IDs)."""
-    from graphify.build import _semantic_id_remap
+    from sprawl.build import _semantic_id_remap
     rel = [{"id": "api_readme", "source_file": "docs/v1/api/README.md", "type": "document"}]
     assert _semantic_id_remap(rel, ".") == {"api_readme": "docs_v1_api_readme"}
     # absolute path with no resolvable root → skipped, not remapped to an abs-path id

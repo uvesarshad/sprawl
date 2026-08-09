@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 _MODULE_PATH = Path(__file__).parent / "fixtures" / "make_subsample.py"
-_MONTRAI_SOURCE = Path("/Users/uvesk/Documents/Projects/montrai/graphify-out/graph.json")
+_MONTRAI_SOURCE = Path("/Users/uvesk/Documents/Projects/montrai/sprawl-out/graph.json")
 _FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
@@ -31,7 +31,7 @@ ms = _load_module()
 
 def _sample_graph(num_communities=5, per_community=4):
     """A small node-link graph with a handful of differently-sized
-    communities and cross-community links, shaped like graphify's
+    communities and cross-community links, shaped like sprawl's
     export.to_json output."""
     nodes = []
     links = []

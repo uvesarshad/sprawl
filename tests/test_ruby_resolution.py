@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from graphify.extract import extract, extract_ruby
+from sprawl.extract import extract, extract_ruby
 
 
 # ── helpers ────────────────────────────────────────────────────────────────────

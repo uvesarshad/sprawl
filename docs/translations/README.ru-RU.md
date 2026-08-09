@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Graphify"/>
+  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Sprawl"/>
 </p>
 
 <p align="center">
@@ -14,28 +14,28 @@
   <a href="https://www.linkedin.com/company/graphify-labs"><img src="https://img.shields.io/badge/LinkedIn-Graphify%20Labs-0077B5?logo=linkedin" alt="LinkedIn"/></a>
 </p>
 
-**Навык для AI-ассистента по написанию кода.** Введите `/graphify` в Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, OpenClaw, Factory Droid, Trae, Hermes, Kiro или Google Antigravity — он прочитает ваши файлы, построит граф знаний и вернёт вам структуру, о существовании которой вы не подозревали. Понимайте кодовую базу быстрее. Находите «почему» за архитектурными решениями.
+**Навык для AI-ассистента по написанию кода.** Введите `/sprawl` в Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, OpenClaw, Factory Droid, Trae, Hermes, Kiro или Google Antigravity — он прочитает ваши файлы, построит граф знаний и вернёт вам структуру, о существовании которой вы не подозревали. Понимайте кодовую базу быстрее. Находите «почему» за архитектурными решениями.
 
-Полностью мультимодальный. Добавляйте код, PDF, markdown, скриншоты, диаграммы, фотографии досок, изображения на других языках, видео и аудиофайлы — graphify извлекает концепции и связи из всего этого и объединяет их в один граф. Видео транскрибируются локально с Whisper, используя доменный промпт из вашего корпуса. Поддерживается 25 языков программирования через tree-sitter AST (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
+Полностью мультимодальный. Добавляйте код, PDF, markdown, скриншоты, диаграммы, фотографии досок, изображения на других языках, видео и аудиофайлы — sprawl извлекает концепции и связи из всего этого и объединяет их в один граф. Видео транскрибируются локально с Whisper, используя доменный промпт из вашего корпуса. Поддерживается 25 языков программирования через tree-sitter AST (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
 
-> Андрей Карпати ведёт папку `/raw`, куда складывает статьи, твиты, скриншоты и заметки. graphify — ответ на эту проблему: в **71,5 раза** меньше токенов на запрос по сравнению с чтением сырых файлов, сохранение между сессиями, честность относительно того, что найдено, а что выведено.
-
-```
-/graphify .                        # работает с любой папкой — код, заметки, статьи, всё что угодно
-```
+> Андрей Карпати ведёт папку `/raw`, куда складывает статьи, твиты, скриншоты и заметки. sprawl — ответ на эту проблему: в **71,5 раза** меньше токенов на запрос по сравнению с чтением сырых файлов, сохранение между сессиями, честность относительно того, что найдено, а что выведено.
 
 ```
-graphify-out/
+/sprawl .                        # работает с любой папкой — код, заметки, статьи, всё что угодно
+```
+
+```
+sprawl-out/
 ├── graph.html       интерактивный граф — открыть в браузере, кликать по узлам, искать, фильтровать
 ├── GRAPH_REPORT.md  бог-узлы, неожиданные связи, предлагаемые вопросы
 ├── graph.json       постоянный граф — запрашивать через недели без повторного чтения
 └── cache/           SHA256-кэш — повторные запуски обрабатывают только изменённые файлы
 ```
 
-Добавьте файл `.graphifyignore` для исключения папок:
+Добавьте файл `.sprawlignore` для исключения папок:
 
 ```
-# .graphifyignore
+# .sprawlignore
 vendor/
 node_modules/
 dist/
@@ -46,7 +46,7 @@ dist/
 
 ## Как это работает
 
-graphify работает в три прохода. Сначала детерминированный AST-проход извлекает структуру из файлов кода (классы, функции, импорты, графы вызовов, docstrings, комментарии с обоснованием) — без LLM. Затем видео и аудиофайлы транскрибируются локально с faster-whisper. Наконец, Claude-субагенты запускаются параллельно над документами, статьями, изображениями и транскриптами для извлечения концепций, связей и обоснований дизайна. Результаты объединяются в граф NetworkX, кластеризуются с помощью Leiden-детекции сообществ и экспортируются как интерактивный HTML, запрашиваемый JSON и аудит-отчёт на естественном языке.
+sprawl работает в три прохода. Сначала детерминированный AST-проход извлекает структуру из файлов кода (классы, функции, импорты, графы вызовов, docstrings, комментарии с обоснованием) — без LLM. Затем видео и аудиофайлы транскрибируются локально с faster-whisper. Наконец, Claude-субагенты запускаются параллельно над документами, статьями, изображениями и транскриптами для извлечения концепций, связей и обоснований дизайна. Результаты объединяются в граф NetworkX, кластеризуются с помощью Leiden-детекции сообществ и экспортируются как интерактивный HTML, запрашиваемый JSON и аудит-отчёт на естественном языке.
 
 **Кластеризация основана на топологии графа — без эмбеддингов.** Leiden находит сообщества по плотности рёбер. Рёбра семантического сходства, извлечённые Claude (`semantically_similar_to`, помечены как INFERRED), уже в графе. Структура графа — это сигнал сходства. Отдельный шаг с эмбеддингами или векторная база данных не нужны.
 
@@ -58,43 +58,43 @@ graphify работает в три прохода. Сначала детерм�
 
 ```bash
 # Рекомендуется — работает на Mac и Linux без настройки PATH
-uv tool install graphifyy && graphify install
+uv tool install sprawl && sprawl install
 # или с pipx
-pipx install graphifyy && graphify install
+pipx install sprawl && sprawl install
 # или обычный pip
-pip install graphifyy && graphify install
+pip install sprawl && sprawl install
 ```
 
-> **Официальный пакет:** Пакет PyPI называется `graphifyy` (установить через `pip install graphifyy`). Другие пакеты с именем `graphify*` на PyPI не связаны с этим проектом. Единственный официальный репозиторий — [safishamsi/graphify](https://github.com/safishamsi/graphify).
+> **Официальный пакет:** Пакет PyPI называется `sprawl` (установить через `pip install sprawl`). Другие пакеты с именем `sprawl*` на PyPI не связаны с этим проектом. Единственный официальный репозиторий — [safishamsi/graphify](https://github.com/safishamsi/graphify).
 
 ### Поддержка платформ
 
 | Платформа | Команда установки |
 |-----------|-------------------|
-| Claude Code (Linux/Mac) | `graphify install` |
-| Claude Code (Windows) | `graphify install` (авто-определение) или `graphify install --platform windows` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| GitHub Copilot CLI | `graphify install --platform copilot` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify install --platform aider` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Trae CN | `graphify install --platform trae-cn` |
-| Gemini CLI | `graphify install --platform gemini` |
-| Hermes | `graphify install --platform hermes` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Cursor | `graphify cursor install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code (Linux/Mac) | `sprawl install` |
+| Claude Code (Windows) | `sprawl install` (авто-определение) или `sprawl install --platform windows` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| GitHub Copilot CLI | `sprawl install --platform copilot` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl install --platform aider` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Trae CN | `sprawl install --platform trae-cn` |
+| Gemini CLI | `sprawl install --platform gemini` |
+| Hermes | `sprawl install --platform hermes` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Cursor | `sprawl cursor install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 Затем откройте AI-ассистент и введите:
 
 ```
-/graphify .
+/sprawl .
 ```
 
-Примечание: Codex использует `$` вместо `/` для навыков, поэтому вводите `$graphify .`.
+Примечание: Codex использует `$` вместо `/` для навыков, поэтому вводите `$sprawl .`.
 
 ### Заставить ассистента всегда использовать граф (рекомендуется)
 
@@ -102,35 +102,35 @@ pip install graphifyy && graphify install
 
 | Платформа | Команда |
 |-----------|---------|
-| Claude Code | `graphify claude install` |
-| Codex | `graphify codex install` |
-| OpenCode | `graphify opencode install` |
-| Cursor | `graphify cursor install` |
-| Gemini CLI | `graphify gemini install` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code | `sprawl claude install` |
+| Codex | `sprawl codex install` |
+| OpenCode | `sprawl opencode install` |
+| Cursor | `sprawl cursor install` |
+| Gemini CLI | `sprawl gemini install` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 ## Использование
 
 ```
-/graphify                          # текущая директория
-/graphify ./raw                    # конкретная папка
-/graphify ./raw --mode deep        # более агрессивное извлечение INFERRED-рёбер
-/graphify ./raw --update           # повторно извлечь только изменённые файлы
-/graphify ./raw --directed         # направленный граф
-/graphify ./raw --cluster-only     # перезапустить кластеризацию на существующем графе
-/graphify ./raw --no-viz           # без HTML, только отчёт + JSON
-/graphify ./raw --obsidian         # создать Obsidian vault (opt-in)
+/sprawl                          # текущая директория
+/sprawl ./raw                    # конкретная папка
+/sprawl ./raw --mode deep        # более агрессивное извлечение INFERRED-рёбер
+/sprawl ./raw --update           # повторно извлечь только изменённые файлы
+/sprawl ./raw --directed         # направленный граф
+/sprawl ./raw --cluster-only     # перезапустить кластеризацию на существующем графе
+/sprawl ./raw --no-viz           # без HTML, только отчёт + JSON
+/sprawl ./raw --obsidian         # создать Obsidian vault (opt-in)
 
-/graphify add https://arxiv.org/abs/1706.03762   # получить статью
-/graphify add <video-url>                         # скачать аудио, транскрибировать, добавить
-/graphify query "что связывает Attention с оптимизатором?"
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl add https://arxiv.org/abs/1706.03762   # получить статью
+/sprawl add <video-url>                         # скачать аудио, транскрибировать, добавить
+/sprawl query "что связывает Attention с оптимизатором?"
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-graphify hook install              # установить Git-хуки
-graphify update ./src              # повторно извлечь файлы кода, без LLM
-graphify watch ./src               # автоматическое обновление графа
+sprawl hook install              # установить Git-хуки
+sprawl update ./src              # повторно извлечь файлы кода, без LLM
+sprawl watch ./src               # автоматическое обновление графа
 ```
 
 ## Что вы получаете
@@ -149,19 +149,19 @@ graphify watch ./src               # автоматическое обновле
 
 **Авто-синхронизация** (`--watch`) — обновляет граф автоматически при изменении кода.
 
-**Git-хуки** (`graphify hook install`) — устанавливает post-commit и post-checkout хуки.
+**Git-хуки** (`sprawl hook install`) — устанавливает post-commit и post-checkout хуки.
 
 ## Конфиденциальность
 
-graphify отправляет содержимое файлов в API модели вашего AI-ассистента для семантического извлечения из документов, статей и изображений. Файлы кода обрабатываются локально через tree-sitter AST. Видео и аудиофайлы транскрибируются локально с faster-whisper. Никакой телеметрии, никакого отслеживания использования.
+sprawl отправляет содержимое файлов в API модели вашего AI-ассистента для семантического извлечения из документов, статей и изображений. Файлы кода обрабатываются локально через tree-sitter AST. Видео и аудиофайлы транскрибируются локально с faster-whisper. Никакой телеметрии, никакого отслеживания использования.
 
 ## Технологический стек
 
 NetworkX + Leiden (graspologic) + tree-sitter + vis.js. Семантическое извлечение через Claude, GPT-4 или модель вашей платформы. Транскрипция видео через faster-whisper + yt-dlp (опционально).
 
-## Построено на graphify — Penpax
+## Построено на sprawl — Penpax
 
-[**Penpax**](https://safishamsi.github.io/penpax.ai) — корпоративный слой поверх graphify. Там, где graphify превращает папку с файлами в граф знаний, Penpax применяет тот же граф ко всей вашей рабочей жизни — непрерывно.
+[**Penpax**](https://safishamsi.github.io/penpax.ai) — корпоративный слой поверх sprawl. Там, где sprawl превращает папку с файлами в граф знаний, Penpax применяет тот же граф ко всей вашей рабочей жизни — непрерывно.
 
 **Бесплатный пробный период скоро.** [Вступить в список ожидания →](https://safishamsi.github.io/penpax.ai)
 

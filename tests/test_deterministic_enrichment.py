@@ -21,8 +21,8 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from graphify import excavate as ex
-from graphify.excavate import (
+from sprawl import excavate as ex
+from sprawl.excavate import (
     CHURN_HALF_LIFE_DAYS,
     CHURN_SATURATION,
     MAX_SUMMARY_CHARS,
@@ -39,7 +39,7 @@ from graphify.excavate import (
     scar_count,
     summarize_source,
 )
-from graphify.validate import validate_extraction
+from sprawl.validate import validate_extraction
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 8, 4, 12, 0, 0, tzinfo=timezone.utc)
@@ -223,9 +223,9 @@ def test_churn_score_is_deterministic_for_a_fixed_now():
 
 @requires_repo
 def test_a_heavily_worked_real_file_out_churns_a_write_once_one():
-    """`graphify/exporters/webgl_html.py` was built across T1.5-T1.11 in one
+    """`sprawl/exporters/webgl_html.py` was built across T1.5-T1.11 in one
     burst; `worked/example/raw/parser.py` is a single ancient sample file."""
-    hot = harvest(file_node("graphify/exporters/webgl_html.py"), REPO_ROOT)
+    hot = harvest(file_node("sprawl/exporters/webgl_html.py"), REPO_ROOT)
     cold = harvest(file_node("worked/example/raw/parser.py"), REPO_ROOT)
     assert hot.commits and cold.commits, "fixture assumption broken"
     assert len(hot.commits) > len(cold.commits)
@@ -237,10 +237,10 @@ def test_real_repo_churn_scores_spread_across_the_range():
     """A score that pinned every real file near 0 (or near 1) would be useless
     to the heat overlay however elegant its maths."""
     paths = [
-        "graphify/build.py",
-        "graphify/extract.py",
-        "graphify/exporters/webgl_html.py",
-        "graphify/paths.py",
+        "sprawl/build.py",
+        "sprawl/extract.py",
+        "sprawl/exporters/webgl_html.py",
+        "sprawl/paths.py",
         "worked/example/raw/parser.py",
     ]
     scores = [churn_score(harvest(file_node(p), REPO_ROOT)) for p in paths]
@@ -408,7 +408,7 @@ def test_classifier_beats_a_prefix_only_rule_on_this_repos_older_history():
 
 @requires_repo
 def test_scar_count_on_a_real_file_matches_a_hand_count_of_its_messages():
-    bundle = harvest(file_node("graphify/build.py"), REPO_ROOT)
+    bundle = harvest(file_node("sprawl/build.py"), REPO_ROOT)
     assert bundle.commits, "fixture assumption broken"
     expected = sum(1 for c in bundle.commits if is_scar_commit(c.message))
     assert scar_count(bundle) == expected
@@ -417,8 +417,8 @@ def test_scar_count_on_a_real_file_matches_a_hand_count_of_its_messages():
 
 @requires_repo
 def test_a_fix_heavy_real_file_out_scars_a_freshly_written_one():
-    scarred = harvest(file_node("graphify/detect.py"), REPO_ROOT)
-    clean = harvest(file_node("graphify/exporters/webgl_html.py"), REPO_ROOT)
+    scarred = harvest(file_node("sprawl/detect.py"), REPO_ROOT)
+    clean = harvest(file_node("sprawl/exporters/webgl_html.py"), REPO_ROOT)
     assert scar_count(scarred) > scar_count(clean)
 
 
@@ -429,7 +429,7 @@ def test_a_fix_heavy_real_file_out_scars_a_freshly_written_one():
 
 @requires_repo
 def test_python_module_docstring_is_extracted_from_a_real_file():
-    summary = summarize_source("graphify/paths.py", REPO_ROOT)
+    summary = summarize_source("sprawl/paths.py", REPO_ROOT)
     assert summary
     assert "single source of truth" in summary.lower()
     assert "\n" not in summary
@@ -438,7 +438,7 @@ def test_python_module_docstring_is_extracted_from_a_real_file():
 @requires_repo
 def test_only_the_first_paragraph_of_a_long_docstring_is_used():
     """excavate.py's own docstring is many paragraphs; a summary is one."""
-    summary = summarize_source("graphify/excavate.py", REPO_ROOT)
+    summary = summarize_source("sprawl/excavate.py", REPO_ROOT)
     assert summary
     assert summary.startswith("excavate")
     assert "Safety discipline" not in summary
@@ -446,7 +446,7 @@ def test_only_the_first_paragraph_of_a_long_docstring_is_used():
 
 @requires_repo
 def test_a_real_file_without_a_module_docstring_gets_a_structural_summary():
-    summary = summarize_source("graphify/build.py", REPO_ROOT)
+    summary = summarize_source("sprawl/build.py", REPO_ROOT)
     assert summary
     assert "No module docstring" in summary
     assert "function" in summary
@@ -512,7 +512,7 @@ def test_markdown_summary_prefers_real_prose_over_badge_soup():
     assert summary
     assert "img src" not in summary
     assert "shields.io" not in summary
-    assert "graphify" in summary.lower()
+    assert "sprawl" in summary.lower()
 
 
 def test_markdown_heading_and_first_paragraph(tmp_path):
@@ -708,7 +708,7 @@ def _small_graph(**node_attrs) -> nx.Graph:
 
 def test_an_unexcavated_graph_serializes_with_no_new_keys(tmp_path):
     """The additivity guarantee, asserted on key sets rather than by eyeball."""
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     out = tmp_path / "graph.json"
     assert to_json(_small_graph(), {}, str(out)) is True
@@ -721,7 +721,7 @@ def test_an_unexcavated_graph_is_byte_identical_to_the_pre_change_output(tmp_pat
     """Stronger than a key check: with the sanitizer neutralised the bytes must
     not move at all, so nothing about this change can alter an un-enriched
     graph.json."""
-    from graphify import export
+    from sprawl import export
 
     a = tmp_path / "with.json"
     b = tmp_path / "without.json"
@@ -732,7 +732,7 @@ def test_an_unexcavated_graph_is_byte_identical_to_the_pre_change_output(tmp_pat
 
 
 def test_enrichment_attrs_reach_graph_json_when_present(tmp_path):
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     out = tmp_path / "graph.json"
     G = _small_graph(churn_score=0.42, scar_count=7, summary="Does a thing.")
@@ -749,7 +749,7 @@ def test_enrichment_attrs_reach_graph_json_when_present(tmp_path):
 def test_a_nan_churn_score_never_reaches_graph_json(tmp_path):
     """`json.dump` emits a bare `NaN` by default, which no browser can parse —
     exactly the failure the x/y sanitizer exists to prevent."""
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     out = tmp_path / "graph.json"
     assert to_json(_small_graph(churn_score=float("nan"), scar_count=2), {}, str(out)) is True
@@ -762,7 +762,7 @@ def test_a_nan_churn_score_never_reaches_graph_json(tmp_path):
 def test_the_webgl_heat_overlay_lights_up_on_a_deterministically_enriched_graph():
     """T1.10 shipped a renderer hook with no data source; this is the first data
     that turns it on. Heat must be off before enrichment and on after."""
-    from graphify.exporters.webgl_html import _node_heat_values
+    from sprawl.exporters.webgl_html import _node_heat_values
 
     G = _small_graph()
     assert _node_heat_values(G) is None
@@ -847,7 +847,7 @@ def test_everything_summarize_source_produces_passes_validation(tmp_path):
 
 @requires_repo
 def test_enrich_node_on_a_real_file_produces_all_three_fields():
-    node = file_node("graphify/exporters/webgl_html.py")
+    node = file_node("sprawl/exporters/webgl_html.py")
     enrichment = enrich_node(node, REPO_ROOT)
     assert set(enrichment) == set(ex.ENRICHMENT_FIELDS)
     assert 0.0 < enrichment["churn_score"] < 1.0
@@ -888,9 +888,9 @@ def test_enrich_node_never_raises_on_junk():
 def test_enrich_graph_mutates_nodes_in_place_and_reports_stats():
     graph_data = {
         "nodes": [
-            file_node("graphify/paths.py"),
-            file_node("graphify/ids.py"),
-            {"id": "sym", "label": "make_id", "source_file": "graphify/ids.py", "source_location": "L12"},
+            file_node("sprawl/paths.py"),
+            file_node("sprawl/ids.py"),
+            {"id": "sym", "label": "make_id", "source_file": "sprawl/ids.py", "source_location": "L12"},
             {"id": "nofile", "label": "orphan"},
         ],
         "links": [],
@@ -909,7 +909,7 @@ def test_enrich_graph_mutates_nodes_in_place_and_reports_stats():
 def test_enrich_graph_limit_is_honoured_and_reproducible():
     def data():
         return {
-            "nodes": [file_node(p) for p in ("graphify/paths.py", "graphify/ids.py", "graphify/build.py")],
+            "nodes": [file_node(p) for p in ("sprawl/paths.py", "sprawl/ids.py", "sprawl/build.py")],
             "links": [],
         }
 
@@ -931,9 +931,9 @@ def test_enrich_graph_harvests_each_source_file_once_not_once_per_node():
 
     graph_data = {
         "nodes": [
-            file_node("graphify/paths.py", id="p1"),
-            file_node("graphify/paths.py", id="p2"),
-            file_node("graphify/ids.py", id="i1"),
+            file_node("sprawl/paths.py", id="p1"),
+            file_node("sprawl/paths.py", id="p2"),
+            file_node("sprawl/ids.py", id="i1"),
         ],
         "links": [],
     }
@@ -941,7 +941,7 @@ def test_enrich_graph_harvests_each_source_file_once_not_once_per_node():
 
     with unittest.mock.patch.object(ex, "harvest", counting):
         enrich_graph(graph_data, REPO_ROOT)
-    assert sorted(calls) == ["graphify/ids.py", "graphify/paths.py"]
+    assert sorted(calls) == ["sprawl/ids.py", "sprawl/paths.py"]
 
 
 def test_enrich_graph_can_opt_into_non_file_level_nodes(tmp_path):
@@ -979,14 +979,14 @@ def test_full_pipeline_shape_on_a_handful_of_real_files():
     graph_data = {
         "nodes": [
             file_node(p)
-            for p in ("graphify/build.py", "graphify/paths.py", "graphify/exporters/webgl_html.py")
+            for p in ("sprawl/build.py", "sprawl/paths.py", "sprawl/exporters/webgl_html.py")
         ],
         "links": [],
     }
     enrich_graph(graph_data, REPO_ROOT)
     by_id = {n["id"]: n for n in graph_data["nodes"]}
-    busy = by_id["graphify_build_py"]
-    quiet = by_id["graphify_paths_py"]
+    busy = by_id["sprawl_build_py"]
+    quiet = by_id["sprawl_paths_py"]
     assert busy["churn_score"] > quiet["churn_score"]
     assert busy["scar_count"] > quiet["scar_count"]
     assert "single source of truth" in quiet["summary"].lower()

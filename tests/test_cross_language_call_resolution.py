@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from graphify.extract import extract
+from sprawl.extract import extract
 
 
 def _write(path: Path, text: str) -> Path:

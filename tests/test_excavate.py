@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from graphify import excavate
-from graphify.excavate import (
+from sprawl import excavate
+from sprawl.excavate import (
     MAX_DIFF_BYTES,
     STRATEGY_LINE_RANGE,
     STRATEGY_NONE,
@@ -106,19 +106,19 @@ def commit(root: Path, message: str, files: dict[str, str]) -> str:
 
 @requires_repo
 def test_harvest_returns_this_repos_real_history_for_the_webgl_exporter():
-    """graphify/exporters/webgl_html.py was built across T1.5-T1.11, so it has
+    """sprawl/exporters/webgl_html.py was built across T1.5-T1.11, so it has
     a genuine multi-commit history whose shas must match `git log --follow`
     exactly — same commits, same order (newest first)."""
-    bundle = harvest(file_node("graphify/exporters/webgl_html.py"), REPO_ROOT)
+    bundle = harvest(file_node("sprawl/exporters/webgl_html.py"), REPO_ROOT)
 
-    expected = git_shas("--follow", "--", "graphify/exporters/webgl_html.py")
+    expected = git_shas("--follow", "--", "sprawl/exporters/webgl_html.py")
     assert expected, "fixture assumption broken: the exporter has no history"
     assert len(bundle.commits) > 1
     assert [c.sha for c in bundle.commits] == expected
     assert bundle.error is None
     assert bundle.truncated is False
     assert bundle.strategy == STRATEGY_WHOLE_FILE
-    assert bundle.source_file == "graphify/exporters/webgl_html.py"
+    assert bundle.source_file == "sprawl/exporters/webgl_html.py"
     assert bundle.commit_count == len(expected)
 
 
@@ -127,7 +127,7 @@ def test_harvested_commits_carry_real_messages_authors_dates_and_diffs():
     """Sanity-check the *content*, not just the count: the T1.x subject lines,
     an ISO-8601 author date, a non-empty author, and a patch that actually
     mentions the harvested file."""
-    bundle = harvest(file_node("graphify/exporters/webgl_html.py"), REPO_ROOT)
+    bundle = harvest(file_node("sprawl/exporters/webgl_html.py"), REPO_ROOT)
 
     subjects = [c.message.splitlines()[0] for c in bundle.commits]
     assert any("WebGL exporter" in s for s in subjects)
@@ -148,7 +148,7 @@ def test_harvested_commits_carry_real_messages_authors_dates_and_diffs():
 def test_message_body_is_kept_not_just_the_subject_line():
     """The commit *body* is the primary git-only signal for why-mining
     (5W Finding C), so it must not be truncated to the subject."""
-    bundle = harvest(file_node("graphify/exporters/webgl_html.py"), REPO_ROOT)
+    bundle = harvest(file_node("sprawl/exporters/webgl_html.py"), REPO_ROOT)
     bodies = [c.message for c in bundle.commits if "\n" in c.message]
     assert bodies
     assert any(len(b) > 200 for b in bodies)
@@ -157,14 +157,14 @@ def test_message_body_is_kept_not_just_the_subject_line():
 @requires_repo
 def test_whole_file_fallback_when_source_location_is_absent():
     """A node with no source_location at all still harvests the whole file."""
-    node = {"id": "sec", "label": "security.py", "source_file": "graphify/security.py"}
+    node = {"id": "sec", "label": "security.py", "source_file": "sprawl/security.py"}
     assert "source_location" not in node
 
     bundle = harvest(node, REPO_ROOT)
 
     assert bundle.strategy == STRATEGY_WHOLE_FILE
     assert [c.sha for c in bundle.commits] == git_shas(
-        "--follow", "--", "graphify/security.py"
+        "--follow", "--", "sprawl/security.py"
     )
 
 
@@ -173,11 +173,11 @@ def test_file_level_node_takes_whole_file_not_line_one():
     """`source_location: "L1"` on a file hub is the codebase's whole-file
     marker, not a one-line range — harvesting `-L 1,1` would return almost
     nothing. Guard that the L1 hub gets the file's entire history."""
-    node = file_node("graphify/exporters/webgl_html.py")
+    node = file_node("sprawl/exporters/webgl_html.py")
     assert is_file_level_node(node)
 
     bundle = harvest(node, REPO_ROOT)
-    line_one_only = git_shas("-L", "1,1:graphify/exporters/webgl_html.py")
+    line_one_only = git_shas("-L", "1,1:sprawl/exporters/webgl_html.py")
 
     assert bundle.strategy == STRATEGY_WHOLE_FILE
     assert len(bundle.commits) > len(line_one_only)
@@ -190,19 +190,19 @@ def test_symbol_node_with_a_real_range_uses_git_log_dash_L():
     node = {
         "id": "isfilenodelabel",
         "label": "_is_file_node_label",
-        "source_file": "graphify/build.py",
+        "source_file": "sprawl/build.py",
         "source_location": "L283",
     }
     assert not is_file_level_node(node)
 
     bundle = harvest(node, REPO_ROOT)
-    expected = git_shas("-L", "283,283:graphify/build.py")
+    expected = git_shas("-L", "283,283:sprawl/build.py")
 
     assert bundle.strategy == STRATEGY_LINE_RANGE
     assert [c.sha for c in bundle.commits] == expected
     # And it is genuinely narrower than the whole file.
     assert len(bundle.commits) < len(
-        git_shas("--follow", "--", "graphify/build.py")
+        git_shas("--follow", "--", "sprawl/build.py")
     )
 
 
@@ -213,7 +213,7 @@ def test_stale_range_past_end_of_file_degrades_to_whole_file():
     node = {
         "id": "stale",
         "label": "gone_symbol",
-        "source_file": "graphify/build.py",
+        "source_file": "sprawl/build.py",
         "source_location": "L999999",
     }
     bundle = harvest(node, REPO_ROOT)
@@ -241,28 +241,28 @@ def test_deleted_file_still_yields_its_history():
 
 @requires_repo
 def test_commit_list_is_capped_and_reports_truncation():
-    """graphify/cli.py has >200 commits, so the default cap engages."""
-    total = len(git_shas("--follow", "--", "graphify/cli.py"))
+    """sprawl/cli.py has >200 commits, so the default cap engages."""
+    total = len(git_shas("--follow", "--", "sprawl/cli.py"))
     assert total > 200, "fixture assumption broken: cli.py history shrank"
 
-    bundle = harvest(file_node("graphify/cli.py"), REPO_ROOT, max_commits=25)
+    bundle = harvest(file_node("sprawl/cli.py"), REPO_ROOT, max_commits=25)
 
     assert bundle.commit_count == 25
     assert bundle.truncated is True
     # The newest 25, in order.
     assert [c.sha for c in bundle.commits] == git_shas(
-        "--follow", "--max-count=25", "--", "graphify/cli.py"
+        "--follow", "--max-count=25", "--", "sprawl/cli.py"
     )
 
 
 @requires_repo
 def test_not_truncated_when_history_fits_under_the_cap():
     bundle = harvest(
-        file_node("graphify/exporters/webgl_html.py"), REPO_ROOT, max_commits=500
+        file_node("sprawl/exporters/webgl_html.py"), REPO_ROOT, max_commits=500
     )
     assert bundle.truncated is False
     assert bundle.commit_count == len(
-        git_shas("--follow", "--", "graphify/exporters/webgl_html.py")
+        git_shas("--follow", "--", "sprawl/exporters/webgl_html.py")
     )
 
 
@@ -275,12 +275,12 @@ def test_raw_output_byte_cap_truncates_instead_of_buffering_the_whole_history(
     tail cleanly and self-report — never yield a half-parsed commit."""
     monkeypatch.setattr(excavate, "MAX_RAW_OUTPUT_BYTES", 20_000)
 
-    bundle = harvest(file_node("graphify/cli.py"), REPO_ROOT)
+    bundle = harvest(file_node("sprawl/cli.py"), REPO_ROOT)
 
     assert bundle.truncated is True
     assert bundle.commits, "cap should still yield the newest commits"
     assert bundle.commit_count < 200
-    newest = git_shas("--follow", "--max-count=200", "--", "graphify/cli.py")
+    newest = git_shas("--follow", "--max-count=200", "--", "sprawl/cli.py")
     assert [c.sha for c in bundle.commits] == newest[: bundle.commit_count]
     # No commit was assembled from a clipped record: every field is intact.
     for c in bundle.commits:
@@ -369,7 +369,7 @@ def test_empty_repo_with_no_commits_at_all(tmp_path):
 
 @requires_repo
 def test_file_that_never_existed():
-    bundle = harvest(file_node("graphify/definitely_not_a_real_module.py"), REPO_ROOT)
+    bundle = harvest(file_node("sprawl/definitely_not_a_real_module.py"), REPO_ROOT)
     assert bundle.commits == []
     assert bundle.strategy == STRATEGY_NONE
     assert "no git history" in (bundle.error or "")
@@ -460,7 +460,7 @@ def test_malformed_source_location_degrades_to_whole_file_history(junk):
     node = {
         "id": "n",
         "label": "helper",
-        "source_file": "graphify/build.py",
+        "source_file": "sprawl/build.py",
         "source_location": junk,
     }
     bundle = harvest(node, REPO_ROOT)
@@ -475,7 +475,7 @@ def test_malformed_source_location_degrades_to_whole_file_history(junk):
 
 def test_is_file_level_node_recognises_the_L1_hub_marker():
     assert is_file_level_node(
-        {"label": "webgl_html.py", "source_file": "graphify/exporters/webgl_html.py", "source_location": "L1"}
+        {"label": "webgl_html.py", "source_file": "sprawl/exporters/webgl_html.py", "source_location": "L1"}
     )
 
 

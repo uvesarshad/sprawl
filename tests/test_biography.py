@@ -32,8 +32,8 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from graphify.exporters import biography as bio_mod
-from graphify.exporters.biography import (
+from sprawl.exporters import biography as bio_mod
+from sprawl.exporters.biography import (
     Biography,
     Citation,
     Commit,
@@ -469,7 +469,7 @@ def test_era_labels_are_distinctive_not_just_the_biggest_directory(repo: Path):
 
 
 def test_label_eras_is_a_no_op_without_a_backend(monkeypatch, repo: Path):
-    from graphify import distill
+    from sprawl import distill
 
     def _no_backend(_explicit=None):
         raise distill.NoBackendAvailable("none")
@@ -482,7 +482,7 @@ def test_label_eras_is_a_no_op_without_a_backend(monkeypatch, repo: Path):
 
 
 def test_label_eras_ignores_a_short_or_broken_answer(monkeypatch, repo: Path):
-    from graphify import ask, distill
+    from sprawl import ask, distill
 
     monkeypatch.setattr(distill, "resolve_backend", lambda _e=None: "fake")
     monkeypatch.setattr(ask, "call_synthesis_backend",
@@ -493,7 +493,7 @@ def test_label_eras_ignores_a_short_or_broken_answer(monkeypatch, repo: Path):
 
 
 def test_label_eras_applies_a_well_formed_answer(monkeypatch, repo: Path):
-    from graphify import ask, distill
+    from sprawl import ask, distill
 
     eras = bio_mod._era_records(read_history(repo))
     payload = json.dumps([
@@ -536,7 +536,7 @@ def test_minimap_on_an_empty_graph_degrades(tmp_path):
 
 
 def test_minimap_blend_matches_the_m1_glue_script():
-    from graphify.exporters.webgl_html import HEAT_BLEND_MAX, HEAT_HOT_COLOR
+    from sprawl.exporters.webgl_html import HEAT_BLEND_MAX, HEAT_HOT_COLOR
 
     assert bio_mod._blend_to_hot("#4E79A7", 0) == "#4E79A7"
     assert bio_mod._blend_to_hot("#4E79A7", None) == "#4E79A7"  # type: ignore[arg-type]
@@ -650,10 +650,10 @@ def test_unexcavated_graph_renders_a_complete_page_with_named_gaps(repo: Path, b
     html = to_html(bio)
     for anchor in ("oldest", "scarred", "graveyard", "load-bearing", "timeline"):
         assert f'id="{anchor}"' in html, "a section must never vanish, only explain itself"
-    assert "graphify excavate" in html
+    assert "sprawl excavate" in html
     md = to_markdown(bio)
     assert "## 2. The most scarred code in the repo" in md
-    assert "graphify excavate" in md
+    assert "sprawl excavate" in md
 
 
 def test_no_git_history_at_all_still_renders(tmp_path: Path, bare_graph):
@@ -780,25 +780,25 @@ def test_write_biography_writes_both_formats(tmp_path: Path, repo: Path, graph):
 
 
 def test_cli_biography_end_to_end_on_a_local_path(repo: Path, graph, monkeypatch, capsys):
-    """`graphify biography <path> --render-only --md` with no network at all."""
-    out_dir = repo / "graphify-out"
+    """`sprawl biography <path> --render-only --md` with no network at all."""
+    out_dir = repo / "sprawl-out"
     out_dir.mkdir(parents=True, exist_ok=True)
     from networkx.readwrite import json_graph
 
     data = json_graph.node_link_data(graph, edges="links")
     (out_dir / "graph.json").write_text(json.dumps(data), encoding="utf-8")
-    (out_dir / ".graphify_analysis.json").write_text(
+    (out_dir / ".sprawl_analysis.json").write_text(
         json.dumps({"communities": {str(k): v for k, v in COMMUNITIES.items()}}),
         encoding="utf-8",
     )
 
     import sys
 
-    from graphify.cli import dispatch_command
+    from sprawl.cli import dispatch_command
 
     target = repo / "BIO.md"
     monkeypatch.setattr(sys, "argv", [
-        "graphify", "biography", str(repo), "--render-only", "--md", "--no-llm",
+        "sprawl", "biography", str(repo), "--render-only", "--md", "--no-llm",
         "--out", str(target), "--name", "demo",
     ])
     dispatch_command("biography")
@@ -811,10 +811,10 @@ def test_cli_biography_end_to_end_on_a_local_path(repo: Path, graph, monkeypatch
 def test_cli_biography_rejects_a_missing_path(monkeypatch, tmp_path):
     import sys
 
-    from graphify.cli import dispatch_command
+    from sprawl.cli import dispatch_command
 
     monkeypatch.setattr(sys, "argv", [
-        "graphify", "biography", str(tmp_path / "does-not-exist"), "--render-only",
+        "sprawl", "biography", str(tmp_path / "does-not-exist"), "--render-only",
     ])
     with pytest.raises(SystemExit) as exc:
         dispatch_command("biography")
@@ -827,7 +827,7 @@ def test_cli_biography_rejects_a_missing_path(monkeypatch, tmp_path):
 
 
 def test_rank_candidates_dedupes_skips_vendor_and_ranks_by_history(repo: Path):
-    from graphify.excavate import rank_candidates
+    from sprawl.excavate import rank_candidates
 
     nodes = [
         {"id": "v", "label": "x.min.js", "source_file": "vendor/x.min.js",
@@ -855,7 +855,7 @@ def test_rank_candidates_weighs_structural_mass_not_just_commit_count(repo: Path
     This is the fastapi failure in miniature: `README.md` is the most-committed
     path in most repos and holds one graph node; `engine.py` holds several.
     """
-    from graphify.excavate import rank_candidates
+    from sprawl.excavate import rank_candidates
 
     nodes = [
         {"id": "readme", "label": "README.md", "source_file": "README.md",
@@ -872,17 +872,17 @@ def test_rank_candidates_weighs_structural_mass_not_just_commit_count(repo: Path
 
 
 def test_rank_candidates_skips_bookkeeping_files():
-    from graphify.excavate import is_uninteresting_path
+    from sprawl.excavate import is_uninteresting_path
 
     for path in ("CHANGELOG.md", "pyproject.toml", "pkg/setup.py",
-                 "package.json", ".gitignore", "graphify-out/graph.json"):
+                 "package.json", ".gitignore", "sprawl-out/graph.json"):
         assert is_uninteresting_path(path), path
-    for path in ("graphify/detect.py", "README.md", "docs/overview.md"):
+    for path in ("sprawl/detect.py", "README.md", "docs/overview.md"):
         assert not is_uninteresting_path(path), path
 
 
 def test_rank_candidates_falls_back_without_git(tmp_path: Path):
-    from graphify.excavate import rank_candidates
+    from sprawl.excavate import rank_candidates
 
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -895,7 +895,7 @@ def test_rank_candidates_falls_back_without_git(tmp_path: Path):
 
 
 def test_enrich_graph_smart_limit_prefers_deep_history(repo: Path):
-    from graphify.excavate import enrich_graph
+    from sprawl.excavate import enrich_graph
 
     graph_data = {"nodes": [
         {"id": "readme", "label": "README.md", "source_file": "README.md",
@@ -915,7 +915,7 @@ def test_enrich_graph_smart_limit_prefers_deep_history(repo: Path):
 
 
 def test_module_docs_emit_one_page_per_directory(tmp_path: Path):
-    from graphify.wiki import to_module_docs
+    from sprawl.wiki import to_module_docs
 
     G = nx.Graph()
     G.add_node("a", label="a.py", source_file="pkg/a.py", summary="Does A.",
@@ -946,7 +946,7 @@ def test_module_docs_emit_one_page_per_directory(tmp_path: Path):
 
 
 def test_module_docs_skip_undocumented_directories_by_default(tmp_path: Path):
-    from graphify.wiki import to_module_docs
+    from sprawl.wiki import to_module_docs
 
     G = nx.Graph()
     G.add_node("a", label="a.py", source_file="pkg/a.py")
@@ -954,11 +954,11 @@ def test_module_docs_skip_undocumented_directories_by_default(tmp_path: Path):
     assert "0 module" in (tmp_path / "index.md").read_text(encoding="utf-8")
     assert to_module_docs(G, tmp_path, include_undocumented=True) == 1
     page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
-    assert "graphify excavate" in page
+    assert "sprawl excavate" in page
 
 
 def test_module_docs_dedupes_the_rationale_twin(tmp_path: Path):
-    from graphify.wiki import to_module_docs
+    from sprawl.wiki import to_module_docs
 
     G = nx.Graph()
     G.add_node("a", label="a.py", source_file="pkg/a.py", summary="Real summary.")
@@ -971,7 +971,7 @@ def test_module_docs_dedupes_the_rationale_twin(tmp_path: Path):
 
 
 def test_module_docs_do_not_delete_neighbouring_files(tmp_path: Path):
-    from graphify.wiki import to_module_docs
+    from sprawl.wiki import to_module_docs
 
     keep = tmp_path / "hand-written.md"
     tmp_path.mkdir(exist_ok=True)
@@ -983,7 +983,7 @@ def test_module_docs_do_not_delete_neighbouring_files(tmp_path: Path):
 
 
 def test_module_docs_root_files_get_a_page(tmp_path: Path):
-    from graphify.wiki import to_module_docs
+    from sprawl.wiki import to_module_docs
 
     G = nx.Graph()
     G.add_node("s", label="setup.py", source_file="setup.py", summary="Packaging.")
@@ -993,7 +993,7 @@ def test_module_docs_root_files_get_a_page(tmp_path: Path):
 
 def test_to_wiki_is_unchanged_by_the_module_docs_addition(tmp_path: Path):
     """The new function must not have disturbed the existing exporter."""
-    from graphify.wiki import to_wiki
+    from sprawl.wiki import to_wiki
 
     G = nx.Graph()
     G.add_node("a", label="A", source_file="pkg/a.py")
@@ -1018,8 +1018,8 @@ def test_dedupe_prefers_the_richest_node_per_file(graph):
 
 def test_display_label_falls_back_to_the_basename_for_sentence_labels():
     data = {"label": "Community detection on NetworkX graphs. Uses Leiden if available."}
-    assert bio_mod._display_label(data, "graphify/cluster.py") == "cluster.py"
-    assert bio_mod._display_label({"label": "cluster.py"}, "graphify/cluster.py") == "cluster.py"
+    assert bio_mod._display_label(data, "sprawl/cluster.py") == "cluster.py"
+    assert bio_mod._display_label({"label": "cluster.py"}, "sprawl/cluster.py") == "cluster.py"
 
 
 def test_humanise_days_reads_like_english():
@@ -1042,10 +1042,10 @@ def test_parse_iso_normalises_every_shape_git_emits():
 
 def test_noise_and_metadata_path_classification():
     assert bio_mod._is_noise_path("node_modules/x/index.js")
-    assert bio_mod._is_noise_path("graphify/exporters/vendor/graphology.umd.min.js")
+    assert bio_mod._is_noise_path("sprawl/exporters/vendor/graphology.umd.min.js")
     assert bio_mod._is_noise_path("uv.lock")
     assert bio_mod._is_noise_path("a/.DS_Store")
-    assert not bio_mod._is_noise_path("graphify/detect.py")
+    assert not bio_mod._is_noise_path("sprawl/detect.py")
     assert bio_mod._is_metadata_path(".gitignore")
     assert bio_mod._is_metadata_path("pyproject.toml")
-    assert not bio_mod._is_metadata_path("graphify/detect.py")
+    assert not bio_mod._is_metadata_path("sprawl/detect.py")

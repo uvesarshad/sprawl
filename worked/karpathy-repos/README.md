@@ -49,18 +49,18 @@ raw/
 Install and set up the skill for your platform:
 
 ```bash
-pip install graphifyy
+pip install sprawl
 
-graphify install                        # Claude Code
-graphify install --platform codex       # Codex
-graphify install --platform opencode    # OpenCode
-graphify install --platform claw        # OpenClaw
+sprawl install                        # Claude Code
+sprawl install --platform codex       # Codex
+sprawl install --platform opencode    # OpenCode
+sprawl install --platform claw        # OpenClaw
 ```
 
 Then open your AI coding assistant in this directory and type:
 
 ```
-/graphify ./raw
+/sprawl ./raw
 ```
 
 ## What to expect

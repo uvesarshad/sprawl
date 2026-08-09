@@ -1,10 +1,10 @@
-"""Tests for the Terraform/HCL extractor (graphify/extract.py, issue #187)."""
+"""Tests for the Terraform/HCL extractor (sprawl/extract.py, issue #187)."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from graphify.build import build_from_json
-from graphify.extract import extract_terraform
+from sprawl.build import build_from_json
+from sprawl.extract import extract_terraform
 
 
 def _write(tmp_path: Path, name: str, body: str) -> Path:

@@ -10,10 +10,10 @@ __pycache__
 dist
 build
 *.egg-info
-graphify-out
-graphify-benchmark
-graphify_eval
-graphify_test
+sprawl-out
+sprawl-benchmark
+sprawl_eval
+sprawl_test
 worked
 llm-stack-corpus
 llm-stack-demo

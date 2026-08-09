@@ -14,7 +14,7 @@ untouched.
 """
 from pathlib import Path
 
-from graphify.extract import _make_id, extract
+from sprawl.extract import _make_id, extract
 
 
 def _write(path: Path, text: str) -> Path:

@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from graphify.extract import extract
-from graphify.extractors.resolution import _resolve_python_module_path
-from graphify.build import build_from_json
+from sprawl.extract import extract
+from sprawl.extractors.resolution import _resolve_python_module_path
+from sprawl.build import build_from_json
 
 
 _FILES = {

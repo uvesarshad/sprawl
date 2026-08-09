@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from graphify import detect
+from sprawl import detect
 
 docx = pytest.importorskip("docx")
 

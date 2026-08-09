@@ -1,10 +1,10 @@
-"""Tests for graphify.paths — the shared test-path classifier (#1553)."""
+"""Tests for sprawl.paths — the shared test-path classifier (#1553)."""
 
 from __future__ import annotations
 
 import pytest
 
-from graphify.paths import (
+from sprawl.paths import (
     _is_test_path,
     disambiguate_ambiguous_candidates,
 )

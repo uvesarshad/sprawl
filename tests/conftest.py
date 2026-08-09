@@ -16,14 +16,14 @@ def _resolve_github_token() -> str | None:
     test, which is generally correct isolation — but ``gh``'s credentials
     (and the rest of its config) live under the *real* ``HOME``, in its OS
     keyring / config file. A test that shells out to ``gh api`` (via
-    :class:`graphify.github_enrich.GhCliTransport`) after the sandbox is in
+    :class:`sprawl.github_enrich.GhCliTransport`) after the sandbox is in
     place can't see them, so it silently falls back to GitHub's unauthenticated
     60-req/hr rate limit and fails — not because the code under test is wrong,
     but because the sandbox took its credentials away (T2.10 finding).
 
     Reading the token here, before any test (and therefore before any
     sandboxing) runs, and handing it to every test as ``GITHUB_TOKEN`` sidesteps
-    the whole problem: ``graphify.github_enrich.default_transport()`` prefers
+    the whole problem: ``sprawl.github_enrich.default_transport()`` prefers
     an env-var token over shelling out to ``gh`` at all, so live tests
     authenticate the same way CI does, regardless of ``HOME``. Best-effort and
     silent — no ``gh``, not logged in, or a caller-supplied ``GITHUB_TOKEN``/

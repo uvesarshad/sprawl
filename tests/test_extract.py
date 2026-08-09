@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from graphify.build import build_from_json
-from graphify.extract import extract_python, extract, collect_files, _make_id, extract_bash, extract_json, _DISPATCH
+from sprawl.build import build_from_json
+from sprawl.extract import extract_python, extract, collect_files, _make_id, extract_bash, extract_json, _DISPATCH
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -372,7 +372,7 @@ def test_extract_does_not_rewire_constructor_method_to_same_named_class(tmp_path
 
 
 def test_collect_files_from_dir():
-    from graphify.extract import _DISPATCH
+    from sprawl.extract import _DISPATCH
     files = collect_files(FIXTURES)
     supported = set(_DISPATCH.keys())
     assert all(f.suffix in supported for f in files)
@@ -436,10 +436,10 @@ def test_collect_files_handles_circular_symlinks(tmp_path):
 
 def _legacy_collect_files(target, *, root=None):
     """The pre-#1261 rglob-per-extension implementation, kept as a parity oracle."""
-    from graphify.detect import _is_ignored, _is_noise_dir, _load_graphifyignore
+    from sprawl.detect import _is_ignored, _is_noise_dir, _load_sprawlignore
     extensions = set(_DISPATCH.keys())
     ignore_root = root if root is not None else target
-    patterns = _load_graphifyignore(ignore_root)
+    patterns = _load_sprawlignore(ignore_root)
     results = []
     for ext in sorted(extensions):
         results.extend(
@@ -713,7 +713,7 @@ def test_extract_generic_surfaces_tree_sitter_version_mismatch_hint(monkeypatch)
     """
     import sys
     import types
-    from graphify.extract import _extract_generic, LanguageConfig
+    from sprawl.extract import _extract_generic, LanguageConfig
 
     # Build a fake tree_sitter module whose Language() raises TypeError -
     # this is exactly what users see when an older tree-sitter is paired
@@ -740,7 +740,7 @@ def test_extract_generic_surfaces_tree_sitter_version_mismatch_hint(monkeypatch)
 
 def test_extract_js_destructured_require_imports_from():
     """`const { foo } = require('./mod')` must emit imports_from to the resolved module path."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "cjs_require.js")
     imports_from = [e for e in result["edges"] if e["relation"] == "imports_from"]
     targets = [e["target"] for e in imports_from]
@@ -754,7 +754,7 @@ def test_extract_js_destructured_require_imports_from():
 
 def test_extract_js_destructured_require_named_symbols():
     """Destructured CJS requires must emit symbol-level `imports` edges per binder."""
-    from graphify.extract import extract_js, _make_id, _file_stem
+    from sprawl.extract import extract_js, _make_id, _file_stem
     result = extract_js(FIXTURES / "cjs_require.js")
     sym_targets = [e["target"] for e in result["edges"] if e["relation"] == "imports"]
     foundation_stem = _file_stem(FIXTURES / "foundation.js")
@@ -764,7 +764,7 @@ def test_extract_js_destructured_require_named_symbols():
 
 def test_extract_js_member_require_emits_property_symbol():
     """`const x = require('./m').y` must emit symbol edge for `y`."""
-    from graphify.extract import extract_js, _make_id, _file_stem
+    from sprawl.extract import extract_js, _make_id, _file_stem
     result = extract_js(FIXTURES / "cjs_require.js")
     sym_targets = [e["target"] for e in result["edges"] if e["relation"] == "imports"]
     helpers_stem = _file_stem(FIXTURES / "helpers.js")
@@ -773,7 +773,7 @@ def test_extract_js_member_require_emits_property_symbol():
 
 def test_extract_js_arrow_function_still_extracted():
     """Regression: arrow functions in lexical_declaration must still produce nodes."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     arrow_fixture = FIXTURES / "_arrow_only.js"
     arrow_fixture.write_text("const greet = () => console.log('hi');\n")
     try:
@@ -792,7 +792,7 @@ def test_extract_js_this_assigned_methods(tmp_path):
     methods live in the function body, which is otherwise only walked for
     calls, so before this they were entirely invisible as symbols.
     """
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     f = tmp_path / "dao.js"
     f.write_text(
         "function UserDAO(db) {\n"
@@ -818,7 +818,7 @@ def test_extract_js_this_assigned_methods(tmp_path):
 
 def test_extract_js_commonjs_exports_assignment(tmp_path):
     """`exports.X = fn` and `module.exports.X = fn` must produce function nodes."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     f = tmp_path / "mod.js"
     f.write_text(
         "exports.alpha = (x) => x;\n"
@@ -831,7 +831,7 @@ def test_extract_js_commonjs_exports_assignment(tmp_path):
 
 def test_extract_js_prototype_method_assignment(tmp_path):
     """`Foo.prototype.bar = fn` must be captured as a method owned by Foo."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     f = tmp_path / "proto.js"
     f.write_text(
         "function Foo() {}\n"
@@ -844,7 +844,7 @@ def test_extract_js_prototype_method_assignment(tmp_path):
 
 def test_extract_js_const_function_expression(tmp_path):
     """`const f = function(){}` (function expression, not arrow) must be captured."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     f = tmp_path / "fnexpr.js"
     f.write_text("const handler = function(req, res) { return res; };\n")
     labels = [n["label"] for n in extract_js(f)["nodes"]]
@@ -854,7 +854,7 @@ def test_extract_js_const_function_expression(tmp_path):
 def test_extract_ts_class_arrow_field(tmp_path):
     """A class field initialised with an arrow function (`x = () => {}`) must be
     captured as a method of the class — common in React/TS component classes."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     f = tmp_path / "comp.ts"
     f.write_text(
         "class Widget {\n"
@@ -872,7 +872,7 @@ def test_extract_js_arbitrary_member_assignment_not_captured(tmp_path):
     """Guard against the phantom-god-node class (#1077): an arbitrary
     `obj.x = fn` (obj is neither this/exports/module.exports/<X>.prototype)
     must NOT produce a node."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     f = tmp_path / "noise.js"
     f.write_text(
         "const obj = {};\n"
@@ -1496,7 +1496,7 @@ def test_python_qualified_call_ambiguous_class_bails(tmp_path):
 
 def test_extract_tsx_finds_helpers_and_component():
     """Functions defined alongside a JSX-returning component must be captured."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "sample.tsx")
     labels = [n["label"] for n in result["nodes"]]
     assert any("fmtDate" in l for l in labels), f"fmtDate missing from {labels}"
@@ -1510,7 +1510,7 @@ def test_extract_tsx_jsx_expression_calls_resolve():
     Regression guard for the TSX language fix: with `language_typescript`,
     JSX is parsed as ERROR nodes and these call_expressions disappear.
     """
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "sample.tsx")
     nodes_by_id = {n["id"]: n for n in result["nodes"]}
     call_targets = {
@@ -1528,7 +1528,7 @@ def test_extract_tsx_jsx_expression_calls_resolve():
 
 def test_extract_tsx_uses_tsx_grammar():
     """Wiring check: the .tsx config must use tree-sitter's `language_tsx`."""
-    from graphify.extract import _TSX_CONFIG, _TS_CONFIG
+    from sprawl.extract import _TSX_CONFIG, _TS_CONFIG
     assert _TSX_CONFIG.ts_language_fn == "language_tsx"
     assert _TS_CONFIG.ts_language_fn == "language_typescript"
 
@@ -1541,7 +1541,7 @@ def test_extract_tsx_uses_tsx_grammar():
 
 def test_extract_falls_back_to_sequential_when_parallel_returns_false(tmp_path, monkeypatch):
     """extract() must run sequential when _extract_parallel signals failure (returns False)."""
-    from graphify import extract as extract_mod
+    from sprawl import extract as extract_mod
 
     files = [FIXTURES / "sample.py"] * 25  # >= _PARALLEL_THRESHOLD triggers parallel branch
     cache_root = tmp_path / "cache"
@@ -1571,7 +1571,7 @@ def test_extract_parallel_returns_false_on_broken_pool(tmp_path, monkeypatch, ca
     """_extract_parallel must catch BrokenProcessPool internally and return False."""
     from concurrent.futures.process import BrokenProcessPool
     import concurrent.futures
-    from graphify import extract as extract_mod
+    from sprawl import extract as extract_mod
 
     class FakePool:
         def __init__(self, *a, **kw): pass
@@ -1596,7 +1596,7 @@ def test_extract_parallel_returns_false_on_broken_pool(tmp_path, monkeypatch, ca
 def test_extract_parallel_skips_pool_when_max_workers_is_one(tmp_path, monkeypatch):
     """#2173: a resolved worker count of 1 must not spawn a ProcessPoolExecutor.
 
-    The Windows post-commit hook exports GRAPHIFY_MAX_WORKERS=1, so before this the
+    The Windows post-commit hook exports SPRAWL_MAX_WORKERS=1, so before this the
     rebuild spawned a one-worker pool for >= _PARALLEL_THRESHOLD files: no
     parallelism, one process spawn plus an IPC round trip per file, and the only
     window where the parent's rebuild watchdog (os._exit) can orphan a worker
@@ -1604,7 +1604,7 @@ def test_extract_parallel_skips_pool_when_max_workers_is_one(tmp_path, monkeypat
     sequentially in-process.
     """
     import concurrent.futures
-    from graphify import extract as extract_mod
+    from sprawl import extract as extract_mod
 
     spawned = {"count": 0}
 
@@ -1613,7 +1613,7 @@ def test_extract_parallel_skips_pool_when_max_workers_is_one(tmp_path, monkeypat
         raise AssertionError("ProcessPoolExecutor must not be constructed for 1 worker")
 
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", fake_pool)
-    monkeypatch.setenv("GRAPHIFY_MAX_WORKERS", "1")
+    monkeypatch.setenv("SPRAWL_MAX_WORKERS", "1")
 
     uncached = [(i, FIXTURES / "sample.py") for i in range(25)]  # >= _PARALLEL_THRESHOLD
     per_file: list = [None] * len(uncached)
@@ -1626,7 +1626,7 @@ def test_extract_parallel_skips_pool_when_max_workers_is_one(tmp_path, monkeypat
 def test_extract_parallel_still_spawns_pool_for_multiple_workers(tmp_path, monkeypatch):
     """Guard the #2173 skip: >1 worker must still take the pool path."""
     import concurrent.futures
-    from graphify import extract as extract_mod
+    from sprawl import extract as extract_mod
 
     spawned = {"count": 0}
 
@@ -1641,7 +1641,7 @@ def test_extract_parallel_still_spawns_pool_for_multiple_workers(tmp_path, monke
             raise concurrent.futures.process.BrokenProcessPool("stop here")
 
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", FakePool)
-    monkeypatch.setenv("GRAPHIFY_MAX_WORKERS", "4")
+    monkeypatch.setenv("SPRAWL_MAX_WORKERS", "4")
 
     uncached = [(i, FIXTURES / "sample.py") for i in range(25)]
     per_file: list = [None] * len(uncached)
@@ -1842,12 +1842,12 @@ def test_extract_bash_no_dangling_edges():
 
 
 def test_extract_bash_skip_builtins_in_calls():
-    from graphify.extract import _file_stem, _make_id
+    from sprawl.extract import _file_stem, _make_id
 
     result = extract_bash(FIXTURES / "sample.sh")
     builtins = {"echo", "cd", "set", "export", "local", "mkdir", "if", "then"}
     # The file-stem prefix is now the full repo-relative path, which can embed a
-    # builtin as a substring (e.g. "graphify" contains "if"). Compare against the
+    # builtin as a substring (e.g. "sprawl" contains "if"). Compare against the
     # call's SYMBOL NAME — the id with its file-stem prefix stripped — so the
     # check tests the actual callee, not the path it lives in.
     prefix = _make_id(_file_stem(FIXTURES / "sample.sh")) + "_"
@@ -2506,13 +2506,13 @@ def test_extract_json_config_by_key_probe(tmp_path):
 
 
 def test_extract_bash_via_dispatch():
-    from graphify.extract import _get_extractor
+    from sprawl.extract import _get_extractor
     assert _get_extractor(Path("foo.sh")) is extract_bash
     assert _get_extractor(Path("foo.bash")) is extract_bash
 
 
 def test_extract_json_via_dispatch():
-    from graphify.extract import _get_extractor
+    from sprawl.extract import _get_extractor
     assert _get_extractor(Path("foo.json")) is extract_json
 
 
@@ -2520,7 +2520,7 @@ def test_extensionless_shebang_via_dispatch(tmp_path):
     """Extensionless CLIs resolve their extractor from the shebang, mirroring
     detect.classify_file — otherwise detect labels them code and extraction
     silently drops them."""
-    from graphify.extract import _get_extractor
+    from sprawl.extract import _get_extractor
 
     cli = tmp_path / "devctl"
     cli.write_text("#!/usr/bin/env bash\necho hi\n")
@@ -2537,7 +2537,7 @@ def test_extensionless_shebang_via_dispatch(tmp_path):
 
 
 def test_extensionless_without_usable_shebang_stays_unsupported(tmp_path):
-    from graphify.extract import _get_extractor
+    from sprawl.extract import _get_extractor
 
     plain = tmp_path / "LICENSE-COPY"
     plain.write_text("plain text, no shebang\n")
@@ -2587,7 +2587,7 @@ def test_extract_bash_node_metadata_is_sanitized():
 
 def test_barrel_reexport_emits_re_exports_edges():
     """export { X } from './mod' must emit re_exports edges for each named specifier."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "barrel_reexport.ts")
     reexports = [e for e in result["edges"] if e["relation"] == "re_exports"]
     targets = [e["target"] for e in reexports]
@@ -2601,7 +2601,7 @@ def test_barrel_reexport_emits_re_exports_edges():
 
 def test_barrel_reexport_emits_imports_from():
     """Barrel file must emit file-level imports_from edges to source modules."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "barrel_reexport.ts")
     imports_from = [e for e in result["edges"] if e["relation"] == "imports_from"]
     targets = [e["target"] for e in imports_from]
@@ -2612,7 +2612,7 @@ def test_barrel_reexport_emits_imports_from():
 
 def test_barrel_reexport_context_tagged():
     """re_exports edges should have context='re-export'."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "barrel_reexport.ts")
     reexports = [e for e in result["edges"] if e["relation"] == "re_exports"]
     for e in reexports:
@@ -2621,7 +2621,7 @@ def test_barrel_reexport_context_tagged():
 
 def test_barrel_local_exports_still_extracted():
     """export function/const in a barrel file must still create nodes."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "barrel_reexport.ts")
     labels = [n["label"] for n in result["nodes"]]
     assert "localHelper()" in labels or "localHelper" in labels
@@ -2631,7 +2631,7 @@ def test_barrel_local_exports_still_extracted():
 
 def test_barrel_reexport_confidence_extracted():
     """All re_exports edges should have confidence=EXTRACTED."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     result = extract_js(FIXTURES / "barrel_reexport.ts")
     reexports = [e for e in result["edges"] if e["relation"] == "re_exports"]
     for e in reexports:
@@ -2639,7 +2639,7 @@ def test_barrel_reexport_confidence_extracted():
 
 
 def test_semantic_reference_edges_carry_context_and_source():
-    from graphify.extract import _semantic_reference_edge
+    from sprawl.extract import _semantic_reference_edge
 
     edge = _semantic_reference_edge(
         "source_node",
@@ -2663,7 +2663,7 @@ def test_semantic_reference_edges_carry_context_and_source():
 
 def test_pure_export_no_from_not_treated_as_reexport():
     """export { localVar } without 'from' should NOT create re_exports edges."""
-    from graphify.extract import extract_js
+    from sprawl.extract import extract_js
     import tempfile
     code = b"const x = 1;\nexport { x };\n"
     with tempfile.NamedTemporaryFile(suffix=".ts", delete=False) as f:
@@ -2676,7 +2676,7 @@ def test_pure_export_no_from_not_treated_as_reexport():
 
 def test_dart_child_node_ids_are_stem_based(tmp_path):
     """Dart child node IDs must be built from _file_stem rather than absolute path."""
-    from graphify.extract import extract_dart, _file_stem, _make_id
+    from sprawl.extract import extract_dart, _file_stem, _make_id
 
     src_file = tmp_path / "mydir" / "sample.dart"
     src_file.parent.mkdir(parents=True, exist_ok=True)
@@ -2738,8 +2738,8 @@ def test_separator_collision_paths_get_distinct_ids(tmp_path):
 def test_non_colliding_path_id_is_not_salted(tmp_path):
     """The collision hash must touch only actual colliders — a path with no collision
     keeps its plain full-path stem id (no hash suffix)."""
-    from graphify.extractors.base import _file_stem
-    from graphify.ids import make_id
+    from sprawl.extractors.base import _file_stem
+    from sprawl.ids import make_id
     p = tmp_path / "src/auth/session.py"
     p.parent.mkdir(parents=True)
     p.write_text("class Session:\n    pass\n")
@@ -2814,7 +2814,7 @@ def test_extract_warns_when_sql_extra_missing(tmp_path, capsys, monkeypatch):
 
     assert "2 .sql file(s)" in err
     assert "tree_sitter_sql not installed" in err
-    assert 'graphifyy[sql]' in err
+    assert 'sprawl[sql]' in err
     assert "#1745" in err
     # the Python file still extracts normally
     labels = [n.get("label") for n in result["nodes"]]
@@ -2851,7 +2851,7 @@ def test_get_extractor_routes_matlab_m_away_from_objc(tmp_path):
     # #1702: .m is shared by Objective-C and MATLAB. A real ObjC .m still routes to
     # extract_objc, but a MATLAB .m must NOT be force-parsed by the ObjC grammar
     # (which produces garbage) — it gets no extractor instead.
-    from graphify.extract import _get_extractor, extract_objc
+    from sprawl.extract import _get_extractor, extract_objc
 
     objc = tmp_path / "Foo.m"
     objc.write_text('#import "Foo.h"\n@implementation Foo\n- (void)bar {}\n@end\n')
@@ -2882,7 +2882,7 @@ def test_rewire_binds_cross_module_function_reference_to_definition():
     """#1781: a cross-module reference to a function must land on the real
     definition, not a sourceless name-only stub (functions were excluded as
     rewire targets)."""
-    from graphify.extract import _rewire_unique_stub_nodes
+    from sprawl.extract import _rewire_unique_stub_nodes
     nodes = [
         {"id": "pkg_dep_get_db", "label": "get_db()", "file_type": "code",
          "source_file": "pkg/dep.py", "source_location": "L1"},
@@ -2898,7 +2898,7 @@ def test_rewire_binds_cross_module_function_reference_to_definition():
 def test_rewire_does_not_bind_function_reference_across_language():
     """#1781 safety: a Python reference stub must not bind to a unique Go
     function of the same name (mirrors the #1749 interop guard)."""
-    from graphify.extract import _rewire_unique_stub_nodes
+    from sprawl.extract import _rewire_unique_stub_nodes
     nodes = [
         {"id": "svc_get_db", "label": "get_db()", "file_type": "code",
          "source_file": "svc/main.go", "source_location": "L1"},
@@ -2912,7 +2912,7 @@ def test_rewire_does_not_bind_function_reference_across_language():
 
 def test_rewire_does_not_bind_ambiguous_function_reference():
     """#1781 safety: two same-named functions leave the reference on the stub."""
-    from graphify.extract import _rewire_unique_stub_nodes
+    from sprawl.extract import _rewire_unique_stub_nodes
     nodes = [
         {"id": "a_get_db", "label": "get_db()", "file_type": "code", "source_file": "a.py", "source_location": "L1"},
         {"id": "b_get_db", "label": "get_db()", "file_type": "code", "source_file": "b.py", "source_location": "L1"},
@@ -2927,7 +2927,7 @@ def test_rewire_does_not_bind_ambiguous_function_reference():
 def test_rewire_does_not_bind_supertype_stub_to_function():
     """#1781 safety: a stub used as a base type must never resolve to a
     same-named, same-language function."""
-    from graphify.extract import _rewire_unique_stub_nodes
+    from sprawl.extract import _rewire_unique_stub_nodes
     nodes = [
         {"id": "factory_BookStore", "label": "BookStore()", "file_type": "code",
          "source_file": "factory.py", "source_location": "L1"},

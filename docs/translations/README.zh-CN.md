@@ -1,22 +1,22 @@
-# graphify
+# sprawl
 
 🇺🇸 [English](../../README.md) | 🇨🇳 [简体中文](README.zh-CN.md) | 🇯🇵 [日本語](README.ja-JP.md) | 🇰🇷 [한국어](README.ko-KR.md) | 🇩🇪 [Deutsch](README.de-DE.md) | 🇫🇷 [Français](README.fr-FR.md) | 🇪🇸 [Español](README.es-ES.md) | 🇮🇳 [हिन्दी](README.hi-IN.md) | 🇧🇷 [Português](README.pt-BR.md) | 🇷🇺 [Русский](README.ru-RU.md) | 🇸🇦 [العربية](README.ar-SA.md) | 🇮🇹 [Italiano](README.it-IT.md) | 🇵🇱 [Polski](README.pl-PL.md) | 🇳🇱 [Nederlands](README.nl-NL.md) | 🇹🇷 [Türkçe](README.tr-TR.md) | 🇺🇦 [Українська](README.uk-UA.md) | 🇻🇳 [Tiếng Việt](README.vi-VN.md) | 🇮🇩 [Bahasa Indonesia](README.id-ID.md) | 🇸🇪 [Svenska](README.sv-SE.md) | 🇬🇷 [Ελληνικά](README.el-GR.md) | 🇷🇴 [Română](README.ro-RO.md) | 🇨🇿 [Čeština](README.cs-CZ.md) | 🇫🇮 [Suomi](README.fi-FI.md) | 🇩🇰 [Dansk](README.da-DK.md) | 🇳🇴 [Norsk](README.no-NO.md) | 🇭🇺 [Magyar](README.hu-HU.md) | 🇹🇭 [ภาษาไทย](README.th-TH.md) | 🇺🇿 [Oʻzbekcha](README.uz-UZ.md) | 🇹🇼 [繁體中文](README.zh-TW.md)
 
 [![CI](https://github.com/safishamsi/graphify/actions/workflows/ci.yml/badge.svg?branch=v3)](https://github.com/safishamsi/graphify/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/graphifyy)](https://pypi.org/project/graphifyy/)
 
-**一个面向 AI 编码助手的技能。** 在 Claude Code、CodeBuddy、Codex、OpenCode、OpenClaw、Factory Droid 或 Trae 中输入 `/graphify`，它会读取你的文件、构建知识图谱，并把原本不明显的结构关系还给你。更快理解代码库，找到架构决策背后的"为什么"。
+**一个面向 AI 编码助手的技能。** 在 Claude Code、CodeBuddy、Codex、OpenCode、OpenClaw、Factory Droid 或 Trae 中输入 `/sprawl`，它会读取你的文件、构建知识图谱，并把原本不明显的结构关系还给你。更快理解代码库，找到架构决策背后的"为什么"。
 
-完全多模态。你可以直接丢进去代码、PDF、Markdown、截图、流程图、白板照片，甚至其他语言的图片 —— graphify 会用 Claude vision 从这些内容中提取概念和关系，并把它们连接到同一张图里。
+完全多模态。你可以直接丢进去代码、PDF、Markdown、截图、流程图、白板照片，甚至其他语言的图片 —— sprawl 会用 Claude vision 从这些内容中提取概念和关系，并把它们连接到同一张图里。
 
-> Andrej Karpathy 会维护一个 `/raw` 文件夹，把论文、推文、截图和笔记都丢进去。graphify 就是在解决这类问题 —— 相比直接读取原始文件，每次查询的 token 消耗可降低 **71.5 倍**，结果还能跨会话持久保存，并且会明确区分哪些内容是实际发现的，哪些只是合理推断。
-
-```
-/graphify .                        # 可用于任意目录：代码库、笔记、论文都可以
-```
+> Andrej Karpathy 会维护一个 `/raw` 文件夹，把论文、推文、截图和笔记都丢进去。sprawl 就是在解决这类问题 —— 相比直接读取原始文件，每次查询的 token 消耗可降低 **71.5 倍**，结果还能跨会话持久保存，并且会明确区分哪些内容是实际发现的，哪些只是合理推断。
 
 ```
-graphify-out/
+/sprawl .                        # 可用于任意目录：代码库、笔记、论文都可以
+```
+
+```
+sprawl-out/
 ├── graph.html       可交互图谱：可点节点、搜索、按社区过滤
 ├── GRAPH_REPORT.md  God nodes、意外连接、建议提问
 ├── graph.json       持久化图谱：数周后仍可查询，无需重新读原始文件
@@ -25,7 +25,7 @@ graphify-out/
 
 ## 工作原理
 
-graphify 分两轮执行。第一轮是确定性的 AST 提取，对代码文件做结构分析（类、函数、导入、调用图、docstring、解释性注释），这一轮不需要 LLM。第二轮会并行调用 Claude 子代理处理文档、论文和图片，从中提取概念、关系和设计动机。最后把两边结果合并到一个 NetworkX 图里，用 Leiden 社区发现算法做聚类，并导出成可交互 HTML、可查询 JSON，以及一份人类可读的审计报告。
+sprawl 分两轮执行。第一轮是确定性的 AST 提取，对代码文件做结构分析（类、函数、导入、调用图、docstring、解释性注释），这一轮不需要 LLM。第二轮会并行调用 Claude 子代理处理文档、论文和图片，从中提取概念、关系和设计动机。最后把两边结果合并到一个 NetworkX 图里，用 Leiden 社区发现算法做聚类，并导出成可交互 HTML、可查询 JSON，以及一份人类可读的审计报告。
 
 **聚类是基于图拓扑完成的，不依赖 embeddings。** Leiden 按边密度发现社区。Claude 抽取出的语义相似边（`semantically_similar_to`，标记为 `INFERRED`）本来就存在于图中，所以会直接影响社区划分。图结构本身就是相似性信号，不需要额外的 embedding 步骤，也不需要向量数据库。
 
@@ -36,30 +36,30 @@ graphify 分两轮执行。第一轮是确定性的 AST 提取，对代码文件
 **要求：** Python 3.10+，并且使用以下平台之一：[Claude Code](https://claude.ai/code)、[CodeBuddy](https://codebuddy.ai)、[Codex](https://openai.com/codex)、[OpenCode](https://opencode.ai)、[OpenClaw](https://openclaw.ai)、[Factory Droid](https://factory.ai) 或 [Trae](https://trae.ai)
 
 ```bash
-pip install graphifyy && graphify install
+pip install sprawl && sprawl install
 ```
 
-> PyPI 包当前暂时叫 `graphifyy`，因为 `graphify` 这个名字还在回收中。CLI 命令和 skill 命令仍然都是 `graphify`。
+> PyPI 包当前暂时叫 `sprawl`，因为 `sprawl` 这个名字还在回收中。CLI 命令和 skill 命令仍然都是 `sprawl`。
 
 ### 平台支持
 
 | 平台 | 安装命令 |
 |------|----------|
-| Claude Code | `graphify install` |
-| CodeBuddy | `graphify install --platform codebuddy` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Trae CN | `graphify install --platform trae-cn` |
+| Claude Code | `sprawl install` |
+| CodeBuddy | `sprawl install --platform codebuddy` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Trae CN | `sprawl install --platform trae-cn` |
 
 Codex 用户还需要在 `~/.codex/config.toml` 的 `[features]` 下打开 `multi_agent = true`，这样才能并行提取。CodeBuddy 使用与 Claude Code 相同的 Agent 工具和 PreToolUse hook 机制。OpenClaw 目前的并行 agent 支持还比较早期，所以使用顺序提取。Trae 使用 Agent 工具进行并行子代理调度，**不支持** PreToolUse hook，因此 AGENTS.md 是其常驻机制。
 
 然后打开你的 AI 编码助手，输入：
 
 ```
-/graphify .
+/sprawl .
 ```
 
 ### 让助手始终优先使用图谱（推荐）
@@ -68,49 +68,49 @@ Codex 用户还需要在 `~/.codex/config.toml` 的 `[features]` 下打开 `mult
 
 | 平台 | 命令 |
 |------|------|
-| Claude Code | `graphify claude install` |
-| CodeBuddy | `graphify codebuddy install` |
-| Codex | `graphify codex install` |
-| OpenCode | `graphify opencode install` |
-| OpenClaw | `graphify claw install` |
-| Factory Droid | `graphify droid install` |
-| Trae | `graphify trae install` |
-| Trae CN | `graphify trae-cn install` |
+| Claude Code | `sprawl claude install` |
+| CodeBuddy | `sprawl codebuddy install` |
+| Codex | `sprawl codex install` |
+| OpenCode | `sprawl opencode install` |
+| OpenClaw | `sprawl claw install` |
+| Factory Droid | `sprawl droid install` |
+| Trae | `sprawl trae install` |
+| Trae CN | `sprawl trae-cn install` |
 
 **Claude Code** 会做两件事：
-1. 在 `CLAUDE.md` 中写入一段规则，告诉 Claude 在回答架构问题前先读 `graphify-out/GRAPH_REPORT.md`
+1. 在 `CLAUDE.md` 中写入一段规则，告诉 Claude 在回答架构问题前先读 `sprawl-out/GRAPH_REPORT.md`
 2. 安装一个 **PreToolUse hook**（写入 `settings.json`），在每次 `Glob` 和 `Grep` 前触发
 
-如果知识图谱存在，Claude 会先看到：_"graphify: Knowledge graph exists. Read graphify-out/GRAPH_REPORT.md for god nodes and community structure before searching raw files."_ —— 这样 Claude 会优先按图谱导航，而不是一上来就 grep 整个项目。
+如果知识图谱存在，Claude 会先看到：_"sprawl: Knowledge graph exists. Read sprawl-out/GRAPH_REPORT.md for god nodes and community structure before searching raw files."_ —— 这样 Claude 会优先按图谱导航，而不是一上来就 grep 整个项目。
 
 **CodeBuddy** 与 Claude Code 相同，也会做两件事：在 `CODEBUDDY.md` 中写入规则，并安装 **PreToolUse hook**（写入 `.codebuddy/settings.json`），在每次 `Glob` 和 `Grep` 前触发。
 
 **Codex、OpenCode、OpenClaw、Factory Droid、Trae** 会把同样的规则写进项目根目录的 `AGENTS.md`。这些平台没有 PreToolUse hook，所以 `AGENTS.md` 是它们的常驻机制。
 
-卸载时使用对应平台的 uninstall 命令即可（例如 `graphify claude uninstall`）。
+卸载时使用对应平台的 uninstall 命令即可（例如 `sprawl claude uninstall`）。
 
 **常驻模式和显式触发有什么区别？**
 
 常驻 hook 会优先暴露 `GRAPH_REPORT.md` —— 这是一页式总结，包含 god nodes、社区结构和意外连接。你的助手在搜索文件前会先读它，因此会按结构导航，而不是按关键字乱搜。这已经能覆盖大部分日常问题。
 
-`/graphify query`、`/graphify path` 和 `/graphify explain` 会更深入：它们会逐跳遍历底层 `graph.json`，追踪节点之间的精确路径，并展示边级别细节（关系类型、置信度、源位置）。当你想从图谱里精确回答某个问题，而不仅仅是获得整体感知时，就该用这些命令。
+`/sprawl query`、`/sprawl path` 和 `/sprawl explain` 会更深入：它们会逐跳遍历底层 `graph.json`，追踪节点之间的精确路径，并展示边级别细节（关系类型、置信度、源位置）。当你想从图谱里精确回答某个问题，而不仅仅是获得整体感知时，就该用这些命令。
 
-可以这样理解：常驻 hook 是先给助手一张地图，`/graphify` 这几个命令则是让它沿着地图精确导航。
+可以这样理解：常驻 hook 是先给助手一张地图，`/sprawl` 这几个命令则是让它沿着地图精确导航。
 
 <details>
 <summary>手动安装（curl）</summary>
 
 ```bash
-mkdir -p ~/.claude/skills/graphify
+mkdir -p ~/.claude/skills/sprawl
 curl -fsSL https://raw.githubusercontent.com/safishamsi/graphify/v3/graphify/skill.md \
-  > ~/.claude/skills/graphify/SKILL.md
+  > ~/.claude/skills/sprawl/SKILL.md
 ```
 
 把下面内容加到 `~/.claude/CLAUDE.md`：
 
 ```
-- **graphify** (`~/.claude/skills/graphify/SKILL.md`) - any input to knowledge graph. Trigger: `/graphify`
-When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+- **sprawl** (`~/.claude/skills/sprawl/SKILL.md`) - any input to knowledge graph. Trigger: `/sprawl`
+When the user types `/sprawl`, use the installed sprawl skill or instructions before doing anything else.
 ```
 
 </details>
@@ -118,49 +118,49 @@ When the user types `/graphify`, use the installed graphify skill or instruction
 ## 用法
 
 ```
-/graphify                          # 对当前目录运行
-/graphify ./raw                    # 对指定目录运行
-/graphify ./raw --mode deep        # 更激进地抽取 INFERRED 边
-/graphify ./raw --update           # 只重新提取变更文件，并合并到已有图谱
-/graphify ./raw --cluster-only     # 只重新聚类已有图谱，不重新提取
-/graphify ./raw --no-viz           # 跳过 HTML，只生成 report + JSON
-/graphify ./raw --obsidian         # 额外生成 Obsidian vault（可选）
+/sprawl                          # 对当前目录运行
+/sprawl ./raw                    # 对指定目录运行
+/sprawl ./raw --mode deep        # 更激进地抽取 INFERRED 边
+/sprawl ./raw --update           # 只重新提取变更文件，并合并到已有图谱
+/sprawl ./raw --cluster-only     # 只重新聚类已有图谱，不重新提取
+/sprawl ./raw --no-viz           # 跳过 HTML，只生成 report + JSON
+/sprawl ./raw --obsidian         # 额外生成 Obsidian vault（可选）
 
-/graphify add https://arxiv.org/abs/1706.03762        # 拉取论文、保存并更新图谱
-/graphify add https://x.com/karpathy/status/...       # 拉取推文
-/graphify add https://... --author "Name"             # 标记原作者
-/graphify add https://... --contributor "Name"        # 标记是谁把它加入语料库的
+/sprawl add https://arxiv.org/abs/1706.03762        # 拉取论文、保存并更新图谱
+/sprawl add https://x.com/karpathy/status/...       # 拉取推文
+/sprawl add https://... --author "Name"             # 标记原作者
+/sprawl add https://... --contributor "Name"        # 标记是谁把它加入语料库的
 
-/graphify query "what connects attention to the optimizer?"
-/graphify query "what connects attention to the optimizer?" --dfs   # 追踪一条具体路径
-/graphify query "what connects attention to the optimizer?" --budget 1500  # 把预算限制在 N tokens
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl query "what connects attention to the optimizer?"
+/sprawl query "what connects attention to the optimizer?" --dfs   # 追踪一条具体路径
+/sprawl query "what connects attention to the optimizer?" --budget 1500  # 把预算限制在 N tokens
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-/graphify ./raw --watch            # 文件变更时自动同步图谱（代码：立即更新；文档：提醒你）
-/graphify ./raw --wiki             # 构建可供 agent 抓取的 wiki（index.md + 每个 community 一篇文章）
-/graphify ./raw --svg              # 导出 graph.svg
-/graphify ./raw --graphml          # 导出 graph.graphml（Gephi、yEd）
-/graphify ./raw --neo4j            # 生成给 Neo4j 用的 cypher.txt
-/graphify ./raw --neo4j-push bolt://localhost:7687    # 直接推送到运行中的 Neo4j
-/graphify ./raw --mcp              # 启动 MCP stdio server
+/sprawl ./raw --watch            # 文件变更时自动同步图谱（代码：立即更新；文档：提醒你）
+/sprawl ./raw --wiki             # 构建可供 agent 抓取的 wiki（index.md + 每个 community 一篇文章）
+/sprawl ./raw --svg              # 导出 graph.svg
+/sprawl ./raw --graphml          # 导出 graph.graphml（Gephi、yEd）
+/sprawl ./raw --neo4j            # 生成给 Neo4j 用的 cypher.txt
+/sprawl ./raw --neo4j-push bolt://localhost:7687    # 直接推送到运行中的 Neo4j
+/sprawl ./raw --mcp              # 启动 MCP stdio server
 
 # git hooks - 跨平台，在 commit 和切分支后重建图谱
-graphify hook install
-graphify hook uninstall
-graphify hook status
+sprawl hook install
+sprawl hook uninstall
+sprawl hook status
 
 # 常驻助手规则 - 按平台区分
-graphify claude install            # CLAUDE.md + PreToolUse hook（Claude Code）
-graphify claude uninstall
-graphify codex install             # AGENTS.md（Codex）
-graphify opencode install          # AGENTS.md（OpenCode）
-graphify claw install              # AGENTS.md（OpenClaw）
-graphify droid install             # AGENTS.md（Factory Droid）
-graphify trae install              # AGENTS.md（Trae）
-graphify trae uninstall
-graphify trae-cn install           # AGENTS.md（Trae CN）
-graphify trae-cn uninstall
+sprawl claude install            # CLAUDE.md + PreToolUse hook（Claude Code）
+sprawl claude uninstall
+sprawl codex install             # AGENTS.md（Codex）
+sprawl opencode install          # AGENTS.md（OpenCode）
+sprawl claw install              # AGENTS.md（OpenClaw）
+sprawl droid install             # AGENTS.md（Factory Droid）
+sprawl trae install              # AGENTS.md（Trae）
+sprawl trae uninstall
+sprawl trae-cn install           # AGENTS.md（Trae CN）
+sprawl trae-cn uninstall
 ```
 
 支持混合文件类型：
@@ -192,7 +192,7 @@ graphify trae-cn uninstall
 
 **自动同步**（`--watch`）—— 在后台终端里跑着，代码库一变化，图谱就会跟着更新。代码文件保存会立刻触发重建（只走 AST，不用 LLM）；文档/图片变更则会提醒你跑 `--update` 进行 LLM 再提取。
 
-**Git hooks**（`graphify hook install`）—— 安装 `post-commit` 和 `post-checkout` hook。每次 commit 后、每次切分支后都会自动重建图谱，不需要额外开一个后台进程。
+**Git hooks**（`sprawl hook install`）—— 安装 `post-commit` 和 `post-checkout` hook。每次 commit 后、每次切分支后都会自动重建图谱，不需要额外开一个后台进程。
 
 **Wiki**（`--wiki`）—— 为每个 community 和 god node 生成类似维基百科的 Markdown 文章，并提供 `index.md` 作为入口。任何 agent 只要读 `index.md`，就能通过普通文件导航整个知识库，而不必直接解析 JSON。
 
@@ -201,14 +201,14 @@ graphify trae-cn uninstall
 | 语料 | 文件数 | 压缩比 | 输出 |
 |------|--------|--------|------|
 | Karpathy 的仓库 + 5 篇论文 + 4 张图片 | 52 | **71.5x** | [`worked/karpathy-repos/`](worked/karpathy-repos/) |
-| graphify 源码 + Transformer 论文 | 4 | **5.4x** | [`worked/mixed-corpus/`](worked/mixed-corpus/) |
+| sprawl 源码 + Transformer 论文 | 4 | **5.4x** | [`worked/mixed-corpus/`](worked/mixed-corpus/) |
 | httpx（合成 Python 库） | 6 | ~1x | [`worked/httpx/`](worked/httpx/) |
 
-Token 压缩效果会随着语料规模增大而更明显。6 个文件本来就塞得进上下文窗口，所以 graphify 在这种场景里的价值更多是结构清晰度，而不是 token 压缩。到了 52 个文件（代码 + 论文 + 图片）这种规模，就能做到 71x+。每个 `worked/` 目录里都带了原始输入和真实输出（`GRAPH_REPORT.md`、`graph.json`），你可以自己跑一遍核对数字。
+Token 压缩效果会随着语料规模增大而更明显。6 个文件本来就塞得进上下文窗口，所以 sprawl 在这种场景里的价值更多是结构清晰度，而不是 token 压缩。到了 52 个文件（代码 + 论文 + 图片）这种规模，就能做到 71x+。每个 `worked/` 目录里都带了原始输入和真实输出（`GRAPH_REPORT.md`、`graph.json`），你可以自己跑一遍核对数字。
 
 ## 隐私
 
-graphify 会把文档、论文和图片的内容发送给你所用 AI 编码助手背后的模型 API 来做语义提取 —— 可能是 Anthropic（Claude Code）、OpenAI（Codex），或者你当前平台使用的其他提供方。代码文件则完全在本地通过 tree-sitter AST 处理，不会把代码内容发出去。项目本身没有任何遥测、使用跟踪或分析。唯一的网络请求就是语义提取阶段调用你平台自己的模型 API，使用的也是你自己的 API key。
+sprawl 会把文档、论文和图片的内容发送给你所用 AI 编码助手背后的模型 API 来做语义提取 —— 可能是 Anthropic（Claude Code）、OpenAI（Codex），或者你当前平台使用的其他提供方。代码文件则完全在本地通过 tree-sitter AST 处理，不会把代码内容发出去。项目本身没有任何遥测、使用跟踪或分析。唯一的网络请求就是语义提取阶段调用你平台自己的模型 API，使用的也是你自己的 API key。
 
 ## 技术栈
 
@@ -217,9 +217,9 @@ NetworkX + Leiden（graspologic）+ tree-sitter + vis.js。语义提取由 Claud
 <details>
 <summary>贡献</summary>
 
-**Worked examples** 是最能建立信任的贡献方式。对一个真实语料跑 `/graphify`，把输出保存到 `worked/{slug}/`，再写一份诚实的 `review.md`，评价图谱哪些地方做得对、哪些地方做得不对，然后提交 PR。
+**Worked examples** 是最能建立信任的贡献方式。对一个真实语料跑 `/sprawl`，把输出保存到 `worked/{slug}/`，再写一份诚实的 `review.md`，评价图谱哪些地方做得对、哪些地方做得不对，然后提交 PR。
 
-**提取 bug** —— 提 issue 时请附上输入文件、对应的缓存项（`graphify-out/cache/`）以及它漏提取或瞎编了什么。
+**提取 bug** —— 提 issue 时请附上输入文件、对应的缓存项（`sprawl-out/cache/`）以及它漏提取或瞎编了什么。
 
 模块职责和新增语言的方法见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 

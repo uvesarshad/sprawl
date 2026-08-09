@@ -1,4 +1,4 @@
-"""Tests for graphify.ask — answer-first retrieval (T3.1–T3.4).
+"""Tests for sprawl.ask — answer-first retrieval (T3.1–T3.4).
 
 The centrepiece is :func:`_button_tsx_graph`, a synthetic reproduction of the
 failure this module exists to kill. The real incident (5W §2.2) was: "how does
@@ -28,8 +28,8 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from graphify import ask as ask_mod
-from graphify.ask import (
+from sprawl import ask as ask_mod
+from sprawl.ask import (
     ADJACENCY_ONLY_PENALTY,
     DOC_SIMILARITY_THRESHOLD,
     MAX_ANSWER_WORDS,
@@ -966,7 +966,7 @@ def test_limit_words_prefers_a_sentence_boundary():
 
 
 def test_no_backend_available_still_produces_a_useful_cited_answer(monkeypatch):
-    from graphify import distill
+    from sprawl import distill
 
     def _no_backend(_explicit=None):
         raise distill.NoBackendAvailable("nothing configured")
@@ -983,7 +983,7 @@ def test_no_backend_available_still_produces_a_useful_cited_answer(monkeypatch):
 
 
 def test_use_llm_true_with_no_backend_raises_rather_than_pretending(monkeypatch):
-    from graphify import distill
+    from sprawl import distill
 
     def _no_backend(_explicit=None):
         raise distill.NoBackendAvailable("nothing configured")
@@ -995,8 +995,8 @@ def test_use_llm_true_with_no_backend_raises_rather_than_pretending(monkeypatch)
 
 def test_no_llm_never_touches_the_distiller_at_all(monkeypatch):
     """`--no-llm` is a guarantee, not a default (the discipline T2.9 established
-    for `graphify excavate`): the LLM code path must not even be consulted."""
-    from graphify import distill, llm
+    for `sprawl excavate`): the LLM code path must not even be consulted."""
+    from sprawl import distill, llm
 
     def _explode(*_args, **_kwargs):
         raise AssertionError("the LLM path must not be reached with use_llm=False")
@@ -1023,7 +1023,7 @@ def test_a_node_with_no_excavated_prose_never_becomes_filler_prose():
     ]
     answer = ask(_graph(nodes), WORKFLOW_QUESTION, use_llm=False)
     assert "part of the answer path" not in answer.answer
-    assert "graphify excavate" in answer.answer  # tells the user what to do instead
+    assert "sprawl excavate" in answer.answer  # tells the user what to do instead
 
 
 # ── serialisation, CLI, MCP ──────────────────────────────────────────────────
@@ -1042,7 +1042,7 @@ def test_answer_to_dict_is_json_serialisable_and_complete(tmp_path):
 def _write_graph(tmp_path: Path, G: nx.Graph) -> Path:
     from networkx.readwrite import json_graph
 
-    out = tmp_path / "graphify-out"
+    out = tmp_path / "sprawl-out"
     out.mkdir(parents=True, exist_ok=True)
     data = json_graph.node_link_data(G, edges="links")
     path = out / "graph.json"
@@ -1052,7 +1052,7 @@ def _write_graph(tmp_path: Path, G: nx.Graph) -> Path:
 
 def _run_cli(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-m", "graphify", *args],
+        [sys.executable, "-m", "sprawl", *args],
         cwd=str(cwd),
         capture_output=True,
         text=True,
@@ -1089,7 +1089,7 @@ def test_cli_ask_json_mode(tmp_path):
 def test_cli_ask_without_a_question_shows_usage(tmp_path):
     proc = _run_cli(["ask"], tmp_path)
     assert proc.returncode == 1
-    assert "Usage: graphify ask" in proc.stderr
+    assert "Usage: sprawl ask" in proc.stderr
 
 
 def test_cli_ask_reports_a_missing_graph_clearly(tmp_path):
@@ -1099,9 +1099,9 @@ def test_cli_ask_reports_a_missing_graph_clearly(tmp_path):
 
 
 def test_ask_is_a_free_text_command_so_a_question_containing_help_still_runs(tmp_path):
-    """`graphify ask "how do I get help?"` must not be swallowed by the global
+    """`sprawl ask "how do I get help?"` must not be swallowed by the global
     -h/--help guard, which is why "ask" joins _FREE_TEXT_CMDS."""
-    from graphify import __main__ as main_mod
+    from sprawl import __main__ as main_mod
 
     source = Path(main_mod.__file__).read_text(encoding="utf-8")
     assert '_FREE_TEXT_CMDS = {"ask"' in source
@@ -1113,7 +1113,7 @@ def _mcp_session(graph_path: Path):
     pytest.importorskip("starlette")
     from starlette.testclient import TestClient
 
-    from graphify import serve as serve_mod
+    from sprawl import serve as serve_mod
 
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     app = serve_mod._build_http_app(str(graph_path), json_response=True)
@@ -1183,7 +1183,7 @@ def test_mcp_ask_verbose_returns_the_appendix(tmp_path):
 def test_mcp_ask_does_not_call_an_llm_unless_asked(tmp_path, monkeypatch):
     """`synthesize` defaults off over MCP: the caller is already a model, and a
     nested agentic-CLI call would cost tens of seconds per tool invocation."""
-    from graphify import distill
+    from sprawl import distill
 
     def _explode(*_args, **_kwargs):
         raise AssertionError("MCP ask must not resolve a backend by default")
@@ -1227,7 +1227,7 @@ def test_ask_graph_path_defaults_the_repo_root_to_the_project_dir(tmp_path):
 
 
 def test_benchmark_compares_ask_against_query(tmp_path):
-    from graphify.benchmark import compare_ask_vs_query
+    from sprawl.benchmark import compare_ask_vs_query
 
     graph_path = _write_graph(tmp_path, _button_tsx_graph())
     result = compare_ask_vs_query(str(graph_path), [WORKFLOW_QUESTION])

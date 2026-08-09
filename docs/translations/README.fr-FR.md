@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Graphify"/>
+  <img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Sprawl"/>
 </p>
 
 <p align="center">
@@ -14,39 +14,39 @@
   <a href="https://www.linkedin.com/company/graphify-labs"><img src="https://img.shields.io/badge/LinkedIn-Graphify%20Labs-0077B5?logo=linkedin" alt="LinkedIn"/></a>
 </p>
 
-**Une compétence pour assistant de code IA.** Tapez `/graphify` dans Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, OpenClaw, Factory Droid, Trae, Hermes, Kiro ou Google Antigravity — il lit vos fichiers, construit un graphe de connaissances et vous révèle une structure que vous ne voyiez pas auparavant. Comprenez une base de code plus rapidement. Trouvez le « pourquoi » derrière les décisions architecturales.
+**Une compétence pour assistant de code IA.** Tapez `/sprawl` dans Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot CLI, VS Code Copilot Chat, Aider, OpenClaw, Factory Droid, Trae, Hermes, Kiro ou Google Antigravity — il lit vos fichiers, construit un graphe de connaissances et vous révèle une structure que vous ne voyiez pas auparavant. Comprenez une base de code plus rapidement. Trouvez le « pourquoi » derrière les décisions architecturales.
 
-Entièrement multimodal. Déposez du code, des PDFs, du markdown, des captures d'écran, des diagrammes, des photos de tableau blanc, des images dans d'autres langues, ou des fichiers vidéo et audio — graphify extrait les concepts et les relations de tout cela et les connecte en un seul graphe. Les vidéos sont transcrites localement avec Whisper grâce à un prompt adapté au domaine. 25 langages de programmation supportés via tree-sitter AST (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
+Entièrement multimodal. Déposez du code, des PDFs, du markdown, des captures d'écran, des diagrammes, des photos de tableau blanc, des images dans d'autres langues, ou des fichiers vidéo et audio — sprawl extrait les concepts et les relations de tout cela et les connecte en un seul graphe. Les vidéos sont transcrites localement avec Whisper grâce à un prompt adapté au domaine. 25 langages de programmation supportés via tree-sitter AST (Python, JS, TS, Go, Rust, Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Lua, Zig, PowerShell, Elixir, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart).
 
-> Andrej Karpathy maintient un dossier `/raw` où il dépose des articles, tweets, captures d'écran et notes. graphify est la réponse à ce problème — 71,5 fois moins de tokens par requête versus la lecture des fichiers bruts, persistant entre les sessions, honnête sur ce qui a été trouvé versus déduit.
-
-```
-/graphify .                        # fonctionne sur n'importe quel dossier — code, notes, articles, tout
-```
+> Andrej Karpathy maintient un dossier `/raw` où il dépose des articles, tweets, captures d'écran et notes. sprawl est la réponse à ce problème — 71,5 fois moins de tokens par requête versus la lecture des fichiers bruts, persistant entre les sessions, honnête sur ce qui a été trouvé versus déduit.
 
 ```
-graphify-out/
+/sprawl .                        # fonctionne sur n'importe quel dossier — code, notes, articles, tout
+```
+
+```
+sprawl-out/
 ├── graph.html       graphe interactif — ouvrir dans un navigateur, cliquer, rechercher, filtrer
 ├── GRAPH_REPORT.md  nœuds dieu, connexions surprenantes, questions suggérées
 ├── graph.json       graphe persistant — interrogeable des semaines plus tard sans relire
 └── cache/           cache SHA256 — les réexécutions ne traitent que les fichiers modifiés
 ```
 
-Ajoutez un fichier `.graphifyignore` pour exclure des dossiers :
+Ajoutez un fichier `.sprawlignore` pour exclure des dossiers :
 
 ```
-# .graphifyignore
+# .sprawlignore
 vendor/
 node_modules/
 dist/
 *.generated.py
 ```
 
-Même syntaxe que `.gitignore`. Un seul `.graphifyignore` à la racine du dépôt suffit.
+Même syntaxe que `.gitignore`. Un seul `.sprawlignore` à la racine du dépôt suffit.
 
 ## Comment ça fonctionne
 
-graphify s'exécute en trois passes. D'abord, un passage AST déterministe extrait la structure des fichiers de code (classes, fonctions, imports, graphes d'appel, docstrings, commentaires de justification) sans LLM. Ensuite, les fichiers vidéo et audio sont transcrits localement avec faster-whisper. Enfin, des sous-agents Claude s'exécutent en parallèle sur les docs, articles, images et transcriptions pour extraire concepts, relations et justifications de conception. Les résultats sont fusionnés dans un graphe NetworkX, regroupés avec la détection de communautés Leiden, et exportés en HTML interactif, JSON interrogeable et un rapport d'audit en langage naturel.
+sprawl s'exécute en trois passes. D'abord, un passage AST déterministe extrait la structure des fichiers de code (classes, fonctions, imports, graphes d'appel, docstrings, commentaires de justification) sans LLM. Ensuite, les fichiers vidéo et audio sont transcrits localement avec faster-whisper. Enfin, des sous-agents Claude s'exécutent en parallèle sur les docs, articles, images et transcriptions pour extraire concepts, relations et justifications de conception. Les résultats sont fusionnés dans un graphe NetworkX, regroupés avec la détection de communautés Leiden, et exportés en HTML interactif, JSON interrogeable et un rapport d'audit en langage naturel.
 
 **Le clustering est basé sur la topologie du graphe — pas d'embeddings.** Leiden trouve les communautés par densité d'arêtes. Les arêtes de similarité sémantique extraites par Claude (`semantically_similar_to`, marquées INFERRED) sont déjà dans le graphe. La structure du graphe est le signal de similarité — pas d'étape d'embedding séparée ni de base de données vectorielle nécessaire.
 
@@ -58,43 +58,43 @@ Chaque relation est étiquetée `EXTRACTED` (trouvée directement dans la source
 
 ```bash
 # Recommandé — fonctionne sur Mac et Linux sans configuration du PATH
-uv tool install graphifyy && graphify install
+uv tool install sprawl && sprawl install
 # ou avec pipx
-pipx install graphifyy && graphify install
+pipx install sprawl && sprawl install
 # ou pip simple
-pip install graphifyy && graphify install
+pip install sprawl && sprawl install
 ```
 
-> **Package officiel :** Le package PyPI s'appelle `graphifyy` (installer avec `pip install graphifyy`). Les autres packages nommés `graphify*` sur PyPI ne sont pas affiliés à ce projet. Le seul dépôt officiel est [safishamsi/graphify](https://github.com/safishamsi/graphify).
+> **Package officiel :** Le package PyPI s'appelle `sprawl` (installer avec `pip install sprawl`). Les autres packages nommés `sprawl*` sur PyPI ne sont pas affiliés à ce projet. Le seul dépôt officiel est [safishamsi/graphify](https://github.com/safishamsi/graphify).
 
 ### Support des plateformes
 
 | Plateforme | Commande d'installation |
 |------------|------------------------|
-| Claude Code (Linux/Mac) | `graphify install` |
-| Claude Code (Windows) | `graphify install` (détection automatique) ou `graphify install --platform windows` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| GitHub Copilot CLI | `graphify install --platform copilot` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify install --platform aider` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Trae CN | `graphify install --platform trae-cn` |
-| Gemini CLI | `graphify install --platform gemini` |
-| Hermes | `graphify install --platform hermes` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Cursor | `graphify cursor install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code (Linux/Mac) | `sprawl install` |
+| Claude Code (Windows) | `sprawl install` (détection automatique) ou `sprawl install --platform windows` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| GitHub Copilot CLI | `sprawl install --platform copilot` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl install --platform aider` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Trae CN | `sprawl install --platform trae-cn` |
+| Gemini CLI | `sprawl install --platform gemini` |
+| Hermes | `sprawl install --platform hermes` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Cursor | `sprawl cursor install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 Ensuite, ouvrez votre assistant de code IA et tapez :
 
 ```
-/graphify .
+/sprawl .
 ```
 
-Note : Codex utilise `$` au lieu de `/` pour les compétences, tapez donc `$graphify .`.
+Note : Codex utilise `$` au lieu de `/` pour les compétences, tapez donc `$sprawl .`.
 
 ### Toujours utiliser le graphe (recommandé)
 
@@ -102,35 +102,35 @@ Après avoir construit un graphe, exécutez ceci une fois dans votre projet :
 
 | Plateforme | Commande |
 |------------|----------|
-| Claude Code | `graphify claude install` |
-| Codex | `graphify codex install` |
-| OpenCode | `graphify opencode install` |
-| Cursor | `graphify cursor install` |
-| Gemini CLI | `graphify gemini install` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code | `sprawl claude install` |
+| Codex | `sprawl codex install` |
+| OpenCode | `sprawl opencode install` |
+| Cursor | `sprawl cursor install` |
+| Gemini CLI | `sprawl gemini install` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 ## Utilisation
 
 ```
-/graphify                          # répertoire courant
-/graphify ./raw                    # dossier spécifique
-/graphify ./raw --mode deep        # extraction d'arêtes INFERRED plus agressive
-/graphify ./raw --update           # ne réextraire que les fichiers modifiés
-/graphify ./raw --directed         # graphe dirigé
-/graphify ./raw --cluster-only     # relancer le clustering sur le graphe existant
-/graphify ./raw --no-viz           # pas d'HTML, juste rapport + JSON
-/graphify ./raw --obsidian         # générer un vault Obsidian (opt-in)
+/sprawl                          # répertoire courant
+/sprawl ./raw                    # dossier spécifique
+/sprawl ./raw --mode deep        # extraction d'arêtes INFERRED plus agressive
+/sprawl ./raw --update           # ne réextraire que les fichiers modifiés
+/sprawl ./raw --directed         # graphe dirigé
+/sprawl ./raw --cluster-only     # relancer le clustering sur le graphe existant
+/sprawl ./raw --no-viz           # pas d'HTML, juste rapport + JSON
+/sprawl ./raw --obsidian         # générer un vault Obsidian (opt-in)
 
-/graphify add https://arxiv.org/abs/1706.03762   # récupérer un article
-/graphify add <video-url>                         # télécharger l'audio, transcrire, ajouter
-/graphify query "qu'est-ce qui connecte Attention à l'optimiseur ?"
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl add https://arxiv.org/abs/1706.03762   # récupérer un article
+/sprawl add <video-url>                         # télécharger l'audio, transcrire, ajouter
+/sprawl query "qu'est-ce qui connecte Attention à l'optimiseur ?"
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-graphify hook install              # installer les hooks Git
-graphify update ./src              # réextraire les fichiers de code, sans LLM
-graphify watch ./src               # mise à jour automatique du graphe
+sprawl hook install              # installer les hooks Git
+sprawl update ./src              # réextraire les fichiers de code, sans LLM
+sprawl watch ./src               # mise à jour automatique du graphe
 ```
 
 ## Ce que vous obtenez
@@ -149,19 +149,19 @@ graphify watch ./src               # mise à jour automatique du graphe
 
 **Synchronisation automatique** (`--watch`) — met à jour le graphe automatiquement lors des modifications de code.
 
-**Hooks Git** (`graphify hook install`) — installe des hooks post-commit et post-checkout.
+**Hooks Git** (`sprawl hook install`) — installe des hooks post-commit et post-checkout.
 
 ## Confidentialité
 
-graphify envoie le contenu des fichiers à l'API du modèle de votre assistant IA pour l'extraction sémantique des docs, articles et images. Les fichiers de code sont traités localement via tree-sitter AST. Les fichiers vidéo et audio sont transcrits localement avec faster-whisper. Aucune télémétrie, aucun suivi d'utilisation.
+sprawl envoie le contenu des fichiers à l'API du modèle de votre assistant IA pour l'extraction sémantique des docs, articles et images. Les fichiers de code sont traités localement via tree-sitter AST. Les fichiers vidéo et audio sont transcrits localement avec faster-whisper. Aucune télémétrie, aucun suivi d'utilisation.
 
 ## Stack technique
 
 NetworkX + Leiden (graspologic) + tree-sitter + vis.js. Extraction sémantique via Claude, GPT-4 ou le modèle de votre plateforme. Transcription vidéo via faster-whisper + yt-dlp (optionnel).
 
-## Construit sur graphify — Penpax
+## Construit sur sprawl — Penpax
 
-[**Penpax**](https://safishamsi.github.io/penpax.ai) est la couche enterprise au-dessus de graphify. Là où graphify transforme un dossier de fichiers en graphe de connaissances, Penpax applique le même graphe à toute votre vie professionnelle — en continu.
+[**Penpax**](https://safishamsi.github.io/penpax.ai) est la couche enterprise au-dessus de sprawl. Là où sprawl transforme un dossier de fichiers en graphe de connaissances, Penpax applique le même graphe à toute votre vie professionnelle — en continu.
 
 **Essai gratuit bientôt disponible.** [Rejoindre la liste d'attente →](https://safishamsi.github.io/penpax.ai)
 

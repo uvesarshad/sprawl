@@ -9,7 +9,7 @@ import os
 
 import pytest
 
-from graphify.paths import write_text_atomic
+from sprawl.paths import write_text_atomic
 
 
 def test_write_text_atomic_writes_and_leaves_no_tmp(tmp_path):
@@ -68,7 +68,7 @@ def test_write_text_atomic_writes_through_symlink(tmp_path):
 
 
 def test_write_json_atomic_roundtrip(tmp_path):
-    from graphify.paths import write_json_atomic
+    from sprawl.paths import write_json_atomic
 
     p = tmp_path / "g.json"
     write_json_atomic(p, {"nodes": [1, 2], "x": "é"}, indent=2)
@@ -78,7 +78,7 @@ def test_write_json_atomic_roundtrip(tmp_path):
 
 def test_to_json_writes_atomically_no_tmp_leftover(tmp_path):
     import networkx as nx
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     G = nx.Graph()
     G.add_node("a", label="a", file_type="code")
@@ -91,10 +91,10 @@ def test_to_json_writes_atomically_no_tmp_leftover(tmp_path):
 
 
 def test_save_manifest_writes_atomically(tmp_path):
-    from graphify.detect import save_manifest
+    from sprawl.detect import save_manifest
 
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
-    mpath = tmp_path / "graphify-out" / "manifest.json"
+    mpath = tmp_path / "sprawl-out" / "manifest.json"
     save_manifest({"code": [str(tmp_path / "a.py")]}, manifest_path=str(mpath),
                   kind="both", root=tmp_path)
     assert json.loads(mpath.read_text())  # non-empty, valid JSON
@@ -124,7 +124,7 @@ def test_write_text_atomic_windows_permission_fallback(tmp_path, monkeypatch):
 
 
 def test_write_json_atomic_ensure_ascii_false_preserves_utf8(tmp_path):
-    from graphify.paths import write_json_atomic
+    from sprawl.paths import write_json_atomic
 
     p = tmp_path / "g.json"
     write_json_atomic(p, {"label": "Wörker 数据"}, ensure_ascii=False)

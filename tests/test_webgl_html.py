@@ -1,4 +1,4 @@
-"""Tests for the WebGL exporter (`graphify/exporters/webgl_html.py`, T1.5).
+"""Tests for the WebGL exporter (`sprawl/exporters/webgl_html.py`, T1.5).
 
 Covers the four things that can silently break this exporter:
 
@@ -36,10 +36,10 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-import graphify.__main__ as mainmod
-from graphify.build import build_from_json
-from graphify.exporters import webgl_html
-from graphify.exporters.webgl_html import (
+import sprawl.__main__ as mainmod
+from sprawl.build import build_from_json
+from sprawl.exporters import webgl_html
+from sprawl.exporters.webgl_html import (
     CAMERA_RATIO_NUDGE,
     CHUNK_DIR_NAME,
     CHUNK_FILE_TEMPLATE,
@@ -92,7 +92,7 @@ def _load_fixture(path: Path):
 
     The fixtures carry a per-node ``community`` attribute but no x/y — the
     exporter is expected to lay them out itself, which is exactly the path a
-    fresh `graphify export html` takes on a graph.json from before T1.1.
+    fresh `sprawl export html` takes on a graph.json from before T1.1.
     """
     raw = json.loads(path.read_text(encoding="utf-8"))
     G = build_from_json(raw, directed=bool(raw.get("directed", False)))
@@ -392,9 +392,9 @@ def test_output_path_is_html_escaped_in_the_title(tmp_path):
     G.add_edge("a", "b")
     to_webgl_html(G, {0: ["a", "b"]}, str(out), verbose=False)
     html = out.read_text(encoding="utf-8")
-    assert "<title>graphify - " in html
+    assert "<title>sprawl - " in html
     assert "&lt;script&gt;alert(&quot;x&quot;)&lt;b.html" in html
-    assert '<title>graphify - <script>' not in html
+    assert '<title>sprawl - <script>' not in html
 
 
 # ---------------------------------------------------------------------------
@@ -497,7 +497,7 @@ def test_glue_script_shows_neighbor_list_in_info_panel(html_2k):
 def test_legend_payload_matches_community_colors(tmp_path):
     """Legend color-to-community mapping must match COMMUNITY_COLORS exactly,
     the same table Sigma colors the nodes from (T1.5)."""
-    from graphify.exporters.base import COMMUNITY_COLORS
+    from sprawl.exporters.base import COMMUNITY_COLORS
 
     G = nx.Graph()
     communities = {}
@@ -736,7 +736,7 @@ def test_level0_tile_sits_on_its_members_centroid(payload_2k):
 def test_level0_tiles_reuse_the_shared_community_palette(payload_2k):
     """One colour table for the whole exporter — a tile must match both the
     legend entry and the nodes it stands for (T1.6)."""
-    from graphify.exporters.base import COMMUNITY_COLORS
+    from sprawl.exporters.base import COMMUNITY_COLORS
 
     payload = payload_2k
     legend = {entry["cid"]: entry for entry in payload["legend"]}
@@ -763,7 +763,7 @@ def test_level0_tile_ids_cannot_collide_with_real_node_ids(payload_2k):
 def test_tile_prefix_grows_until_it_is_unambiguous():
     """A graph that already uses the namespace must not silently overwrite a
     real node when its tile is added to the same graphology graph."""
-    from graphify.exporters.webgl_html import TILE_ID_PREFIX
+    from sprawl.exporters.webgl_html import TILE_ID_PREFIX
 
     assert _tile_prefix(["a", "b"]) == TILE_ID_PREFIX
     grown = _tile_prefix([TILE_ID_PREFIX + "0", "a"])
@@ -1086,7 +1086,7 @@ def _synthetic(nodes: int, communities: int, seed: int = 7):
 def test_chunk_files_are_written_one_per_community(export_2k, payload_2k):
     chunk_dir = _chunk_dir(export_2k)
     assert chunk_dir.is_dir()
-    assert chunk_dir.name == CHUNK_DIR_NAME, "PRD M1.3 names graphify-out/viz/"
+    assert chunk_dir.name == CHUNK_DIR_NAME, "PRD M1.3 names sprawl-out/viz/"
 
     communities = {node["community"] for node in payload_2k["nodes"]}
     on_disk = {
@@ -1258,7 +1258,7 @@ def test_node_encoding_round_trips_through_the_wire(tmp_path):
     # back correct, because that is what the renderer paints with.
     assert nodes["hub"]["community_name"] == "Core"
     assert nodes["sym"]["community_name"] == "Edge"
-    from graphify.exporters.base import COMMUNITY_COLORS
+    from sprawl.exporters.base import COMMUNITY_COLORS
 
     assert nodes["hub"]["color"] == COMMUNITY_COLORS[0]
     assert nodes["sym"]["color"] == COMMUNITY_COLORS[1]
@@ -1433,7 +1433,7 @@ def test_level0_tile_edges_are_capped_by_weight(tmp_path):
     keeps the heaviest connections (an overview of the strongest links beats a
     complete hairball).
     """
-    from graphify.exporters.webgl_html import EDGE_BUDGET_DEFAULT, _community_tiles
+    from sprawl.exporters.webgl_html import EDGE_BUDGET_DEFAULT, _community_tiles
 
     communities = 200
     nodes = [
@@ -1471,7 +1471,7 @@ def test_level0_tile_edge_budget_is_configurable(tmp_path):
     """PRD M1.9: the budget must be a caller-settable number, not a constant
     baked into `_community_tiles` — this is what T1.9 generalizes T1.8's
     single-purpose `LEVEL0_MAX_TILE_EDGES` into."""
-    from graphify.exporters.webgl_html import _community_tiles
+    from sprawl.exporters.webgl_html import _community_tiles
 
     communities = 50
     nodes = [
@@ -1514,7 +1514,7 @@ def test_tile_edge_truncation_is_visible_in_the_payload(html_2k):
 def test_top_by_weight_keeps_the_heaviest_and_breaks_ties_deterministically():
     """Reference implementation the glue script's level-1/2 budget mirrors
     (same relationship as `semantic_zoom_level` <-> `levelForRatio`, T1.7)."""
-    from graphify.exporters.webgl_html import _top_by_weight
+    from sprawl.exporters.webgl_html import _top_by_weight
 
     items = [("a", 1.0), ("b", 5.0), ("c", 3.0), ("d", 5.0), ("e", 0.5)]
     assert _top_by_weight(items, 2) == ["b", "d"]  # heaviest first, tie on id
@@ -1526,7 +1526,7 @@ def test_top_by_weight_keeps_the_heaviest_and_breaks_ties_deterministically():
 
 def test_edge_weight_is_carried_on_the_wire_for_the_render_budget(tmp_path):
     """T1.9 needs a per-edge weight to rank on; it wasn't transmitted before."""
-    from graphify.exporters.webgl_html import EDGE_FIELDS
+    from sprawl.exporters.webgl_html import EDGE_FIELDS
 
     assert "weight" in EDGE_FIELDS
     G = nx.Graph()
@@ -1559,7 +1559,7 @@ def test_edge_weight_sanitizes_invalid_values_like_build_py_does(tmp_path):
 def test_edge_budget_defaults_and_is_configurable_end_to_end(tmp_path):
     """PRD M1.9: default 2000, and a caller can override it — checked at the
     `to_webgl_html` boundary, not just on the internal helper."""
-    from graphify.exporters.webgl_html import EDGE_BUDGET_DEFAULT
+    from sprawl.exporters.webgl_html import EDGE_BUDGET_DEFAULT
 
     G, groups = _synthetic(400, 8)
     default_out = tmp_path / "default" / "graph.html"
@@ -1615,7 +1615,7 @@ def test_label_max_ratio_is_an_explicit_cutoff_distinct_from_density_thinning(ht
     included (confirmed against the vendored bundle: `renderLabels()` returns
     before consulting the label grid or forced labels when the setting is
     false)."""
-    from graphify.exporters.webgl_html import LABEL_MAX_RATIO, SIGMA_BUNDLE
+    from sprawl.exporters.webgl_html import LABEL_MAX_RATIO, SIGMA_BUNDLE
 
     assert LABEL_MAX_RATIO > 0
     meta = _wire(html_2k)["meta"]
@@ -1634,7 +1634,7 @@ def test_label_max_ratio_is_configurable_via_edge_budget_sibling_kwarg_free_defa
     """LABEL_MAX_RATIO is derived from DEFAULT_CAMERA_RATIO, not independent of
     it — a graph exported with a custom camera_ratio still gets a sane,
     strictly-larger label cutoff."""
-    from graphify.exporters.webgl_html import DEFAULT_CAMERA_RATIO, LABEL_MAX_RATIO
+    from sprawl.exporters.webgl_html import DEFAULT_CAMERA_RATIO, LABEL_MAX_RATIO
 
     assert LABEL_MAX_RATIO > DEFAULT_CAMERA_RATIO
     G, groups = _synthetic(200, 4)
@@ -1657,7 +1657,7 @@ def test_viewport_culling_is_gpu_native_not_a_hand_written_reducer(html_2k):
     Sigma's node/edge programs write `gl_Position` (clip-space) and there is no
     per-frame "visible nodes" collection in this module's own glue script.
     """
-    from graphify.exporters.webgl_html import SIGMA_BUNDLE
+    from sprawl.exporters.webgl_html import SIGMA_BUNDLE
 
     bundle = SIGMA_BUNDLE.read_text(encoding="utf-8")
     assert "gl_Position" in bundle  # GPU clip-space culling, not ours to add
@@ -1936,7 +1936,7 @@ def _big_graph(n: int) -> tuple[nx.Graph, dict[int, list[str]]]:
 
 
 def test_no_node_cap_on_the_webgl_path(tmp_path):
-    from graphify.exporters.html import MAX_NODES_FOR_VIZ
+    from sprawl.exporters.html import MAX_NODES_FOR_VIZ
 
     n = MAX_NODES_FOR_VIZ + 1_000
     G, communities = _big_graph(n)
@@ -1950,7 +1950,7 @@ def test_no_node_cap_on_the_webgl_path(tmp_path):
 
 def test_legacy_exporter_is_untouched_and_still_functional(tmp_path):
     """`html.py` must stay importable, capped, and able to render."""
-    from graphify.exporters.html import MAX_NODES_FOR_VIZ, to_html
+    from sprawl.exporters.html import MAX_NODES_FOR_VIZ, to_html
 
     assert MAX_NODES_FOR_VIZ == 5_000
 
@@ -1984,7 +1984,7 @@ def test_heat_overlay_is_a_true_noop_when_scar_and_churn_are_absent(tmp_path):
     churn_score, so this is what every existing `graph.json` gets today and
     must keep getting after T1.10. Node/tile wire fields, the DOM, and
     meta.heat must all show "nothing happened"."""
-    from graphify.exporters.webgl_html import HEAT_FIELD, NODE_FIELDS, TILE_FIELDS
+    from sprawl.exporters.webgl_html import HEAT_FIELD, NODE_FIELDS, TILE_FIELDS
 
     G, communities, labels = _load_fixture(FIXTURE_2K)
     out = tmp_path / "graph.html"
@@ -2024,7 +2024,7 @@ def test_heat_overlay_noop_matches_a_graph_with_no_heat_module_knowledge(tmp_pat
     hand (no scar_count/churn_score anywhere, same as every pre-T1.10 caller)
     and confirm _node_heat_values -- the single gate every other heat code
     path checks -- reports "no heat data" for it."""
-    from graphify.exporters.webgl_html import _node_heat_values
+    from sprawl.exporters.webgl_html import _node_heat_values
 
     G, communities = _synthetic(300, 6)
     assert _node_heat_values(G) is None
@@ -2035,7 +2035,7 @@ def test_heat_overlay_noop_matches_a_graph_with_no_heat_module_knowledge(tmp_pat
 
 
 def test_node_heat_values_none_when_no_node_carries_either_field():
-    from graphify.exporters.webgl_html import _node_heat_values
+    from sprawl.exporters.webgl_html import _node_heat_values
 
     G = nx.Graph()
     G.add_node("a", label="a.py")
@@ -2048,7 +2048,7 @@ def test_node_heat_values_normalizes_scar_and_churn_independently():
     different units and cannot share a scale); a node's heat is the mean of
     whichever components it has, and a node with neither is 0.0 without
     disabling the overlay for the rest of the graph."""
-    from graphify.exporters.webgl_html import _node_heat_values
+    from sprawl.exporters.webgl_html import _node_heat_values
 
     G = nx.Graph()
     G.add_node("hottest", label="a.py", scar_count=10, churn_score=1.0)
@@ -2068,7 +2068,7 @@ def test_node_heat_values_treats_invalid_input_like_absent():
     """Non-numeric, negative, and non-finite values are dropped exactly like
     the attribute was never set -- consistent with _safe_edge_weight's
     treatment of malformed graph data elsewhere in this module."""
-    from graphify.exporters.webgl_html import _node_heat_values
+    from sprawl.exporters.webgl_html import _node_heat_values
 
     G = nx.Graph()
     G.add_node("valid", label="a.py", scar_count=4)
@@ -2088,7 +2088,7 @@ def test_heat_field_only_joins_the_wire_format_when_data_is_present(tmp_path):
     """The flip side of the no-op test: with real scar_count/churn_score
     present, `heat` appears in both the node and tile field headers, and every
     node/tile carries a value in [0, 1]."""
-    from graphify.exporters.webgl_html import HEAT_FIELD
+    from sprawl.exporters.webgl_html import HEAT_FIELD
 
     G, communities = _synthetic(600, 8)
     hot_ids = [f"n{i}" for i in range(0, 600, 100)]
@@ -2117,7 +2117,7 @@ def test_tile_heat_is_the_max_of_member_heat_not_sum_or_mean():
     """T1.10's documented aggregation choice: a tile's heat highlights whether
     ANY member is worth a closer look, not the community's average or total
     scar load (member count is already what tile size encodes)."""
-    from graphify.exporters.webgl_html import _community_tiles
+    from sprawl.exporters.webgl_html import _community_tiles
 
     nodes = [
         {"id": "n0", "community": 0, "x": 0.0, "y": 0.0, "heat": 0.9},
@@ -2133,7 +2133,7 @@ def test_tile_heat_is_the_max_of_member_heat_not_sum_or_mean():
 
 
 def test_community_tiles_omits_heat_field_when_disabled():
-    from graphify.exporters.webgl_html import _community_tiles
+    from sprawl.exporters.webgl_html import _community_tiles
 
     nodes = [{"id": "n0", "community": 0, "x": 0.0, "y": 0.0}]
     tiles, _, _ = _community_tiles(nodes, [], {}, "__c:")
@@ -2142,7 +2142,7 @@ def test_community_tiles_omits_heat_field_when_disabled():
 
 def test_heat_toggle_present_when_enabled_absent_when_not(tmp_path):
     """Direct test of _heat_toggle, plus the end-to-end DOM check."""
-    from graphify.exporters.webgl_html import _heat_toggle
+    from sprawl.exporters.webgl_html import _heat_toggle
 
     assert _heat_toggle({"heat": {"enabled": False}}) == ""
     on_markup = _heat_toggle({"heat": {"enabled": True, "default_on": True}})
@@ -2163,7 +2163,7 @@ def test_heat_toggle_present_when_enabled_absent_when_not(tmp_path):
 
 
 def test_heat_toggle_defaults_to_HEAT_DEFAULT_ON_when_data_is_present(tmp_path):
-    from graphify.exporters.webgl_html import HEAT_DEFAULT_ON
+    from sprawl.exporters.webgl_html import HEAT_DEFAULT_ON
 
     G, communities = _synthetic(600, 8)
     G.nodes["n0"]["scar_count"] = 5
@@ -2220,7 +2220,7 @@ def _run_export_html(monkeypatch, tmp_path, extra_argv, fixture=FIXTURE_200):
     monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
     monkeypatch.setattr(
         mainmod.sys, "argv",
-        ["graphify", "export", "html", "--graph", str(graph_path)] + extra_argv,
+        ["sprawl", "export", "html", "--graph", str(graph_path)] + extra_argv,
     )
     mainmod.main()
     return tmp_path / "graph.html"
@@ -2238,7 +2238,7 @@ def test_cli_export_html_writes_the_chunk_directory_beside_the_html(
     monkeypatch, tmp_path
 ):
     """End-to-end through the CLI: PRD M1.3 puts the chunks in
-    ``graphify-out/viz/`` — i.e. a ``viz/`` directory next to ``graph.html``,
+    ``sprawl-out/viz/`` — i.e. a ``viz/`` directory next to ``graph.html``,
     which is what the exported HTML's relative script srcs resolve against."""
     out = _run_export_html(monkeypatch, tmp_path, [], fixture=FIXTURE_2K)
     chunk_dir = out.parent / CHUNK_DIR_NAME
@@ -2265,11 +2265,11 @@ def test_cli_no_viz_still_skips_rendering(monkeypatch, tmp_path):
 
 
 def test_module_exposes_to_webgl_html_through_export():
-    import graphify
-    from graphify.export import to_webgl_html as exported
+    import sprawl
+    from sprawl.export import to_webgl_html as exported
 
     assert exported is webgl_html.to_webgl_html
-    assert graphify.to_webgl_html is webgl_html.to_webgl_html
+    assert sprawl.to_webgl_html is webgl_html.to_webgl_html
 
 
 # ---------------------------------------------------------------------------
@@ -2279,7 +2279,7 @@ def test_module_exposes_to_webgl_html_through_export():
 #
 # `html.py` itself: confirmed out-of-band (not as a pytest assertion, which
 # would be a brittle trip-wire against legitimate future bugfixes) that
-# `git log --oneline -- graphify/exporters/html.py` shows exactly two commits,
+# `git log --oneline -- sprawl/exporters/html.py` shows exactly two commits,
 # both from before T1.5's WebGL exporter existed (#1838 and the original
 # exporters/ split) — zero touches from any task in this session.
 # ---------------------------------------------------------------------------
@@ -2343,7 +2343,7 @@ def test_legacy_and_webgl_exporters_run_on_the_same_fixture_with_expected_styles
     """(a) html.py must still produce exactly its old vis-network style output
     on the same input the new exporter handles; T1.5-T1.10 must not have
     changed a single byte of its behavior."""
-    from graphify.exporters.html import MAX_NODES_FOR_VIZ, to_html
+    from sprawl.exporters.html import MAX_NODES_FOR_VIZ, to_html
 
     G, communities, labels = _load_fixture(FIXTURE_2K)
 
@@ -2375,7 +2375,7 @@ def test_legacy_and_webgl_exporters_coexist_in_the_same_output_dir_either_order(
     --legacy-viz flag) without one corrupting the other's on-disk state —
     exercised at the SAME output path, in both write orders, with the
     chunked webgl output's sibling viz/ directory in play."""
-    from graphify.exporters.html import to_html
+    from sprawl.exporters.html import to_html
 
     G, communities, labels = _load_fixture(FIXTURE_2K)
     out = tmp_path / "graph.html"
@@ -2411,7 +2411,7 @@ def test_legacy_and_webgl_exporters_coexist_in_the_same_output_dir_either_order(
 
 def test_cli_can_switch_renderer_across_repeated_runs_without_stale_state(monkeypatch, tmp_path):
     """End-to-end through the CLI (not calling the exporters directly): the
-    --legacy-viz flag switches renderer on repeated `graphify export html`
+    --legacy-viz flag switches renderer on repeated `sprawl export html`
     runs against the same graph.json/output path with no leftover state from
     the previous run confusing the next one."""
     out = _run_export_html(monkeypatch, tmp_path, [], fixture=FIXTURE_2K)
@@ -2434,8 +2434,8 @@ def test_cli_export_html_resolves_sidecar_from_the_graph_path_not_cwd(
 ):
     """T2.10-documented bug: ``analysis_path`` stayed at its cwd-relative
     default even when ``--graph`` pointed elsewhere, so a stray
-    ``graphify-out/.graphify_analysis.json`` sitting in cwd (e.g. left over
-    from an unrelated `graphify extract .` in the same shell) would silently
+    ``sprawl-out/.sprawl_analysis.json`` sitting in cwd (e.g. left over
+    from an unrelated `sprawl extract .` in the same shell) would silently
     supply an unrelated community sidecar for the graph actually being
     exported — cli.py updated ``labels_path``/``report_path`` to the
     ``--graph`` directory but forgot ``analysis_path``. Applying the wrong
@@ -2444,9 +2444,9 @@ def test_cli_export_html_resolves_sidecar_from_the_graph_path_not_cwd(
     """
     # A decoy cwd carrying its own well-formed but totally unrelated sidecar.
     decoy_cwd = tmp_path / "decoy_cwd"
-    decoy_out = decoy_cwd / "graphify-out"
+    decoy_out = decoy_cwd / "sprawl-out"
     decoy_out.mkdir(parents=True)
-    (decoy_out / ".graphify_analysis.json").write_text(
+    (decoy_out / ".sprawl_analysis.json").write_text(
         json.dumps({
             "communities": {"0": ["ghost-a"], "1": ["ghost-b"]},
             "cohesion": {}, "gods": [],
@@ -2458,7 +2458,7 @@ def test_cli_export_html_resolves_sidecar_from_the_graph_path_not_cwd(
     # The real graph lives elsewhere and carries no sidecar of its own, so the
     # correct communities must come from reconstructing the per-node
     # `community` attribute the fixture's graph.json already carries.
-    elsewhere = tmp_path / "elsewhere" / "graphify-out"
+    elsewhere = tmp_path / "elsewhere" / "sprawl-out"
     elsewhere.mkdir(parents=True)
     graph_path = elsewhere / "graph.json"
     graph_path.write_text(FIXTURE_2K.read_text(encoding="utf-8"), encoding="utf-8")
@@ -2466,7 +2466,7 @@ def test_cli_export_html_resolves_sidecar_from_the_graph_path_not_cwd(
     monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
     monkeypatch.setattr(
         mainmod.sys, "argv",
-        ["graphify", "export", "html", "--graph", str(graph_path)],
+        ["sprawl", "export", "html", "--graph", str(graph_path)],
     )
     mainmod.main()
 
@@ -2484,7 +2484,7 @@ def test_cli_export_html_resolves_sidecar_from_the_graph_path_not_cwd(
     assert payload["meta"]["chunking"]["enabled"] is True
     assert (elsewhere / CHUNK_DIR_NAME).is_dir()
 
-    # And cwd's own graphify-out/ must be left completely untouched.
+    # And cwd's own sprawl-out/ must be left completely untouched.
     assert not (decoy_out / "graph.html").exists()
 
 
@@ -2517,7 +2517,7 @@ def test_heat_and_a_low_edge_budget_and_chunking_compose_without_data_loss(tmp_p
     (a render-time concern for individual edges) never drops a node, an edge
     record, or a heat value from the WIRE payload — only what the glue script
     chooses to draw at render time."""
-    from graphify.exporters.webgl_html import HEAT_FIELD
+    from sprawl.exporters.webgl_html import HEAT_FIELD
 
     G, communities, labels, hot = _hot_2k_fixture()
     out = tmp_path / "graph.html"
@@ -2562,7 +2562,7 @@ def test_search_index_entry_resolves_to_full_heat_data_once_its_chunk_loads(tmp_
     fully-loaded graph would have shown. Checked at the payload/wire level:
     the lazy search index (SEARCH_FIELDS) intentionally omits heat, but the
     node's own chunk record does not."""
-    from graphify.exporters.webgl_html import HEAT_FIELD, SEARCH_FIELDS
+    from sprawl.exporters.webgl_html import HEAT_FIELD, SEARCH_FIELDS
 
     G, communities, labels, hot = _hot_2k_fixture()
     out = tmp_path / "graph.html"

@@ -3,7 +3,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 import pytest
-from graphify.extract import extract_js, extract_go, extract_rust, extract, extract_sql
+from sprawl.extract import extract_js, extract_go, extract_rust, extract, extract_sql
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -174,7 +174,7 @@ def test_go_method_declaration_emits_refs_only_when_name_present():
     """
     import ast
     import inspect
-    from graphify.extract import extract_go
+    from sprawl.extract import extract_go
 
     tree = ast.parse(inspect.getsource(extract_go))
 
@@ -388,7 +388,7 @@ def test_rust_method_parameter_return_and_generic_contexts():
 def test_rust_no_cross_crate_spurious_edges():
     """Scoped calls (Type::method) and blocklisted names must not produce
     INFERRED cross-crate calls edges (#908)."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     crate_a = FIXTURES / "crate_a" / "src" / "lib.rs"
     crate_b = FIXTURES / "crate_b" / "src" / "lib.rs"
     r = extract([crate_a, crate_b])
@@ -495,7 +495,7 @@ def test_sql_cross_file_fk_resolves_and_never_leaks_scan_path(tmp_path):
     absolute inputs leaked the machine path AND could never match the m1
     definition, so prisma-style cross-migration FKs dangled."""
     pytest.importorskip("tree_sitter_sql")
-    from graphify.ids import make_id
+    from sprawl.ids import make_id
 
     m1 = tmp_path / "prisma" / "migrations" / "m1"
     m2 = tmp_path / "prisma" / "migrations" / "m2"

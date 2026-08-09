@@ -2,7 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import pytest
-from graphify.extract import (
+from sprawl.extract import (
     extract_java, extract_c, extract_cpp, extract_ruby,
     extract_csharp, extract_kotlin, extract_scala, extract_php,
     extract_swift, extract_go, extract_julia, extract_js, extract_fortran,
@@ -279,7 +279,7 @@ def test_cuda_host_call_edges():
 # through the C++ extractor just like CUDA does.
 
 def test_metal_is_code_extension():
-    from graphify.detect import CODE_EXTENSIONS
+    from sprawl.detect import CODE_EXTENSIONS
     assert ".metal" in CODE_EXTENSIONS
 
 
@@ -658,7 +658,7 @@ def test_kotlin_enum_entries_have_case_of_edge():
 
 def test_kotlin_emits_in_file_calls():
     """Regression test for the call-walker `simple_identifier` /
-    `identifier` rename — see graphify-kmp's PythonParityTest."""
+    `identifier` rename — see sprawl-kmp's PythonParityTest."""
     r = extract_kotlin(FIXTURES / "sample.kt")
     calls = _calls(r)
     # In sample.kt: get() and post() both call buildRequest(), and
@@ -938,7 +938,7 @@ def test_swift_no_dangling_edges():
 def test_swift_imports_survive_build():
     # #1327: `import Foundation` / `import UIKit` previously emitted edges to bare
     # module ids with no backing node, so build.py dropped 100% of Swift imports.
-    from graphify.build import build_from_json
+    from sprawl.build import build_from_json
     r = extract_swift(FIXTURES / "sample.swift")
     import_edges = [e for e in r["edges"] if e["relation"] == "imports"]
     assert import_edges, "extractor should emit Swift import edges"
@@ -1050,9 +1050,9 @@ def test_swift_extension_across_files_merges_into_canonical_type():
     single Foo node. tree-sitter-swift parses both as `class_declaration` and
     node ids carry the file stem, so without a corpus-level merge each file
     would emit its own Foo."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     paths = sorted((FIXTURES / "swift_cross_file").glob("*.swift"))
-    r = extract(paths, cache_root=Path("/tmp/graphify-test-no-cache"))
+    r = extract(paths, cache_root=Path("/tmp/sprawl-test-no-cache"))
     foo_nodes = [n for n in r["nodes"] if n["label"] == "Foo"]
     assert len(foo_nodes) == 1, f"Foo should appear once, got {len(foo_nodes)}: {[n['id'] for n in foo_nodes]}"
     foo_id = foo_nodes[0]["id"]
@@ -1067,7 +1067,7 @@ def test_swift_extension_across_files_merges_into_canonical_type():
 
 # ── Elixir ────────────────────────────────────────────────────────────────────
 
-from graphify.extract import extract_elixir
+from sprawl.extract import extract_elixir
 
 def test_elixir_finds_module():
     r = extract_elixir(FIXTURES / "sample.ex")
@@ -1131,7 +1131,7 @@ def test_elixir_method_edges():
 
 
 # ── Objective-C ──────────────────────────────────────────────────────────────
-from graphify.extract import extract_objc
+from sprawl.extract import extract_objc
 
 
 def test_objc_finds_interface():
@@ -1245,7 +1245,7 @@ def test_objc_generic_property_type_extracted(tmp_path):
 
 def test_objc_module_import_edge(tmp_path):
     """`@import Foundation;` / `@import UIKit.UIView;` produce imports edges (#1475)."""
-    from graphify.extract import _make_id
+    from sprawl.extract import _make_id
     p = tmp_path / "X.m"
     p.write_text("@import Foundation;\n@import UIKit.UIView;\n@implementation X\n@end\n")
     targets = {e["target"] for e in extract_objc(p)["edges"] if e["relation"] == "imports"}
@@ -1255,7 +1255,7 @@ def test_objc_module_import_edge(tmp_path):
 def test_objc_header_dispatch_routes_objc_not_c(tmp_path):
     """An ObjC `.h` (has @interface) routes to extract_objc; a plain C `.h` stays
     on extract_c, so C/C++ headers are never hijacked by the sniff (#1475)."""
-    from graphify.extract import _get_extractor, extract_objc as _eo, extract_c as _ec
+    from sprawl.extract import _get_extractor, extract_objc as _eo, extract_c as _ec
     objc_h = tmp_path / "AppDelegate.h"
     objc_h.write_text("@interface AppDelegate : NSObject <UIApplicationDelegate>\n@end\n")
     c_h = tmp_path / "util.h"
@@ -1304,7 +1304,7 @@ def test_objc_quoted_import_edges_resolve_to_real_nodes(tmp_path):
     """Quoted `#import "X.h"` edges must target the real (disambiguated) file node id,
     not the bare stem, which gets salted away when a `.h`/`.m` pair exists and left
     the import edge dangling (#1475)."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     (tmp_path / "Product.h").write_text("@interface Product : NSObject\n@end\n")
     (tmp_path / "Product.m").write_text("#import \"Product.h\"\n@implementation Product\n@end\n")
     (tmp_path / "Order.h").write_text("@interface Order : NSObject\n@end\n")
@@ -1342,7 +1342,7 @@ def test_objc_quoted_import_edges_resolve_to_real_nodes(tmp_path):
 
 def test_objc_alloc_init_emits_type_reference(tmp_path):
     """`[[Foo alloc] init]` must emit a `references` edge to the project class Foo (#1475)."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     (tmp_path / "Foo.h").write_text("@interface Foo : NSObject\n@end\n")
     (tmp_path / "Foo.m").write_text("#import \"Foo.h\"\n@implementation Foo\n@end\n")
     user = tmp_path / "User.m"
@@ -1736,7 +1736,7 @@ def test_powershell_no_error():
 
 def test_powershell_psm1_dispatched_and_extracted(tmp_path):
     # #1315: .psm1 modules were never indexed — no dispatch entry, no CODE_EXTENSIONS.
-    from graphify.extract import _get_extractor
+    from sprawl.extract import _get_extractor
     mod = tmp_path / "Utils.psm1"
     mod.write_text(
         "function Get-Greeting { param([string]$Name) return \"Hi $Name\" }\n",
@@ -1839,7 +1839,7 @@ def test_powershell_dot_source_inside_function_emits_edge():
 
 def test_powershell_psd1_dispatched():
     """_get_extractor should route .psd1 to extract_powershell_manifest."""
-    from graphify.extract import _get_extractor
+    from sprawl.extract import _get_extractor
     import tempfile, os
     with tempfile.NamedTemporaryFile(suffix=".psd1", delete=False) as f:
         f.write(b"@{ RootModule = 'X.psm1' }")
@@ -2051,7 +2051,7 @@ def test_ts_local_const_does_not_emit_phantom_node(tmp_path):
 def test_ts_constructor_injection_calls_edge(tmp_path):
     """this.repo.findById() in a class with constructor(private repo: IUserRepository)
     must produce a calls edge from getUser() to findById() (#1316)."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     repo_ts = tmp_path / "repo.ts"
     repo_ts.write_text(
         "export interface IUserRepository {\n"
@@ -2133,7 +2133,7 @@ def test_ts_injected_field_resolves_to_typed_class_not_same_named_collision(tmp_
     """The decisive #1316 guardrail: two classes each define `query`, but the
     injected field is typed `Database`, so `this.db.query()` must resolve to
     Database.query ONLY — never HttpClient.query (no global name-match fan-out)."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     (tmp_path / "database.ts").write_text(
         "export class Database {\n  query(sql: string) { return sql; }\n}\n"
     )
@@ -2174,7 +2174,7 @@ def test_ts_injected_field_resolves_to_typed_class_not_same_named_collision(tmp_
 def test_ts_injected_field_ambiguous_type_emits_no_edge(tmp_path):
     """If the injected field's type name is ambiguous (two classes named Database),
     the god-node guard bails — no calls edge rather than a guess (#1316)."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     (tmp_path / "a" ).mkdir()
     (tmp_path / "b").mkdir()
     (tmp_path / "a" / "database.ts").write_text(
@@ -2198,7 +2198,7 @@ def test_ts_injected_field_ambiguous_type_emits_no_edge(tmp_path):
 
 # ── Markdown ─────────────────────────────────────────────────────────────────
 
-from graphify.extract import extract_markdown
+from sprawl.extract import extract_markdown
 
 def test_markdown_no_error():
     r = extract_markdown(FIXTURES / "deploy_guide.md")
@@ -2326,7 +2326,7 @@ def test_markdown_link_skips_external_and_images(tmp_path):
 def test_markdown_link_edges_resolve_to_real_nodes(tmp_path):
     """End-to-end: after extract()'s ID remap, link targets are real doc nodes,
     so the hub doc gains edges into existing nodes instead of ghost nodes (#1376)."""
-    from graphify.extract import extract
+    from sprawl.extract import extract
     pkg = _md_link_fixture(tmp_path)
     paths = sorted(pkg.glob("*.md"))
     res = extract(paths, cache_root=tmp_path, parallel=False)
@@ -2837,7 +2837,7 @@ def test_systemverilog_no_dangling_edges():
 
 
 # ── Header/impl class merge + .h routing (#1547 C++, #1556 ObjC/Swift) ─────────
-from graphify.extract import (
+from sprawl.extract import (
     extract as _extract_corpus,
     _get_extractor,
     _is_cpp_header,

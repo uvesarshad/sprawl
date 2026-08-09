@@ -4,7 +4,7 @@ import pytest
 import networkx as nx
 from networkx.readwrite import json_graph
 
-from graphify.serve import (
+from sprawl.serve import (
     _communities_from_graph,
     _score_nodes,
     _score_query,
@@ -100,7 +100,7 @@ def test_score_nodes_ignores_trailing_punctuation():
 def test_score_nodes_multiword_exact_label_outranks_superset():
     """A multi-word query equal to a whole label must resolve uniquely.
 
-    Regression for the `graphify path` "No path found" bug: every node sharing
+    Regression for the `sprawl path` "No path found" bug: every node sharing
     the query's token set scored identically (no single token equals a
     multi-word label, so the per-token exact tier never fired), the tie broke by
     arbitrary node-id sort, and a wrong/disconnected endpoint was chosen. The
@@ -229,7 +229,7 @@ def test_find_node_resolves_when_label_and_norm_label_diverge():
 
 def _force_full_scan(monkeypatch):
     """Disable the prefilter so a call exercises the original full-node scan."""
-    monkeypatch.setattr("graphify.serve._trigram_candidates", lambda *a, **k: None)
+    monkeypatch.setattr("sprawl.serve._trigram_candidates", lambda *a, **k: None)
 
 
 def _make_big_graph(n: int = 150) -> nx.Graph:
@@ -405,7 +405,7 @@ def test_pick_seeds_german_query_seeds_content_node_not_heading_noise():
 
 
 def test_query_terms_filters_only_short_english_terms(monkeypatch):
-    import graphify.serve as serve_mod
+    import sprawl.serve as serve_mod
 
     class FakeJieba:
         def cut(self, text):
@@ -594,10 +594,10 @@ def test_load_graph_roundtrip(tmp_path):
     assert G2.number_of_edges() == G.number_of_edges()
 
 def test_load_graph_missing_file(tmp_path):
-    graphify_dir = tmp_path / "graphify-out"
-    graphify_dir.mkdir()
+    sprawl_dir = tmp_path / "sprawl-out"
+    sprawl_dir.mkdir()
     with pytest.raises(SystemExit):
-        _load_graph(str(graphify_dir / "nonexistent.json"))
+        _load_graph(str(sprawl_dir / "nonexistent.json"))
 
 
 def test_load_graph_corrupted_json_prints_recovery_message(tmp_path, capsys):
@@ -610,7 +610,7 @@ def test_load_graph_corrupted_json_prints_recovery_message(tmp_path, capsys):
         _load_graph(str(p))
     err = capsys.readouterr().err
     assert "graph.json is corrupted" in err
-    assert "Re-run /graphify to rebuild" in err
+    assert "Re-run /sprawl to rebuild" in err
 
 
 def test_load_graph_generic_value_error_message_unchanged(tmp_path, capsys):
@@ -632,7 +632,7 @@ def test_load_graph_rejects_oversized_file(monkeypatch, tmp_path, capsys):
     data = json_graph.node_link_data(G, edges="links")
     p = tmp_path / "graph.json"
     p.write_text(json.dumps(data))
-    monkeypatch.setattr("graphify.security._MAX_GRAPH_FILE_BYTES", 16)
+    monkeypatch.setattr("sprawl.security._MAX_GRAPH_FILE_BYTES", 16)
     with pytest.raises(SystemExit):
         _load_graph(str(p))
     err = capsys.readouterr().err
@@ -647,7 +647,7 @@ def test_load_graph_accepts_under_cap(monkeypatch, tmp_path):
     p = tmp_path / "graph.json"
     p.write_text(json.dumps(data))
     # Cap well above the actual file size — load proceeds.
-    monkeypatch.setattr("graphify.security._MAX_GRAPH_FILE_BYTES", 10 * 1024 * 1024)
+    monkeypatch.setattr("sprawl.security._MAX_GRAPH_FILE_BYTES", 10 * 1024 * 1024)
     G2 = _load_graph(str(p))
     assert G2.number_of_nodes() == G.number_of_nodes()
 
@@ -668,7 +668,7 @@ def test_maybe_reload_detects_graph_change(tmp_path):
     import time
     from unittest.mock import patch
 
-    out = tmp_path / "graphify-out"
+    out = tmp_path / "sprawl-out"
     out.mkdir()
     graph_path = out / "graph.json"
     _write_graph(graph_path, ["alpha", "beta"])
@@ -689,7 +689,7 @@ def test_load_graph_cache_key_changes_with_content(tmp_path):
     """mtime_ns + size uniquely identifies a graph version (#874)."""
     import time
 
-    out = tmp_path / "graphify-out"
+    out = tmp_path / "sprawl-out"
     out.mkdir()
     graph_path = out / "graph.json"
     _write_graph(graph_path, ["a"])
@@ -922,7 +922,7 @@ def test_query_seeds_from_identifier_not_noise():
 
 def test_query_graph_text_parameter_type_context_filter_changes_traversal():
     import networkx as nx
-    from graphify.serve import _query_graph_text
+    from sprawl.serve import _query_graph_text
 
     graph = nx.Graph()
     graph.add_node("process", label="process", source_file="sample.cs", source_location="L20")
@@ -940,7 +940,7 @@ def test_query_graph_text_parameter_type_context_filter_changes_traversal():
 
 def test_query_graph_text_context_filter_aliases_resolve():
     import networkx as nx
-    from graphify.serve import _normalize_context_filters
+    from sprawl.serve import _normalize_context_filters
 
     assert _normalize_context_filters(["param"]) == ["parameter_type"]
     assert _normalize_context_filters(["parameter"]) == ["parameter_type"]
@@ -959,7 +959,7 @@ def test_query_graph_text_context_filter_aliases_resolve():
 
 def test_query_terms_chinese_segments_with_cached_jieba(monkeypatch):
     """Chinese text should use the cached jieba module and keep the original term."""
-    import graphify.serve as serve_mod
+    import sprawl.serve as serve_mod
 
     class FakeJieba:
         def cut(self, text):
@@ -982,7 +982,7 @@ def test_query_terms_chinese_mixed():
 
 def test_query_terms_non_chinese_scripts_are_not_segmented():
     """Japanese kana and Hangul are kept as terms but not segmented as Chinese."""
-    import graphify.serve as serve_mod
+    import sprawl.serve as serve_mod
 
     assert not serve_mod._has_chinese("かなカナ한글")
     assert serve_mod._query_terms("かなカナ한글") == ["かなカナ한글"]
@@ -990,7 +990,7 @@ def test_query_terms_non_chinese_scripts_are_not_segmented():
 
 def test_query_terms_chinese_no_jieba_fallback(monkeypatch):
     """When jieba is not installed, fallback to character bigrams."""
-    import graphify.serve as serve_mod
+    import sprawl.serve as serve_mod
 
     monkeypatch.setattr(serve_mod, "_jieba", None)
     terms = serve_mod._query_terms("页面路由")
@@ -1211,7 +1211,7 @@ def test_score_query_matches_legacy_under_full_scan_fallback(monkeypatch):
     whole graph — mirroring per-token `_score_nodes([token])` which would also
     full-scan when its own trigram search isn't selective."""
     monkeypatch.setattr(
-        "graphify.serve._trigram_candidates", lambda G, needles: None
+        "sprawl.serve._trigram_candidates", lambda G, needles: None
     )
     terms = ["router", "service", "handler"]
     G = _make_random_scoring_graph(80, seed=19)
@@ -1240,8 +1240,8 @@ def test_query_graph_text_makes_exactly_one_score_query_call(monkeypatch):
         state["sn"] += 1
         return original_sn(*a, **k)
 
-    monkeypatch.setattr("graphify.serve._score_query", counting_sq)
-    monkeypatch.setattr("graphify.serve._score_nodes", counting_sn)
+    monkeypatch.setattr("sprawl.serve._score_query", counting_sq)
+    monkeypatch.setattr("sprawl.serve._score_nodes", counting_sn)
 
     queries = [
         "foo",                                              # one term

@@ -1,4 +1,4 @@
-"""Tests for graphify.distill — the opt-in LLM intent distiller (T2.6/T2.7/T2.8).
+"""Tests for sprawl.distill — the opt-in LLM intent distiller (T2.6/T2.7/T2.8).
 
 Almost everything here runs against a **mock backend**: a plain callable passed
 as ``distill(..., call=...)`` that returns whatever JSON the test wants to see
@@ -10,7 +10,7 @@ live model will not reliably produce on demand.
 
 One live end-to-end test at the bottom exercises the real CLI-agent backend
 against this repository's real git history. It is skipped unless
-``GRAPHIFY_LIVE_LLM_TESTS=1`` is set, because it costs tens of seconds and
+``SPRAWL_LIVE_LLM_TESTS=1`` is set, because it costs tens of seconds and
 depends on an authenticated CLI being installed.
 """
 
@@ -23,18 +23,18 @@ from pathlib import Path
 
 import pytest
 
-from graphify import distill, excavate, llm, validate
-from graphify.excavate import CommitInfo, HistoryBundle
+from sprawl import distill, excavate, llm, validate
+from sprawl.excavate import CommitInfo, HistoryBundle
 
 # Captured at import time, before conftest's autouse _sandbox_home fixture
 # replaces HOME with a throwaway directory. The live test needs the real one
 # back: an agentic CLI's auth lives under the user's home.
 _REAL_HOME = str(Path.home())
 
-LIVE = os.environ.get("GRAPHIFY_LIVE_LLM_TESTS", "").strip().lower() in ("1", "true", "yes")
+LIVE = os.environ.get("SPRAWL_LIVE_LLM_TESTS", "").strip().lower() in ("1", "true", "yes")
 live_only = pytest.mark.skipif(
     not LIVE,
-    reason="live CLI-agent LLM call; set GRAPHIFY_LIVE_LLM_TESTS=1 to run",
+    reason="live CLI-agent LLM call; set SPRAWL_LIVE_LLM_TESTS=1 to run",
 )
 
 
@@ -690,7 +690,7 @@ def _small_graph(**node_attrs):
 
 
 def test_an_undistilled_graph_serializes_with_no_new_keys(tmp_path):
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     out = tmp_path / "graph.json"
     assert to_json(_small_graph(churn_score=0.5, scar_count=2, summary="A module."),
@@ -704,7 +704,7 @@ def test_a_graph_without_intent_data_is_byte_identical_to_the_pre_change_output(
     """The additive contract, asserted the way T2.5 asserted its own: neutralise
     the new sanitiser and compare the bytes, so 'the keys happen to be absent'
     cannot pass for 'nothing changed'."""
-    from graphify import export
+    from sprawl import export
 
     G = _small_graph(x=1.0, y=2.0, churn_score=0.5, scar_count=2, summary="A module.")
     a = tmp_path / "with.json"
@@ -717,7 +717,7 @@ def test_a_graph_without_intent_data_is_byte_identical_to_the_pre_change_output(
 
 
 def test_the_export_hook_sanitises_intent_data_when_it_is_present(tmp_path):
-    from graphify.export import to_json
+    from sprawl.export import to_json
 
     out = tmp_path / "graph.json"
     G = _small_graph(
@@ -990,7 +990,7 @@ def test_live_end_to_end_distillation_against_this_repos_real_history(monkeypatc
         "id": "webgl_html.py",
         "label": "webgl_html.py",
         "file_type": "code",
-        "source_file": "graphify/exporters/webgl_html.py",
+        "source_file": "sprawl/exporters/webgl_html.py",
         "source_location": "L1",
     }
 

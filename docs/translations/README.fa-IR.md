@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://graphify.com"><img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Graphify"/></a>
+  <a href="https://graphify.com"><img src="https://raw.githubusercontent.com/safishamsi/graphify/v4/docs/logo-text.svg" width="260" height="64" alt="Sprawl"/></a>
 </p>
 
 <p align="center">
@@ -18,16 +18,16 @@
 
 <div dir="rtl">
 
-**یک مهارت برای دستیار کدنویسی هوش مصنوعی.** `/graphify` را در Claude Code، Codex، OpenCode، Kilo Code، Cursor، Gemini CLI، GitHub Copilot CLI، VS Code Copilot Chat، Aider، Amp، OpenClaw، Factory Droid، Trae، Hermes، Kimi Code، Kiro، Pi، Devin CLI یا Google Antigravity تایپ کنید — تمام پروژه‌تان را می‌خواند، یک گراف دانش می‌سازد، و ساختاری که نمی‌دانستید وجود دارد را به شما بازمی‌گرداند. کدبیس را سریع‌تر درک کنید. «چرا»ی پشت تصمیمات معماری را کشف کنید.
+**یک مهارت برای دستیار کدنویسی هوش مصنوعی.** `/sprawl` را در Claude Code، Codex، OpenCode، Kilo Code، Cursor، Gemini CLI، GitHub Copilot CLI، VS Code Copilot Chat، Aider، Amp، OpenClaw، Factory Droid، Trae، Hermes، Kimi Code، Kiro، Pi، Devin CLI یا Google Antigravity تایپ کنید — تمام پروژه‌تان را می‌خواند، یک گراف دانش می‌سازد، و ساختاری که نمی‌دانستید وجود دارد را به شما بازمی‌گرداند. کدبیس را سریع‌تر درک کنید. «چرا»ی پشت تصمیمات معماری را کشف کنید.
 
-کاملاً چندوجهی. کد، PDF، مارک‌داون، اسکرین‌شات، نمودار، عکس وایت‌بورد، تصاویر به زبان‌های دیگر، یا فایل‌های ویدئو و صوتی بریزید — graphify مفاهیم و روابط را از همه آن‌ها استخراج کرده و در یک گراف به هم متصل می‌کند. ویدئوها به‌صورت محلی با Whisper رونویسی می‌شوند. ۳۶ زبان برنامه‌نویسی از طریق tree-sitter AST پشتیبانی می‌شوند.
+کاملاً چندوجهی. کد، PDF، مارک‌داون، اسکرین‌شات، نمودار، عکس وایت‌بورد، تصاویر به زبان‌های دیگر، یا فایل‌های ویدئو و صوتی بریزید — sprawl مفاهیم و روابط را از همه آن‌ها استخراج کرده و در یک گراف به هم متصل می‌کند. ویدئوها به‌صورت محلی با Whisper رونویسی می‌شوند. ۳۶ زبان برنامه‌نویسی از طریق tree-sitter AST پشتیبانی می‌شوند.
 
-> Andrej Karpathy یک پوشه `/raw` نگه می‌دارد که در آن مقالات، توییت‌ها، اسکرین‌شات‌ها و یادداشت‌ها می‌ریزد. graphify پاسخ آن مشکل است — **۷۱.۵ برابر** کمتر توکن در هر پرس‌وجو در مقایسه با خواندن فایل‌های خام، در طول جلسات پایدار، و صادق در مورد آنچه پیدا شده در برابر آنچه استنباط شده است.
+> Andrej Karpathy یک پوشه `/raw` نگه می‌دارد که در آن مقالات، توییت‌ها، اسکرین‌شات‌ها و یادداشت‌ها می‌ریزد. sprawl پاسخ آن مشکل است — **۷۱.۵ برابر** کمتر توکن در هر پرس‌وجو در مقایسه با خواندن فایل‌های خام، در طول جلسات پایدار، و صادق در مورد آنچه پیدا شده در برابر آنچه استنباط شده است.
 
 </div>
 
 ```
-/graphify .
+/sprawl .
 ```
 
 <div dir="rtl">
@@ -37,7 +37,7 @@
 </div>
 
 ```
-graphify-out/
+sprawl-out/
 ├── graph.html       در هر مرورگری باز کنید — روی گره‌ها کلیک کنید، فیلتر کنید، جستجو کنید
 ├── GRAPH_REPORT.md  نکات کلیدی: مفاهیم محوری، اتصالات شگفت‌انگیز، سؤالات پیشنهادی
 └── graph.json       گراف کامل — هر زمان بدون نیاز به بازخوانی فایل‌ها پرس‌وجو کنید
@@ -50,7 +50,7 @@ graphify-out/
 </div>
 
 ```bash
-graphify export callflow-html
+sprawl export callflow-html
 ```
 
 ---
@@ -105,19 +105,19 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## نصب
 
-> **بسته رسمی:** بسته PyPI به نام `graphifyy` است (با دو y). سایر بسته‌های `graphify*` در PyPI وابسته به این پروژه نیستند. دستور CLI همچنان `graphify` است.
+> **بسته رسمی:** بسته PyPI به نام `sprawl` است (با دو y). سایر بسته‌های `sprawl*` در PyPI وابسته به این پروژه نیستند. دستور CLI همچنان `sprawl` است.
 
 **مرحله ۱ — نصب بسته:**
 
 </div>
 
 ```bash
-# پیشنهادی (uv به‌طور خودکار graphify را در PATH قرار می‌دهد):
-uv tool install graphifyy
+# پیشنهادی (uv به‌طور خودکار sprawl را در PATH قرار می‌دهد):
+uv tool install sprawl
 
 # جایگزین‌ها:
-pipx install graphifyy
-pip install graphifyy  # ممکن است نیاز به تنظیم PATH داشته باشد — یادداشت زیر را ببینید
+pipx install sprawl
+pip install sprawl  # ممکن است نیاز به تنظیم PATH داشته باشد — یادداشت زیر را ببینید
 ```
 
 <div dir="rtl">
@@ -127,27 +127,27 @@ pip install graphifyy  # ممکن است نیاز به تنظیم PATH داشت�
 </div>
 
 ```bash
-graphify install
+sprawl install
 ```
 
 <div dir="rtl">
 
-همین. دستیار هوش مصنوعی‌تان را باز کنید و `/graphify .` تایپ کنید.
+همین. دستیار هوش مصنوعی‌تان را باز کنید و `/sprawl .` تایپ کنید.
 
 برای نصب مهارت دستیار در مخزن جاری به‌جای پروفایل کاربری، `--project` اضافه کنید:
 
 </div>
 
 ```bash
-graphify install --project
-graphify install --project --platform codex
+sprawl install --project
+sprawl install --project --platform codex
 ```
 
 <div dir="rtl">
 
-> **یادداشت PowerShell:** از `graphify .` استفاده کنید نه `/graphify .` — اسلش ابتدایی در PowerShell جداکننده مسیر است.
+> **یادداشت PowerShell:** از `sprawl .` استفاده کنید نه `/sprawl .` — اسلش ابتدایی در PowerShell جداکننده مسیر است.
 
-> **`graphify: command not found`؟** از `uv tool install graphifyy` یا `pipx install graphifyy` استفاده کنید — هر دو CLI را به‌طور خودکار در PATH قرار می‌دهند.
+> **`sprawl: command not found`؟** از `uv tool install sprawl` یا `pipx install sprawl` استفاده کنید — هر دو CLI را به‌طور خودکار در PATH قرار می‌دهند.
 
 ### انتخاب پلتفرم
 
@@ -155,28 +155,28 @@ graphify install --project --platform codex
 
 | پلتفرم | دستور نصب |
 |----------|----------------|
-| Claude Code (Linux/Mac) | `graphify install` |
-| Claude Code (Windows) | `graphify install` (تشخیص خودکار) یا `graphify install --platform windows` |
-| CodeBuddy | `graphify install --platform codebuddy` |
-| Codex | `graphify install --platform codex` |
-| OpenCode | `graphify install --platform opencode` |
-| Kilo Code | `graphify install --platform kilo` |
-| GitHub Copilot CLI | `graphify install --platform copilot` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify install --platform aider` |
-| OpenClaw | `graphify install --platform claw` |
-| Factory Droid | `graphify install --platform droid` |
-| Trae | `graphify install --platform trae` |
-| Trae CN | `graphify install --platform trae-cn` |
-| Gemini CLI | `graphify install --platform gemini` |
-| Hermes | `graphify install --platform hermes` |
-| Kimi Code | `graphify install --platform kimi` |
-| Amp | `graphify amp install` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Pi coding agent | `graphify install --platform pi` |
-| Cursor | `graphify cursor install` |
-| Devin CLI | `graphify devin install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code (Linux/Mac) | `sprawl install` |
+| Claude Code (Windows) | `sprawl install` (تشخیص خودکار) یا `sprawl install --platform windows` |
+| CodeBuddy | `sprawl install --platform codebuddy` |
+| Codex | `sprawl install --platform codex` |
+| OpenCode | `sprawl install --platform opencode` |
+| Kilo Code | `sprawl install --platform kilo` |
+| GitHub Copilot CLI | `sprawl install --platform copilot` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl install --platform aider` |
+| OpenClaw | `sprawl install --platform claw` |
+| Factory Droid | `sprawl install --platform droid` |
+| Trae | `sprawl install --platform trae` |
+| Trae CN | `sprawl install --platform trae-cn` |
+| Gemini CLI | `sprawl install --platform gemini` |
+| Hermes | `sprawl install --platform hermes` |
+| Kimi Code | `sprawl install --platform kimi` |
+| Amp | `sprawl amp install` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Pi coding agent | `sprawl install --platform pi` |
+| Cursor | `sprawl cursor install` |
+| Devin CLI | `sprawl devin install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 <div dir="rtl">
 
@@ -188,19 +188,19 @@ graphify install --project --platform codex
 
 | افزونه | چه چیزی اضافه می‌کند | نصب |
 |---|---|---|
-| `pdf` | استخراج PDF | `uv tool install "graphifyy[pdf]"` |
-| `office` | پشتیبانی از `.docx` و `.xlsx` | `uv tool install "graphifyy[office]"` |
-| `google` | رندرینگ Google Sheets | `uv tool install "graphifyy[google]"` |
-| `video` | رونویسی ویدئو/صوت | `uv tool install "graphifyy[video]"` |
-| `mcp` | سرور MCP stdio | `uv tool install "graphifyy[mcp]"` |
-| `neo4j` | پشتیبانی از Neo4j | `uv tool install "graphifyy[neo4j]"` |
-| `ollama` | استنتاج محلی Ollama | `uv tool install "graphifyy[ollama]"` |
-| `openai` | OpenAI / APIهای سازگار با OpenAI | `uv tool install "graphifyy[openai]"` |
-| `gemini` | Google Gemini API | `uv tool install "graphifyy[gemini]"` |
-| `anthropic` | Anthropic Claude API | `uv tool install "graphifyy[anthropic]"` |
-| `bedrock` | AWS Bedrock (از IAM استفاده می‌کند) | `uv tool install "graphifyy[bedrock]"` |
-| `sql` | استخراج طرح SQL | `uv tool install "graphifyy[sql]"` |
-| `all` | همه موارد بالا | `uv tool install "graphifyy[all]"` |
+| `pdf` | استخراج PDF | `uv tool install "sprawl[pdf]"` |
+| `office` | پشتیبانی از `.docx` و `.xlsx` | `uv tool install "sprawl[office]"` |
+| `google` | رندرینگ Google Sheets | `uv tool install "sprawl[google]"` |
+| `video` | رونویسی ویدئو/صوت | `uv tool install "sprawl[video]"` |
+| `mcp` | سرور MCP stdio | `uv tool install "sprawl[mcp]"` |
+| `neo4j` | پشتیبانی از Neo4j | `uv tool install "sprawl[neo4j]"` |
+| `ollama` | استنتاج محلی Ollama | `uv tool install "sprawl[ollama]"` |
+| `openai` | OpenAI / APIهای سازگار با OpenAI | `uv tool install "sprawl[openai]"` |
+| `gemini` | Google Gemini API | `uv tool install "sprawl[gemini]"` |
+| `anthropic` | Anthropic Claude API | `uv tool install "sprawl[anthropic]"` |
+| `bedrock` | AWS Bedrock (از IAM استفاده می‌کند) | `uv tool install "sprawl[bedrock]"` |
+| `sql` | استخراج طرح SQL | `uv tool install "sprawl[sql]"` |
+| `all` | همه موارد بالا | `uv tool install "sprawl[all]"` |
 
 ---
 
@@ -214,27 +214,27 @@ graphify install --project --platform codex
 
 | پلتفرم | دستور |
 |----------|---------|
-| Claude Code | `graphify claude install` |
-| CodeBuddy | `graphify codebuddy install` |
-| Codex | `graphify codex install` |
-| OpenCode | `graphify opencode install` |
-| Kilo Code | `graphify kilo install` |
-| GitHub Copilot CLI | `graphify copilot install` |
-| VS Code Copilot Chat | `graphify vscode install` |
-| Aider | `graphify aider install` |
-| OpenClaw | `graphify claw install` |
-| Factory Droid | `graphify droid install` |
-| Trae | `graphify trae install` |
-| Cursor | `graphify cursor install` |
-| Gemini CLI | `graphify gemini install` |
-| Amp | `graphify amp install` |
-| Kiro IDE/CLI | `graphify kiro install` |
-| Devin CLI | `graphify devin install` |
-| Google Antigravity | `graphify antigravity install` |
+| Claude Code | `sprawl claude install` |
+| CodeBuddy | `sprawl codebuddy install` |
+| Codex | `sprawl codex install` |
+| OpenCode | `sprawl opencode install` |
+| Kilo Code | `sprawl kilo install` |
+| GitHub Copilot CLI | `sprawl copilot install` |
+| VS Code Copilot Chat | `sprawl vscode install` |
+| Aider | `sprawl aider install` |
+| OpenClaw | `sprawl claw install` |
+| Factory Droid | `sprawl droid install` |
+| Trae | `sprawl trae install` |
+| Cursor | `sprawl cursor install` |
+| Gemini CLI | `sprawl gemini install` |
+| Amp | `sprawl amp install` |
+| Kiro IDE/CLI | `sprawl kiro install` |
+| Devin CLI | `sprawl devin install` |
+| Google Antigravity | `sprawl antigravity install` |
 
 <div dir="rtl">
 
-این یک فایل پیکربندی کوچک می‌نویسد که به دستیارتان می‌گوید برای سؤالات مربوط به کدبیس، گراف دانش را مشورت بگیرد. برای حذف graphify از همه پلتفرم‌ها به یکباره: `graphify uninstall` (با `--purge` برای حذف `graphify-out/` نیز).
+این یک فایل پیکربندی کوچک می‌نویسد که به دستیارتان می‌گوید برای سؤالات مربوط به کدبیس، گراف دانش را مشورت بگیرد. برای حذف sprawl از همه پلتفرم‌ها به یکباره: `sprawl uninstall` (با `--purge` برای حذف `sprawl-out/` نیز).
 
 ---
 
@@ -256,11 +256,11 @@ graphify install --project --platform codex
 |------|-----------|
 | کد (۳۶ دستور زبان tree-sitter) | `.py .ts .js .jsx .tsx .go .rs .java .c .cpp .rb .cs .kt .scala .php .swift .lua .zig .ps1 .ex .exs .vue .svelte .dart` و بیشتر |
 | اسناد | `.md .mdx .html .txt .rst .yaml .yml` |
-| Office | `.docx .xlsx` (نیاز به `graphifyy[office]`) |
+| Office | `.docx .xlsx` (نیاز به `sprawl[office]`) |
 | PDF | `.pdf` |
 | تصاویر | `.png .jpg .webp .gif` |
-| ویدئو / صوت | `.mp4 .mov .mp3 .wav` و بیشتر (نیاز به `graphifyy[video]`) |
-| YouTube / URLها | هر URL ویدئویی (نیاز به `graphifyy[video]`) |
+| ویدئو / صوت | `.mp4 .mov .mp3 .wav` و بیشتر (نیاز به `sprawl[video]`) |
+| YouTube / URLها | هر URL ویدئویی (نیاز به `sprawl[video]`) |
 
 <div dir="rtl">
 
@@ -273,26 +273,26 @@ graphify install --project --platform codex
 </div>
 
 ```bash
-/graphify .                        # ساخت گراف برای پوشه جاری
-/graphify ./docs --update          # فقط فایل‌های تغییریافته را مجدداً استخراج کن
-/graphify . --cluster-only         # خوشه‌بندی مجدد بدون استخراج مجدد
-/graphify . --no-viz               # فقط گزارش + JSON، بدون HTML
-/graphify . --wiki                 # ساخت ویکی مارک‌داون از گراف
-graphify export callflow-html      # HTML معماری/جریان فراخوانی Mermaid
+/sprawl .                        # ساخت گراف برای پوشه جاری
+/sprawl ./docs --update          # فقط فایل‌های تغییریافته را مجدداً استخراج کن
+/sprawl . --cluster-only         # خوشه‌بندی مجدد بدون استخراج مجدد
+/sprawl . --no-viz               # فقط گزارش + JSON، بدون HTML
+/sprawl . --wiki                 # ساخت ویکی مارک‌داون از گراف
+sprawl export callflow-html      # HTML معماری/جریان فراخوانی Mermaid
 
-/graphify query "چه چیزی auth را به پایگاه داده متصل می‌کند؟"
-/graphify path "UserService" "DatabasePool"
-/graphify explain "RateLimiter"
+/sprawl query "چه چیزی auth را به پایگاه داده متصل می‌کند؟"
+/sprawl path "UserService" "DatabasePool"
+/sprawl explain "RateLimiter"
 
-/graphify add https://arxiv.org/abs/1706.03762   # یک مقاله را واکشی و اضافه کن
-/graphify add <youtube-url>                       # رونویسی و اضافه کردن ویدئو
+/sprawl add https://arxiv.org/abs/1706.03762   # یک مقاله را واکشی و اضافه کن
+/sprawl add <youtube-url>                       # رونویسی و اضافه کردن ویدئو
 
-graphify hook install              # بازسازی خودکار پس از هر commit
-graphify merge-graphs a.json b.json              # ترکیب دو گراف
+sprawl hook install              # بازسازی خودکار پس از هر commit
+sprawl merge-graphs a.json b.json              # ترکیب دو گراف
 
-graphify prs                       # داشبورد PR: وضعیت CI، بررسی، تأثیر گراف
-graphify prs 42                    # بررسی عمیق PR شماره ۴۲
-graphify prs --triage              # رتبه‌بندی صف بررسی با هوش مصنوعی
+sprawl prs                       # داشبورد PR: وضعیت CI، بررسی، تأثیر گراف
+sprawl prs 42                    # بررسی عمیق PR شماره ۴۲
+sprawl prs --triage              # رتبه‌بندی صف بررسی با هوش مصنوعی
 ```
 
 <div dir="rtl">
@@ -303,14 +303,14 @@ graphify prs --triage              # رتبه‌بندی صف بررسی با ه
 
 ## نادیده گرفتن فایل‌ها
 
-یک `.graphifyignore` در ریشه پروژه بسازید — همان سینتکس `.gitignore`، از جمله نفی با `!`.
+یک `.sprawlignore` در ریشه پروژه بسازید — همان سینتکس `.gitignore`، از جمله نفی با `!`.
 
-**`.gitignore` به‌طور خودکار رعایت می‌شود.** اگر `.graphifyignore` در یک دایرکتوری وجود نداشته باشد، graphify به `.gitignore` آن دایرکتوری بازمی‌گردد.
+**`.gitignore` به‌طور خودکار رعایت می‌شود.** اگر `.sprawlignore` در یک دایرکتوری وجود نداشته باشد، sprawl به `.gitignore` آن دایرکتوری بازمی‌گردد.
 
 </div>
 
 ```
-# .graphifyignore
+# .sprawlignore
 node_modules/
 dist/
 *.generated.py
@@ -327,24 +327,24 @@ dist/
 
 ## تنظیمات تیمی
 
-`graphify-out/` برای commit شدن در git طراحی شده تا همه در تیم با یک نقشه شروع کنند.
+`sprawl-out/` برای commit شدن در git طراحی شده تا همه در تیم با یک نقشه شروع کنند.
 
 **افزودن‌های پیشنهادی به `.gitignore`:**
 
 </div>
 
 ```
-graphify-out/cost.json        # فقط محلی
-# graphify-out/cache/         # اختیاری: برای سرعت commit کنید، برای کوچک نگه داشتن repo حذف کنید
+sprawl-out/cost.json        # فقط محلی
+# sprawl-out/cache/         # اختیاری: برای سرعت commit کنید، برای کوچک نگه داشتن repo حذف کنید
 ```
 
 <div dir="rtl">
 
 **جریان کار:**
-۱. یک نفر `/graphify .` اجرا می‌کند و `graphify-out/` را commit می‌کند.
+۱. یک نفر `/sprawl .` اجرا می‌کند و `sprawl-out/` را commit می‌کند.
 ۲. همه pull می‌کنند — دستیارشان فوراً گراف را می‌خواند.
-۳. `graphify hook install` را اجرا کنید تا پس از هر commit به‌طور خودکار بازسازی شود.
-۴. وقتی اسناد یا مقالات تغییر کردند، `/graphify --update` اجرا کنید.
+۳. `sprawl hook install` را اجرا کنید تا پس از هر commit به‌طور خودکار بازسازی شود.
+۴. وقتی اسناد یا مقالات تغییر کردند، `/sprawl --update` اجرا کنید.
 
 ---
 
@@ -354,15 +354,15 @@ graphify-out/cost.json        # فقط محلی
 
 ```bash
 # پرس‌وجو از گراف در ترمینال
-graphify query "جریان احراز هویت را نشان بده"
-graphify query "چه چیزی DigestAuth را به Response متصل می‌کند؟" --graph graphify-out/graph.json
+sprawl query "جریان احراز هویت را نشان بده"
+sprawl query "چه چیزی DigestAuth را به Response متصل می‌کند؟" --graph sprawl-out/graph.json
 
 # نمایش گراف به‌عنوان سرور MCP
-python -m graphify.serve graphify-out/graph.json
+python -m sprawl.serve sprawl-out/graph.json
 
 # یا سرویس‌دهی از طریق HTTP برای دسترسی تیمی:
-python -m graphify.serve graphify-out/graph.json --transport http --port 8080
-python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0 --api-key "$SECRET"
+python -m sprawl.serve sprawl-out/graph.json --transport http --port 8080
+python -m sprawl.serve sprawl-out/graph.json --transport http --host 0.0.0.0 --api-key "$SECRET"
 ```
 
 <div dir="rtl">
@@ -373,7 +373,7 @@ python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0
 
 ## متغیرهای محیطی
 
-اینها فقط برای **استخراج بدون نمایشگر / CI** (`graphify extract`) لازم هستند. هنگام اجرا از طریق مهارت `/graphify` داخل IDE، API مدل توسط جلسه IDE شما تأمین می‌شود.
+اینها فقط برای **استخراج بدون نمایشگر / CI** (`sprawl extract`) لازم هستند. هنگام اجرا از طریق مهارت `/sprawl` داخل IDE، API مدل توسط جلسه IDE شما تأمین می‌شود.
 
 </div>
 
@@ -386,9 +386,9 @@ python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0
 | `MOONSHOT_API_KEY` | بک‌اند Kimi Code | `--backend kimi` |
 | `OLLAMA_BASE_URL` | URL استنتاج محلی Ollama | `--backend ollama` |
 | `AZURE_OPENAI_API_KEY` | بک‌اند Azure OpenAI | `--backend azure` |
-| `GRAPHIFY_MAX_WORKERS` | تعداد thread های موازی AST | اختیاری |
-| `GRAPHIFY_FORCE` | بازسازی اجباری گراف | اختیاری |
-| `GRAPHIFY_QUERY_LOG_DISABLE` | برای غیرفعال کردن ثبت پرس‌وجو `1` تنظیم کنید | اختیاری |
+| `SPRAWL_MAX_WORKERS` | تعداد thread های موازی AST | اختیاری |
+| `SPRAWL_FORCE` | بازسازی اجباری گراف | اختیاری |
+| `SPRAWL_QUERY_LOG_DISABLE` | برای غیرفعال کردن ثبت پرس‌وجو `1` تنظیم کنید | اختیاری |
 
 ---
 
@@ -405,22 +405,22 @@ python -m graphify.serve graphify-out/graph.json --transport http --host 0.0.0.0
 
 ## عیب‌یابی
 
-**`graphify: command not found` پس از `pip install graphifyy`**
+**`sprawl: command not found` پس از `pip install sprawl`**
 pip اسکریپت‌ها را در دایرکتوری bin کاربر نصب می‌کند که ممکن است در PATH نباشد:
 - macOS: `~/Library/Python/3.x/bin` را به PATH در `~/.zshrc` اضافه کنید
 - Linux: `~/.local/bin` را به PATH در `~/.bashrc` اضافه کنید
-- یا از `uv tool install graphifyy` / `pipx install graphifyy` استفاده کنید.
+- یا از `uv tool install sprawl` / `pipx install sprawl` استفاده کنید.
 
-**`/graphify .` در PowerShell "path not recognized" نشان می‌دهد**
-PowerShell `/` ابتدایی را به‌عنوان جداکننده مسیر در نظر می‌گیرد. از `graphify .` (بدون اسلش) در Windows استفاده کنید.
+**`/sprawl .` در PowerShell "path not recognized" نشان می‌دهد**
+PowerShell `/` ابتدایی را به‌عنوان جداکننده مسیر در نظر می‌گیرد. از `sprawl .` (بدون اسلش) در Windows استفاده کنید.
 
 **گراف پس از `--update` یا بازسازی گره کمتری دارد**
-اگر یک refactor فایل‌ها را حذف کرده، گره‌های قدیمی باقی می‌مانند. `--force` (یا `GRAPHIFY_FORCE=1`) را پاس دهید:
+اگر یک refactor فایل‌ها را حذف کرده، گره‌های قدیمی باقی می‌مانند. `--force` (یا `SPRAWL_FORCE=1`) را پاس دهید:
 
 </div>
 
 ```bash
-graphify extract . --force
+sprawl extract . --force
 ```
 
 <div dir="rtl">
@@ -431,7 +431,7 @@ graphify extract . --force
 </div>
 
 ```bash
-ANTHROPIC_API_KEY=sk-... graphify extract ./docs --backend claude
+ANTHROPIC_API_KEY=sk-... sprawl extract ./docs --backend claude
 ```
 
 ---
@@ -443,58 +443,58 @@ ANTHROPIC_API_KEY=sk-... graphify extract ./docs --backend claude
 </div>
 
 ```
-/graphify                          # اجرا روی دایرکتوری جاری
-/graphify ./raw                    # اجرا روی پوشه مشخص
-/graphify ./raw --mode deep        # استخراج رابطه‌های عمیق‌تر
-/graphify ./raw --update           # فقط فایل‌های تغییریافته را مجدداً استخراج کن
-/graphify ./raw --directed         # حفظ جهت یال‌ها
-/graphify ./raw --cluster-only     # خوشه‌بندی مجدد روی گراف موجود
-/graphify ./raw --no-viz           # بدون HTML بصری‌سازی
-/graphify ./raw --obsidian         # تولید Obsidian vault
-/graphify ./raw --wiki             # ساخت ویکی مارک‌داون قابل خزیدن برای agent
-/graphify ./raw --svg              # خروجی graph.svg
-/graphify ./raw --graphml          # خروجی برای Gephi / yEd
-/graphify ./raw --neo4j            # تولید cypher.txt برای Neo4j
-/graphify ./raw --watch            # همگام‌سازی خودکار با تغییر فایل‌ها
-/graphify ./raw --mcp              # شروع سرور MCP stdio
+/sprawl                          # اجرا روی دایرکتوری جاری
+/sprawl ./raw                    # اجرا روی پوشه مشخص
+/sprawl ./raw --mode deep        # استخراج رابطه‌های عمیق‌تر
+/sprawl ./raw --update           # فقط فایل‌های تغییریافته را مجدداً استخراج کن
+/sprawl ./raw --directed         # حفظ جهت یال‌ها
+/sprawl ./raw --cluster-only     # خوشه‌بندی مجدد روی گراف موجود
+/sprawl ./raw --no-viz           # بدون HTML بصری‌سازی
+/sprawl ./raw --obsidian         # تولید Obsidian vault
+/sprawl ./raw --wiki             # ساخت ویکی مارک‌داون قابل خزیدن برای agent
+/sprawl ./raw --svg              # خروجی graph.svg
+/sprawl ./raw --graphml          # خروجی برای Gephi / yEd
+/sprawl ./raw --neo4j            # تولید cypher.txt برای Neo4j
+/sprawl ./raw --watch            # همگام‌سازی خودکار با تغییر فایل‌ها
+/sprawl ./raw --mcp              # شروع سرور MCP stdio
 
-/graphify add https://arxiv.org/abs/1706.03762
-/graphify add <video-url>
+/sprawl add https://arxiv.org/abs/1706.03762
+/sprawl add <video-url>
 
-/graphify query "چه چیزی attention را به optimizer متصل می‌کند؟"
-/graphify path "DigestAuth" "Response"
-/graphify explain "SwinTransformer"
+/sprawl query "چه چیزی attention را به optimizer متصل می‌کند؟"
+/sprawl path "DigestAuth" "Response"
+/sprawl explain "SwinTransformer"
 
-graphify uninstall                 # حذف از همه پلتفرم‌ها
-graphify uninstall --purge         # همچنین graphify-out/ را حذف کن
+sprawl uninstall                 # حذف از همه پلتفرم‌ها
+sprawl uninstall --purge         # همچنین sprawl-out/ را حذف کن
 
-graphify hook install              # hook های post-commit + post-checkout
-graphify hook uninstall
-graphify hook status
+sprawl hook install              # hook های post-commit + post-checkout
+sprawl hook uninstall
+sprawl hook status
 
-graphify claude install            # CLAUDE.md + PreToolUse hook (Claude Code)
-graphify codex install             # AGENTS.md + PreToolUse hook (Codex)
-graphify cursor install            # .cursor/rules/graphify.mdc (Cursor)
-graphify gemini install            # GEMINI.md + BeforeTool hook (Gemini CLI)
-graphify amp install               # فایل مهارت (Amp)
-graphify kiro install              # .kiro/skills/ + .kiro/steering/ (Kiro)
-graphify devin install             # فایل مهارت + .windsurf/rules/ (Devin CLI)
-graphify antigravity install       # .agents/rules + .agents/workflows (Google Antigravity)
+sprawl claude install            # CLAUDE.md + PreToolUse hook (Claude Code)
+sprawl codex install             # AGENTS.md + PreToolUse hook (Codex)
+sprawl cursor install            # .cursor/rules/sprawl.mdc (Cursor)
+sprawl gemini install            # GEMINI.md + BeforeTool hook (Gemini CLI)
+sprawl amp install               # فایل مهارت (Amp)
+sprawl kiro install              # .kiro/skills/ + .kiro/steering/ (Kiro)
+sprawl devin install             # فایل مهارت + .windsurf/rules/ (Devin CLI)
+sprawl antigravity install       # .agents/rules + .agents/workflows (Google Antigravity)
 
-graphify extract ./docs                        # استخراج بدون نمایشگر برای CI
-graphify extract ./docs --backend gemini       # بک‌اند صریح
-graphify extract ./docs --backend ollama       # Ollama محلی - بدون نیاز به API key
-graphify extract ./docs --backend bedrock      # AWS Bedrock از طریق IAM
-graphify extract --postgres "postgresql://user:pass@host/db"   # طرح PostgreSQL زنده
+sprawl extract ./docs                        # استخراج بدون نمایشگر برای CI
+sprawl extract ./docs --backend gemini       # بک‌اند صریح
+sprawl extract ./docs --backend ollama       # Ollama محلی - بدون نیاز به API key
+sprawl extract ./docs --backend bedrock      # AWS Bedrock از طریق IAM
+sprawl extract --postgres "postgresql://user:pass@host/db"   # طرح PostgreSQL زنده
 
-graphify prs                              # داشبورد PR
-graphify prs 42                           # بررسی عمیق PR شماره ۴۲
-graphify prs --triage                     # رتبه‌بندی هوش مصنوعی
-graphify prs --conflicts                  # PR هایی که جوامع گراف را به اشتراک می‌گذارند
+sprawl prs                              # داشبورد PR
+sprawl prs 42                           # بررسی عمیق PR شماره ۴۲
+sprawl prs --triage                     # رتبه‌بندی هوش مصنوعی
+sprawl prs --conflicts                  # PR هایی که جوامع گراف را به اشتراک می‌گذارند
 
-graphify export callflow-html             # HTML معماری/جریان فراخوانی
-graphify merge-graphs a.json b.json --out merged.json
-graphify --version
+sprawl export callflow-html             # HTML معماری/جریان فراخوانی
+sprawl merge-graphs a.json b.json --out merged.json
+sprawl --version
 ```
 
 ---
@@ -509,9 +509,9 @@ graphify --version
 
 ---
 
-## ساخته‌شده روی graphify — Penpax
+## ساخته‌شده روی sprawl — Penpax
 
-[**Penpax**](https://graphify.com) لایه همیشه‌روشن ساخته‌شده روی graphify است — همان رویکرد گراف را بر کل زندگی کاری شما اعمال می‌کند: جلسات، تاریخچه مرورگر، ایمیل‌ها، فایل‌ها و کد، به‌صورت مداوم در پس‌زمینه به‌روزرسانی می‌شود.
+[**Penpax**](https://graphify.com) لایه همیشه‌روشن ساخته‌شده روی sprawl است — همان رویکرد گراف را بر کل زندگی کاری شما اعمال می‌کند: جلسات، تاریخچه مرورگر، ایمیل‌ها، فایل‌ها و کد، به‌صورت مداوم در پس‌زمینه به‌روزرسانی می‌شود.
 
 ساخته‌شده برای کسانی که کارشان در صدها مکالمه و سند پراکنده است. بدون ابر، کاملاً روی دستگاه.
 
@@ -534,7 +534,7 @@ graphify --version
 
 ```bash
 git clone https://github.com/safishamsi/graphify.git
-cd graphify
+cd sprawl
 git checkout v8                        # شاخه توسعه فعال
 
 uv sync --all-extras
@@ -561,9 +561,9 @@ uv run pytest tests/test_extract.py -q # یک ماژول
 
 ### چه چیزی مشارکت کنیم
 
-**نمونه‌های کاری** مفیدترین نوع مشارکت هستند. `/graphify` را روی یک corpus واقعی اجرا کنید، خروجی را در `worked/{slug}/` ذخیره کنید، یک `review.md` صادقانه بنویسید که چه چیزهایی درست و نادرست بوده، و یک PR باز کنید.
+**نمونه‌های کاری** مفیدترین نوع مشارکت هستند. `/sprawl` را روی یک corpus واقعی اجرا کنید، خروجی را در `worked/{slug}/` ذخیره کنید، یک `review.md` صادقانه بنویسید که چه چیزهایی درست و نادرست بوده، و یک PR باز کنید.
 
-**باگ‌های استخراج** — یک issue با فایل ورودی، آیتم کش (`graphify-out/cache/`) و آنچه اشتباه یا حذف شده باز کنید.
+**باگ‌های استخراج** — یک issue با فایل ورودی، آیتم کش (`sprawl-out/cache/`) و آنچه اشتباه یا حذف شده باز کنید.
 
 برای مسئولیت‌های ماژول و نحوه اضافه کردن زبان جدید [ARCHITECTURE.md](../../ARCHITECTURE.md) را ببینید.
 
