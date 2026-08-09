@@ -146,7 +146,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## Install
 
-> **Official package:** The PyPI package is `sprawl` (double-y). Other `sprawl*` packages on PyPI are not affiliated. The CLI command is still `sprawl`.
+> **Official package:** The PyPI package is `sprawl`. Other `sprawl*` packages on PyPI are not affiliated. The CLI command is still `sprawl`.
 
 **Step 1 — install the package:**
 

@@ -83,6 +83,5 @@ rsl-siege-manager is structurally interesting for sprawl evaluation because:
 
 ## Reference
 
-- sprawl repo: https://github.com/safishamsi/graphify
-- sprawl PyPI: https://pypi.org/project/graphifyy/
+- sprawl is a fork of [graphify](https://github.com/uvesarshad/graphify); see the [README Credits](../../README.md) section for upstream attribution.
 - rsl-siege-manager: https://github.com/glitchwerks/rsl-siege-manager

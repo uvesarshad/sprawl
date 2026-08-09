@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/graphifyy/
+      url: https://pypi.org/project/sprawl/
     permissions:
       id-token: write   # REQUIRED: mint the OIDC token PyPI verifies. Nothing else.
     steps:

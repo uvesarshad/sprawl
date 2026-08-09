@@ -973,6 +973,22 @@ def _is_uv_from_interpreter_fix_line(line: str) -> bool:
     return "uv tool run" in line and "sprawl python" in line
 
 
+def _is_sponsor_cta_removal_line(line: str) -> bool:
+    """Whether a line is the removed sponsor call-to-action (TL.3 license/attribution review).
+
+    The v8 baseline's post-run message told users "If sprawl saved you time,
+    consider supporting it: https://github.com/sponsors/safishamsi" — a leftover
+    from the graphify->sprawl mechanical rename that only swapped the tool name in
+    the sentence, not the URL. It pointed at the *upstream* graphify author's
+    personal GitHub Sponsors page while asking users to fund "sprawl" specifically,
+    without disclosing that mismatch. sprawl has no sponsor page of its own yet, so
+    the line is removed outright rather than repointed to a fabricated URL — same
+    call as the pyproject.toml `[project.urls]` and README upstream-attribution
+    treatment from the same rename. Only the removed (old) line matches here.
+    """
+    return "consider supporting it" in line and "sponsors/safishamsi" in line
+
+
 def _is_semantic_cache_scope_fix_line(line: str) -> bool:
     """Whether a line scopes semantic cache writes to dispatched files (#1757).
 
@@ -1009,6 +1025,7 @@ _SANCTIONED_MONOLITH_DIFFS = (
     _is_obsidian_usage_comment_line,
     _is_uv_from_interpreter_fix_line,
     _is_semantic_cache_scope_fix_line,
+    _is_sponsor_cta_removal_line,
 )
 
 
@@ -1027,7 +1044,7 @@ def monolith_roundtrip(platform: Platform) -> list[str]:
     unification, the unified frontmatter description, the chunk-cleanup rewrite
     (#1172), the four #1392 runbook fixes (directed propagation, content-only
     semantic scope, stale-cache unlink, and the zero-node/shrink-guard ordering),
-    and semantic-cache source scoping (#1757).
+    semantic-cache source scoping (#1757), and the sponsor-CTA removal (TL.3).
 
     The comparison is a multiset diff, not a positional zip: a line whose text is
     unchanged but merely *moved* (the report-write line shifted below ``to_json``
