@@ -1,6 +1,6 @@
 # Vendored renderer bundles
 
-`graphify/exporters/webgl_html.py` inlines these files into the HTML it emits.
+`sprawl/exporters/webgl_html.py` inlines these files into the HTML it emits.
 They are committed here rather than fetched at render time because the whole
 point of that exporter is a single `.html` that opens from `file://` with **zero
 network access** — no CDN, no dev server, no build step for the end user.
@@ -17,11 +17,11 @@ what unpkg serves.
 Refresh with:
 
 ```sh
-curl -sL -o graphify/exporters/vendor/sigma.min.js \
+curl -sL -o sprawl/exporters/vendor/sigma.min.js \
   https://unpkg.com/sigma@3.0.3/dist/sigma.min.js
-curl -sL -o graphify/exporters/vendor/graphology.umd.min.js \
+curl -sL -o sprawl/exporters/vendor/graphology.umd.min.js \
   https://unpkg.com/graphology@0.26.0/dist/graphology.umd.min.js
-shasum -a 256 graphify/exporters/vendor/*.js
+shasum -a 256 sprawl/exporters/vendor/*.js
 ```
 
 Then update the table above and re-run `tests/test_webgl_html.py`, which asserts

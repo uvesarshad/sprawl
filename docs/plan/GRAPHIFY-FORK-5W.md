@@ -7,6 +7,8 @@
 **Status:** Design locked, pre-implementation
 **Distribution decision:** Open source, distinct product name (not "graphify fork"), viral launch strategy. Commercial angle deferred to post-traction.
 
+> **Status update (26-08-09) — D2 / DECIDE-0 is executed.** The distinct product name is **`sprawl`**, and the rename landed in TL.2: the package is `sprawl/`, the CLI is `sprawl` (`sprawl-mcp` for the MCP server), output goes to `sprawl-out/`, and the env vars are `SPRAWL_*`. **The body of this document is the design record as written on 2026-07-28 and is left verbatim** — where it says "graphify", read it either as the upstream project (which it usually is, and which is still credited in README Credits / NOTICE / LICENSE) or as the pre-rename name of this codebase. Module paths quoted below as `graphify/<file>.py` are today `sprawl/<file>.py`.
+
 ---
 
 ## 1. WHO

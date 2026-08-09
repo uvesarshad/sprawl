@@ -3,6 +3,8 @@
 **Read first:** `GRAPHIFY-FORK-5W.md` (same directory) — the WHY behind every decision here. Do not re-litigate settled decisions (5W §5) without new evidence; do surface new evidence.
 
 **Repo:** fork of graphify at `uvesarshad/graphify`, v0.9.29, Python, `uv`-managed (`pyproject.toml`, `uv.lock`).
+
+> **Status update (26-08-09) — the product is named `sprawl` (DECIDE-0, executed in TL.2).** Package `sprawl/`, CLI `sprawl <command>`, output dir `sprawl-out/`, env vars `SPRAWL_*`. **This PRD is left as written on 2026-07-28**, so every `graphify/<file>.py` path below is today `sprawl/<file>.py`, every `graphify <command>` is `sprawl <command>`, and `graphify-out/` is `sprawl-out/`. Upstream attribution to the graphify project is unchanged and still lives in README Credits, NOTICE and LICENSE.
 **Working baseline verified 2026-07-28:** pipeline `detect → extract → build_graph → cluster → analyze → report → export`; nodes carry `source_file` + `source_location`; extraction validated by `validate.py`; tests one-file-per-module under `tests/`.
 
 **AGENT NOTE (global):** This PRD is module-sequenced by ship value: M1 is standalone and ships first. Each module has its own acceptance criteria — do not start M(n+1) until M(n)'s criteria pass. Follow upstream's existing patterns (plain dicts between stages, no shared state, side effects only in `graphify-out/`). One test file per new module under `tests/`, per `ARCHITECTURE.md`.
