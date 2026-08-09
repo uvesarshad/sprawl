@@ -524,6 +524,159 @@ def test_a_long_section_cannot_win_on_vocabulary_it_merely_contains(tmp_path):
     assert excerpt is None
 
 
+def test_a_paragraph_with_no_blank_lines_is_scored_in_returnable_slices(tmp_path):
+    """The unit scored must be the unit returned, even inside one paragraph.
+
+    A CHANGELOG release section is a bullet list with no blank line in it — one
+    "paragraph" of many kilobytes. The window loop admits its first block
+    whatever its size, and the excerpt is clipped to ``MAX_DOC_EXCERPT_CHARS``
+    afterwards, so before the split an oversized paragraph was scored on all of
+    its text and shown as its opening 1400 characters. Measured on this repo:
+    "what does the `--cargo` flag on `sprawl extract` do" scored release 0.8.38
+    at coverage 0.92 on the strength of a `--cargo` bullet 4 KB into it, and
+    printed unrelated bullets about `calls`-edge direction.
+    """
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    noise = "\n".join(
+        f"- Fix: unrelated change number {i} to the packaging shim and its cache key."
+        for i in range(40)
+    )
+    (docs / "changelog.md").write_text(
+        "## 1.2.3\n\n"
+        + noise
+        + "\n- Feat: workflow execution now resumes from a stored resume pointer.\n",
+        encoding="utf-8",
+    )
+    nodes = [
+        {
+            "id": "doc_changelog",
+            "label": "1.2.3",
+            "file_type": "document",
+            "source_file": "docs/changelog.md",
+            "source_location": "L1",
+            "community": 0,
+        }
+    ]
+    G = _graph(nodes)
+    excerpt = find_doc_answer(
+        _ranked(G), WORKFLOW_QUESTION, tmp_path, ask_mod.corpus_for(G), graph=G
+    )
+    assert excerpt is not None
+    # The excerpt is the bullet that earned the score, not the top of the file.
+    assert "workflow execution now resumes" in excerpt.text
+    assert len(excerpt.text) <= ask_mod.MAX_DOC_EXCERPT_CHARS
+    # And it was not clipped into existence: what was scored is what is shown.
+    assert "[...]" not in excerpt.text
+
+
+def test_an_oversized_block_is_split_rather_than_clipped_after_scoring():
+    """Unit test of the split itself, independent of any file on disk."""
+    lines = [f"- bullet {i} " + "x" * 60 for i in range(60)]
+    blocks = ask_mod._paragraph_blocks(lines, 0, len(lines), [False] * len(lines))
+    assert len(blocks) > 1
+    assert all(len(b.raw) <= ask_mod.MAX_DOC_EXCERPT_CHARS for b in blocks)
+    # Every line survives exactly once, in order: splitting must not drop text.
+    assert [line for b in blocks for line in b.raw.splitlines()] == lines
+
+
+def _support_tier_graph(tmp_path):
+    """A corpus where each question term has the same document frequency.
+
+    Coverage is IDF-weighted, so a synthetic graph with two nodes gives the
+    words it does *not* contain all of the weight. Five terms at equal weight,
+    two of them in the doc passage, puts the passage at 0.4 — between the two
+    thresholds, which is the case under test.
+    """
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "overview.md").write_text(DOC_BODY, encoding="utf-8")
+    nodes = [
+        {
+            "id": "doc_overview",
+            "label": "Workflow execution",
+            "file_type": "document",
+            "source_file": "docs/overview.md",
+            "source_location": "L1",
+            "community": 0,
+        },
+        {
+            "id": "engine",
+            "label": "runWorkflow()",
+            "file_type": "code",
+            "source_file": "src/lib/engine.ts",
+            "source_location": "L42",
+            "community": 7,
+            "summary": "Runs a workflow execution to completion.",
+        },
+    ]
+    for i in (1, 2):
+        nodes.append(
+            {
+                "id": f"billing{i}",
+                "label": f"billingModule{i}",
+                "file_type": "code",
+                "source_file": f"src/billing/{i}.ts",
+                "source_location": "L1",
+                "community": 3,
+                "summary": "Invoices and proration.",
+            }
+        )
+    return _graph(nodes)
+
+
+SUPPORT_QUESTION = "workflow execution billing invoices proration"
+
+
+def test_a_doc_below_the_lead_threshold_still_reaches_the_answer_as_evidence(tmp_path):
+    """The second tier: cited as evidence, never quoted as the headline.
+
+    Coverage is not comparable across questions — the rarest words in a long
+    question are the asker's own rhetoric, which no passage can contain — so a
+    single gate either buries genuine hand-written answers (measured on this
+    repo: README's "`ask` vs `query`" section, the highest-relevance passage in
+    the tree for the question it describes by name, reaches only 0.361) or
+    promotes passages that merely share nouns. The headline stays conservative;
+    the prose still reaches the synthesiser.
+    """
+    G = _support_tier_graph(tmp_path)
+    excerpt = find_doc_answer(
+        _ranked(G, SUPPORT_QUESTION),
+        SUPPORT_QUESTION,
+        tmp_path,
+        ask_mod.corpus_for(G),
+        threshold=ask_mod.DOC_SUPPORT_THRESHOLD,
+        graph=G,
+    )
+    assert excerpt is not None
+    assert ask_mod.DOC_SUPPORT_THRESHOLD <= excerpt.similarity < DOC_SIMILARITY_THRESHOLD
+
+    seen: list[str] = []
+
+    def _call(prompt: str) -> str:
+        seen.append(prompt)
+        return "The resume pointer is documented [C1]."
+
+    answer = ask(G, SUPPORT_QUESTION, repo_root=tmp_path, call=_call)
+    assert answer.doc is None  # not the headline
+    assert answer.supporting_doc is not None  # but in the evidence
+    assert answer.supporting_doc.source_file == "docs/overview.md"
+    assert "resume pointer" in seen[0]
+    assert "docs/overview.md:L1" in answer.citations
+    rendered = format_answer(answer)
+    assert not rendered.startswith("From docs/overview.md")
+
+
+def test_the_supporting_doc_block_is_skipped_on_the_extractive_path(tmp_path):
+    """`--no-llm` writes the nodes' own sentences and never reads the doc block,
+    so charging the budget for one would only cost a node."""
+    G = _support_tier_graph(tmp_path)
+    answer = ask(G, SUPPORT_QUESTION, repo_root=tmp_path, use_llm=False)
+    assert answer.doc is None
+    assert answer.supporting_doc is None
+    assert answer.mode == ask_mod.MODE_EXTRACTIVE
+
+
 def test_coverage_gates_the_docs_but_relevance_ranks_them(tmp_path):
     """Two docs cover the question equally; the denser one wins. Ranking by
     coverage instead is a real bug: three planning docs tied at 0.524 on the

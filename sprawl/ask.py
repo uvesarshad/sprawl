@@ -60,7 +60,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, NamedTuple, Sequence
 
 import networkx as nx
 
@@ -166,6 +166,32 @@ DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".qmd", ".rst", ".txt", ".
 #: returned verbatim ahead of the graph synthesis. High on purpose: promoting a
 #: doc that only half-covers the question would bury the graph answer that did.
 DOC_SIMILARITY_THRESHOLD = 0.5
+
+#: Coverage at which a doc passage becomes *evidence* rather than the headline:
+#: below :data:`DOC_SIMILARITY_THRESHOLD` it does not lead the answer, but it is
+#: still put in the synthesis context as a citable block.
+#:
+#: The two thresholds exist because coverage is **not comparable across
+#: questions**, and measurement says so. Coverage is the IDF-weighted share of
+#: *every* question term the passage contains, and the terms a passage cannot
+#: contain are the asker's own rhetoric — "suffers", "problem", "mean" are rare
+#: in a code corpus and therefore carry the *most* IDF weight. So a twelve-word
+#: question cannot reach 0.5 even when the section answering it is the highest
+#: relevance passage in the repository (measured: README's "`ask` vs `query`"
+#: section, which describes the asked-about scenario by name, tops relevance at
+#: 44.4 and reaches coverage 0.361), while a four-word question clears 0.5 on a
+#: passage that merely shares its nouns. Re-weighting does not fix it: under
+#: sqrt(IDF) and under uniform weights the ordering between the genuine hits and
+#: the near-miss stays inverted. Raising or lowering the single gate therefore
+#: only trades a false negative for a false positive.
+#:
+#: The two-tier answer is the one that does not have to make that trade. The
+#: headline stays conservative — a wrong verbatim excerpt is the worst output
+#: this module produces, because it reads as the answer — while prose the graph
+#: cannot hold (the graph stores a doc's *headings*, never its paragraphs)
+#: reaches the synthesiser as one more cited block, to be used if it helps and
+#: ignored if it does not.
+DOC_SUPPORT_THRESHOLD = 0.30
 
 #: Doc *files* opened from disk per question. Files, not candidates: the file
 #: that answers a question is often one whose headings match nothing, so a
@@ -800,35 +826,94 @@ def _fenced_lines(lines: list[str]) -> list[bool]:
     return flags
 
 
-def _paragraph_blocks(
-    lines: list[str], start: int, end: int, fenced: list[bool]
-) -> list[tuple[int, str, str]]:
-    """``(line_index, raw_text, prose_text)`` per blank-line-separated block.
+class _Block(NamedTuple):
+    """One scoring unit of a doc file: a paragraph, or a slice of one."""
 
-    ``prose_text`` drops fenced code. D6 is about deferring to hand-written
-    *prose*, and a fence is not prose: this repository's own README lists the
+    start: int  #: first line index (inclusive)
+    end: int  #: last line index (exclusive)
+    raw: str  #: the lines as written, fences included
+    prose: str  #: the same lines with fenced code dropped — what votes on relevance
+
+
+def _paragraph_blocks(
+    lines: list[str],
+    start: int,
+    end: int,
+    fenced: list[bool],
+    *,
+    max_chars: int = MAX_DOC_EXCERPT_CHARS,
+) -> list[_Block]:
+    """Blank-line-separated blocks, none longer than *max_chars*.
+
+    ``prose`` drops fenced code. D6 is about deferring to hand-written *prose*,
+    and a fence is not prose: this repository's own README lists the
     `sprawl excavate` flags in a code block, which scored as documentation
     "covering" how excavation mines git history purely on the vocabulary in the
     command comments. The fence still ships in the returned excerpt — it is
     useful to read — it just does not vote on relevance.
+
+    **A paragraph longer than *max_chars* is split into consecutive line runs**
+    rather than kept whole. Without the split, :func:`best_section` scores a
+    window it cannot return: the window loop always admits its first block
+    regardless of size, and the excerpt is clipped to *max_chars* afterwards, so
+    an unsplit 10 KB paragraph is scored on 10 KB of text and shown as its first
+    1.4 KB. Every measured false lead-in on this repository was that bug — a
+    CHANGELOG release section is one blank-line-free bullet list, so "what does
+    `--cargo` do" scored a whole release (which does mention `--cargo`, 4 KB
+    down) and printed the unrelated bullets at the top of it. Splitting makes
+    the unit scored the unit returned, which is what this module's ranking has
+    always claimed to do.
     """
-    blocks: list[tuple[int, str, str]] = []
-    raw: list[str] = []
-    prose: list[str] = []
-    buffer_start = start
+    blocks: list[_Block] = []
+
+    def flush(rows: list[int]) -> None:
+        """Emit *rows* (line indices of one paragraph) as one or more blocks.
+
+        A paragraph that fits is one block, so an excerpt still starts where the
+        author started a paragraph. An oversized one is cut into short runs —
+        a quarter of the ceiling, so the window loop can begin at any of them
+        and still grow back to a full-size excerpt. The fine granularity is what
+        lets "what does `--cargo` do" return the window *around* the `--cargo`
+        bullet rather than whichever 1400 characters happened to start where the
+        blob was cut. Windows re-merge adjacent blocks up to *max_chars*, and
+        the merge is bounded by that same ceiling, so the loop stays linear in
+        the number of lines however finely this splits.
+        """
+        if sum(len(lines[i]) + 1 for i in rows) <= max_chars:
+            blocks.append(_make_block(lines, fenced, rows))
+            return
+        split_chars = max(1, max_chars // 4)
+        run: list[int] = []
+        size = 0
+        for i in rows:
+            width = len(lines[i]) + 1
+            if run and size + width > split_chars:
+                blocks.append(_make_block(lines, fenced, run))
+                run, size = [], 0
+            run.append(i)
+            size += width
+        if run:
+            blocks.append(_make_block(lines, fenced, run))
+
+    rows: list[int] = []
     for i in range(start, end):
         if lines[i].strip():
-            if not raw:
-                buffer_start = i
-            raw.append(lines[i])
-            if not fenced[i]:
-                prose.append(lines[i])
-        elif raw:
-            blocks.append((buffer_start, "\n".join(raw), "\n".join(prose)))
-            raw, prose = [], []
-    if raw:
-        blocks.append((buffer_start, "\n".join(raw), "\n".join(prose)))
+            rows.append(i)
+        elif rows:
+            flush(rows)
+            rows = []
+    if rows:
+        flush(rows)
     return blocks
+
+
+def _make_block(lines: list[str], fenced: list[bool], rows: list[int]) -> _Block:
+    return _Block(
+        start=rows[0],
+        end=rows[-1] + 1,
+        raw="\n".join(lines[i] for i in rows),
+        prose="\n".join(lines[i] for i in rows if not fenced[i]),
+    )
 
 
 def best_section(
@@ -892,8 +977,8 @@ def best_section(
         )
         counts: list[dict[str, int]] = []
         lengths: list[int] = []
-        for _line, _raw, prose in blocks:
-            tokens = tokenize(prose)
+        for block in blocks:
+            tokens = tokenize(block.prose)
             freq: dict[str, int] = {}
             for token in tokens:
                 if token in term_set:
@@ -906,7 +991,7 @@ def best_section(
             length = 0
             j = i
             while j < len(blocks):
-                block_chars = len(blocks[j][1]) + 1
+                block_chars = len(blocks[j].raw) + 1
                 if j > i and chars + block_chars > max_chars:
                     break
                 for token, count in counts[j].items():
@@ -927,11 +1012,15 @@ def best_section(
             key = (relevance, chars)
             if best_key is not None and key <= best_key:
                 continue
-            body = "\n\n".join(raw for _line, raw, _prose in blocks[i:j]).strip()
+            # Rebuilt from the source lines rather than by re-joining the
+            # blocks, so the excerpt keeps the file's own paragraph breaks
+            # (and so a split paragraph is not re-emitted with blank lines
+            # injected into the middle of a bullet list).
+            body = "\n".join(lines[blocks[i].start : blocks[j - 1].end]).strip()
             if not body:
                 continue
             best_key = key
-            best = (blocks[i][0] + 1, heading, body, coverage, relevance)
+            best = (blocks[i].start + 1, heading, body, coverage, relevance)
     return best
 
 
@@ -1486,6 +1575,10 @@ class Answer:
     context_tokens: int
     backend: str | None
     notes: list[str]
+    #: A doc passage that cleared :data:`DOC_SUPPORT_THRESHOLD` but not
+    #: :data:`DOC_SIMILARITY_THRESHOLD`: it is in the synthesis context as a
+    #: citable block, but it does not lead the answer (``doc`` stays None).
+    supporting_doc: DocExcerpt | None = None
 
     @property
     def word_count(self) -> int:
@@ -1524,13 +1617,33 @@ def ask(
     candidates = gather_candidates(G, question, depth=depth)
     ranked = rank_candidates(G, question, candidates)
 
-    doc = find_doc_answer(ranked, question, root, corpus, graph=G) if docs_first else None
+    # One probe, two verdicts: `doc` leads the answer, `support` only rides
+    # along in the context. Probing at the lower threshold costs nothing extra —
+    # it is the same read of the same files.
+    probe = (
+        find_doc_answer(
+            ranked, question, root, corpus, graph=G, threshold=DOC_SUPPORT_THRESHOLD
+        )
+        if docs_first
+        else None
+    )
+    doc = probe if probe is not None and probe.similarity >= DOC_SIMILARITY_THRESHOLD else None
+    support = probe if doc is None else None
+    if support is not None and use_llm is False and call is None:
+        # The extractive path never reads the doc block (it writes the nodes'
+        # own sentences), so spending budget on it would only cost a node.
+        support = None
+    if support is not None:
+        notes.append(
+            f"doc {support.citation} covers {support.similarity:.2f} of the question "
+            f"(< {DOC_SIMILARITY_THRESHOLD}); cited as evidence, not quoted as the answer"
+        )
 
     assembled = assemble_context(
-        G, ranked, top_k=top_k, token_budget=token_budget, doc=doc
+        G, ranked, top_k=top_k, token_budget=token_budget, doc=doc or support
     )
 
-    if not ranked and doc is None:
+    if not ranked and probe is None:
         return Answer(
             question=question,
             mode=MODE_EMPTY,
@@ -1616,6 +1729,7 @@ def ask(
         context_tokens=assembled.tokens,
         backend=resolved_backend,
         notes=notes,
+        supporting_doc=support,
     )
 
 
@@ -1681,6 +1795,19 @@ def format_answer(answer: Answer, *, verbose: bool = False) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def _doc_to_dict(doc: DocExcerpt | None) -> dict[str, Any] | None:
+    if doc is None:
+        return None
+    return {
+        "source_file": doc.source_file,
+        "line": doc.line,
+        "heading": doc.heading,
+        "text": doc.text,
+        "similarity": round(doc.similarity, 4),
+        "citation": doc.citation,
+    }
+
+
 def answer_to_dict(answer: Answer) -> dict[str, Any]:
     """JSON-serialisable form, for `--json` and any programmatic consumer."""
     return {
@@ -1689,18 +1816,8 @@ def answer_to_dict(answer: Answer) -> dict[str, Any]:
         "answer": answer.answer,
         "word_count": answer.word_count,
         "citations": list(answer.citations),
-        "doc": (
-            {
-                "source_file": answer.doc.source_file,
-                "line": answer.doc.line,
-                "heading": answer.doc.heading,
-                "text": answer.doc.text,
-                "similarity": round(answer.doc.similarity, 4),
-                "citation": answer.doc.citation,
-            }
-            if answer.doc is not None
-            else None
-        ),
+        "doc": _doc_to_dict(answer.doc),
+        "doc_support": _doc_to_dict(answer.supporting_doc),
         "context_tokens": answer.context_tokens,
         "backend": answer.backend,
         "notes": list(answer.notes),
