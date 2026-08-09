@@ -1392,3 +1392,194 @@ def test_benchmark_compares_ask_against_query(tmp_path):
     # bounded handful and only ones that survived the topical gate.
     assert row["ask_nodes_used"] <= ask_mod.DEFAULT_TOP_K
     assert row["ask_answer_words"] <= MAX_ANSWER_WORDS
+
+
+# ── work-memory ranking (PRD M6, T6.3) ───────────────────────────────────────
+#
+# The flywheel: `sprawl save-result` records whether an answer's sources turned
+# out useful or were dead ends; `sprawl reflect` decays those signals over time;
+# ranking consumes them. What has to hold is that the signal moves near-ties,
+# that it decays, that it cannot manufacture relevance out of adjacency, and
+# that a repository which has never saved a result pays nothing for any of it.
+
+
+def _two_rivals_graph() -> nx.Graph:
+    """Two nodes that answer the same question about equally well.
+
+    Deliberately near-tied on text: they are the case where experiential
+    evidence is the only thing that *can* break the tie, and therefore the case
+    the memory signal exists for.
+    """
+    return _graph(
+        [
+            {
+                "id": "runner_a",
+                "label": "runWorkflowA()",
+                "file_type": "code",
+                "source_file": "src/a/runner.ts",
+                "source_location": "L10",
+                "community": 3,
+                "summary": "Runs a workflow to completion by walking the registry.",
+            },
+            {
+                "id": "runner_b",
+                "label": "runWorkflowB()",
+                "file_type": "code",
+                "source_file": "src/b/runner.ts",
+                "source_location": "L10",
+                "community": 3,
+                "summary": "Runs a workflow to completion by walking the registry.",
+            },
+        ]
+    )
+
+
+def _positions(ranked, *node_ids):
+    order = [n.node_id for n in ranked]
+    return tuple(order.index(nid) for nid in node_ids)
+
+
+def test_no_memory_leaves_the_ranking_bit_for_bit_unchanged():
+    """A repo that never saved a result must rank exactly as it did pre-M6."""
+    G = _button_tsx_graph()
+    before = _ranked(G)
+    after = rank_candidates(G, WORKFLOW_QUESTION, gather_candidates(G, WORKFLOW_QUESTION),
+                            learning={})
+    assert [(n.node_id, n.score) for n in before] == [(n.node_id, n.score) for n in after]
+    assert all(n.learning == 1.0 for n in after)
+
+
+def test_a_corroborated_source_outranks_a_known_dead_end():
+    """The M6 acceptance in miniature, on the same question, both directions."""
+    G = _two_rivals_graph()
+    candidates = gather_candidates(G, WORKFLOW_QUESTION)
+
+    baseline = rank_candidates(G, WORKFLOW_QUESTION, candidates)
+    a_before, b_before = _positions(baseline, "runner_a", "runner_b")
+
+    learning = {
+        # cited by label, exactly as `save-result` records it
+        "runWorkflowA()": {"score": -2.0, "pos": 0, "neg": 3, "last": ""},
+        "runWorkflowB()": {"score": 2.0, "pos": 3, "neg": 0, "last": ""},
+    }
+    after = rank_candidates(G, WORKFLOW_QUESTION, candidates, learning=learning)
+    a_after, b_after = _positions(after, "runner_a", "runner_b")
+
+    assert a_before < b_before          # A led on text alone (id tiebreak)
+    assert b_after < a_after            # the corroborated one now leads
+    assert _by_id(after, "runner_b").learning > 1.0
+    assert _by_id(after, "runner_a").learning < 1.0
+
+
+def test_the_memory_factor_is_bounded_however_much_evidence_piles_up():
+    """An unbounded feedback loop would let one popular node win every question."""
+    from sprawl.ask import LEARNING_WEIGHT, learning_factor
+
+    assert learning_factor(0.0) == 1.0
+    assert learning_factor(1000.0) < 1.0 + LEARNING_WEIGHT + 1e-9
+    assert learning_factor(-1000.0) > 1.0 - LEARNING_WEIGHT - 1e-9
+    # Monotone, so more corroboration never hurts.
+    assert learning_factor(0.5) < learning_factor(1.0) < learning_factor(4.0)
+
+
+def test_memory_cannot_promote_an_adjacency_only_node_into_the_answer():
+    """`button.tsx` must not be rescued by being popular on other questions —
+    memory corroborates textual evidence, it does not substitute for it."""
+    G = _button_tsx_graph()
+    candidates = gather_candidates(G, WORKFLOW_QUESTION)
+    learning = {"Badge": {"score": 50.0, "pos": 50, "neg": 0, "last": ""}}
+    ranked = rank_candidates(G, WORKFLOW_QUESTION, candidates, learning=learning)
+    badge = _by_id(ranked, "badge")
+    assert badge.demoted is True
+    assert badge.learning == 1.0  # boost withheld
+    assert badge.score < _by_id(ranked, "engine").score
+
+
+def test_memory_still_demotes_a_dead_end_even_when_it_is_adjacency_only():
+    """The penalty is unconditional: a node someone marked as a dead end sinks
+    wherever it came from."""
+    G = _button_tsx_graph()
+    candidates = gather_candidates(G, WORKFLOW_QUESTION)
+    plain = rank_candidates(G, WORKFLOW_QUESTION, candidates)
+    sunk = rank_candidates(G, WORKFLOW_QUESTION, candidates,
+                           learning={"Badge": {"score": -3.0, "pos": 0, "neg": 3, "last": ""}})
+    assert _by_id(sunk, "badge").score < _by_id(plain, "badge").score
+    assert _by_id(sunk, "badge").learning < 1.0
+
+
+def test_lookup_resolves_a_citation_by_node_id_as_well_as_by_label():
+    G = _two_rivals_graph()
+    candidates = gather_candidates(G, WORKFLOW_QUESTION)
+    by_id = rank_candidates(G, WORKFLOW_QUESTION, candidates,
+                            learning={"runner_b": {"score": 2.0, "pos": 2, "neg": 0}})
+    assert _by_id(by_id, "runner_b").learning > 1.0
+
+
+def test_ask_graph_path_picks_up_saved_results_and_no_memory_turns_it_off(tmp_path):
+    """End to end through the real save path: `save-result` writes the docs,
+    `ask` reads them without anyone running `reflect` first."""
+    from sprawl.ingest import save_query_result
+
+    graph_path = _write_graph(tmp_path, _two_rivals_graph())
+    memory = graph_path.parent / "memory"
+    for _ in range(3):
+        save_query_result(WORKFLOW_QUESTION, "A led nowhere", memory,
+                          source_nodes=["runWorkflowA()"], outcome="dead_end")
+        save_query_result(WORKFLOW_QUESTION, "B was right", memory,
+                          source_nodes=["runWorkflowB()"], outcome="useful")
+
+    with_memory = ask_mod.ask_graph_path(graph_path, WORKFLOW_QUESTION, use_llm=False)
+    without = ask_mod.ask_graph_path(graph_path, WORKFLOW_QUESTION, use_llm=False,
+                                     learning=False)
+
+    a_with, b_with = _positions(with_memory.ranked, "runner_a", "runner_b")
+    a_without, b_without = _positions(without.ranked, "runner_a", "runner_b")
+    assert a_without < b_without
+    assert b_with < a_with
+    assert any("work memory re-ranked" in note for note in with_memory.notes)
+    assert not any("work memory" in note for note in without.notes)
+
+
+def test_memory_signal_decays_with_age(tmp_path):
+    """A dead end marked once, months ago, must not outweigh fresh corroboration."""
+    from datetime import datetime, timedelta, timezone
+
+    from sprawl.reflect import score_nodes
+
+    now = datetime(2026, 8, 9, tzinfo=timezone.utc)
+    old = (now - timedelta(days=180)).isoformat()
+    fresh = now.isoformat()
+    scores = score_nodes(
+        [
+            {"outcome": "useful", "date": old, "source_nodes": ["X"], "question": "q"},
+            {"outcome": "useful", "date": fresh, "source_nodes": ["Y"], "question": "q"},
+        ],
+        now=now,
+    )
+    assert scores["Y"]["score"] > scores["X"]["score"]
+    assert scores["X"]["score"] < 0.1  # six months at a 30-day half-life
+
+
+def test_verbose_appendix_and_json_report_why_a_node_moved():
+    G = _two_rivals_graph()
+    answer = ask(G, WORKFLOW_QUESTION, use_llm=False,
+                 learning={"runWorkflowB()": {"score": 2.0, "pos": 2, "neg": 0}})
+    verbose = format_answer(answer, verbose=True)
+    assert "mem=" in verbose
+    payload = ask_mod.answer_to_dict(answer)
+    moved = [r for r in payload["ranked"] if r["node_id"] == "runner_b"][0]
+    assert moved["learning"] > 1.0
+    assert moved["learning_score"] == 2.0
+    # An untouched node prints no mem= at all, so a repo with no memory reads
+    # exactly as it did before M6.
+    assert "mem=" not in format_answer(ask(G, WORKFLOW_QUESTION, use_llm=False), verbose=True)
+
+
+def test_memory_ranking_makes_no_llm_call(tmp_path, monkeypatch):
+    import sprawl.llm as llm_mod
+
+    monkeypatch.setattr(llm_mod, "_call_llm",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no LLM")))
+    graph_path = _write_graph(tmp_path, _two_rivals_graph())
+    (graph_path.parent / "memory").mkdir()
+    ask_mod.ask_graph_path(graph_path, WORKFLOW_QUESTION, use_llm=False)

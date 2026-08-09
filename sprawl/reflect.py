@@ -125,7 +125,12 @@ def parse_memory_doc(text: str) -> dict[str, Any] | None:
         m = _SCALAR_RE.match(line)
         if m:
             key, val = m.group(1), _yaml_unescape(m.group(2))
-            if key in ("type", "date", "question", "outcome", "correction", "contributor"):
+            # `generated_by` / `commit` are written by `sprawl capture` (M6
+            # T6.1) and read by nothing here — recognised so a captured note
+            # round-trips through this parser with its provenance intact rather
+            # than silently losing it (5W D7 keeps mined and captured apart).
+            if key in ("type", "date", "question", "outcome", "correction",
+                       "contributor", "generated_by", "commit"):
                 fields[key] = val
     return fields
 
@@ -436,6 +441,82 @@ def aggregate_lessons(docs: list[dict[str, Any]],
         # render_lessons_md, so the public aggregate shape is unchanged.
         "_node_provenance": overall["node_provenance"],
     }
+
+
+# --- the raw per-node signal (M6 T6.3) -----------------------------------------
+
+
+def score_nodes(docs: list[dict[str, Any]],
+                *,
+                now: datetime | None = None,
+                half_life_days: float = _DEFAULT_HALF_LIFE_DAYS,
+                known_nodes: set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """Per-node signed, time-decayed outcome score: ``node -> {score, pos, neg, last}``.
+
+    The same arithmetic :func:`aggregate_lessons` runs — literally the same
+    :func:`_record_node` and :func:`_decay` — exposed **without** the
+    preferred/tentative/contested split that the LESSONS.md rendering imposes on
+    it. That split is why this function has to exist: ``_finalize_sources``
+    drops nodes with only negative signals (they are surfaced through the
+    dead-end *questions* instead), so a node that five sessions have proven to
+    be a dead end appears nowhere in the aggregate's node lists, and a consumer
+    that wants to *rank* with this signal would never see the strongest negative
+    evidence there is.
+
+    :mod:`sprawl.ask` is that consumer (M6 T6.3). It needs every node the memory
+    has an opinion about, positive or negative, keyed exactly as the memory docs
+    cite them — by label or by id, both of which are preserved verbatim, because
+    resolving one to the other needs a graph and this function does not take
+    one.
+
+    Deterministic for a fixed ``now``. Docs with no outcome contribute nothing:
+    a captured session note (which carries no ``outcome`` by design) is context,
+    not a vote.
+    """
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    bucket = _empty_bucket()
+    for doc in docs:
+        outcome = doc.get("outcome")
+        sign = 1 if outcome == "useful" else -1 if outcome in ("dead_end", "corrected") else 0
+        if not sign:
+            continue
+        date = doc.get("date", "")
+        weight = _decay(date, now, half_life_days)
+        nodes = list(dict.fromkeys(
+            n for n in doc.get("source_nodes", [])
+            if known_nodes is None or n in known_nodes))
+        for node in nodes:
+            _record_node(bucket, node, sign, weight, date,
+                         outcome=outcome, question=doc.get("question", ""))
+
+    return {
+        node: {
+            "score": round(bucket["node_score"][node], _SCORE_NDIGITS),
+            "pos": bucket["node_pos"][node],
+            "neg": bucket["node_neg"][node],
+            "last": bucket["node_last"].get(node, ""),
+        }
+        for node in sorted(bucket["node_score"])
+    }
+
+
+def load_node_scores(memory_dir: Path,
+                     *,
+                     now: datetime | None = None,
+                     half_life_days: float = _DEFAULT_HALF_LIFE_DAYS,
+                     ) -> dict[str, dict[str, Any]]:
+    """:func:`score_nodes` over every memory doc in *memory_dir*.
+
+    The read side of the flywheel: one cheap directory scan, no graph and no
+    LLM, so a ranking path can consult the work memory on every question without
+    the user having run `sprawl reflect` first.
+    """
+    return score_nodes(load_memory_docs(memory_dir), now=now,
+                       half_life_days=half_life_days)
 
 
 # --- rendering -----------------------------------------------------------------

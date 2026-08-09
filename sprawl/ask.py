@@ -26,7 +26,12 @@ This module answers the same question with a paragraph. Four stages:
    :data:`ADJACENCY_ONLY_PENALTY` and lands below every node with actual textual
    evidence. Community coherence is a secondary signal and is *itself* gated on
    topical similarity, so it can never rescue a topical mismatch - which is
-   exactly the mistake the old path made by trusting the neighbourhood.
+   exactly the mistake the old path made by trusting the neighbourhood. Since M6
+   (T6.3) a third signal joins them: :mod:`sprawl.reflect`'s time-decayed record
+   of which sources earlier answers were marked useful or dead-end on. It is
+   bounded, it decays, and it can demote anything but can only promote a node
+   that already carries textual evidence - so the loop makes the tool better
+   with use without letting popularity become relevance.
 
 3. **Docs-verbatim-first** (T3.3, 5W D6) - hand-written docs beat the graph on
    why-questions where they exist. If a doc node's *section text on disk* covers
@@ -148,6 +153,24 @@ COMMUNITY_COHERENCE_BONUS = 0.20
 
 #: How many top-scoring nodes define "the best hits" for community coherence.
 COMMUNITY_COHERENCE_SEEDS = 3
+
+#: Weight of the **work-memory** signal (PRD M6, T6.3): how much a node's
+#: accumulated useful/dead_end/corrected history from `sprawl save-result` is
+#: allowed to move it. The factor is ``1 + LEARNING_WEIGHT * tanh(score/scale)``,
+#: so it is bounded in ``[1 - w, 1 + w]`` however many results pile up - a node
+#: cannot be voted to the top of every question by sheer repetition, which is
+#: the failure mode of any unbounded feedback loop. 0.6 is large enough to
+#: reorder genuine near-ties (which is what a "was this useful?" signal is
+#: evidence about) and too small to overturn a real topical mismatch.
+LEARNING_WEIGHT = 0.6
+
+#: Score at which the work-memory factor reaches ~76% of its ceiling. reflect's
+#: scores are sums of time-decayed +-1 events, so 2.0 means "about two fresh
+#: corroborating results", which is also `reflect`'s own default corroboration
+#: threshold for promoting a node to "preferred". Keeping the two numbers
+#: aligned means a node the lessons doc calls preferred is a node this ranking
+#: has meaningfully promoted, rather than the two surfaces disagreeing.
+LEARNING_SCORE_SCALE = 2.0
 
 #: Multiplicative boosts for excavated intent fields - the material an answer is
 #: actually written from. A node that says why it exists is worth more to a
@@ -629,6 +652,12 @@ class ScoredNode:
     demoted: bool
     via: set[str]
     data: dict = field(default_factory=dict, repr=False)
+    #: Multiplier applied by the work-memory signal (1.0 = no memory about this
+    #: node), and the raw signed reflect score behind it. Both are carried so
+    #: `--verbose` and `--json` can show *why* a node moved - a re-ranking the
+    #: user cannot see the reason for is indistinguishable from a bug.
+    learning: float = 1.0
+    learning_score: float = 0.0
 
     @property
     def citation(self) -> str:
@@ -656,10 +685,44 @@ def _intent_boost(data: dict) -> float:
     return boost
 
 
+def _learning_entry(
+    learning: dict[str, dict[str, Any]] | None, node_id: str, label: str
+) -> dict[str, Any] | None:
+    """The work-memory record for a node, looked up by id *and* by label.
+
+    `sprawl save-result` records the source nodes an agent cited, and an agent
+    cites what it saw: the human-readable label (``build_from_json()``), not the
+    internal id (``module_build_from_json``). ``reflect`` deliberately keeps
+    citations verbatim for exactly this reason, so the resolution has to happen
+    here, where both forms are in hand. Indexing on ids alone silently ignores
+    the common case - the same bug ``reflect._load_known_nodes`` documents.
+    """
+    if not learning:
+        return None
+    entry = learning.get(node_id)
+    if entry is None and label:
+        entry = learning.get(label)
+    return entry if isinstance(entry, dict) else None
+
+
+def learning_factor(score: float) -> float:
+    """Map a signed reflect score to a bounded ranking multiplier.
+
+    ``tanh`` rather than anything linear because the signal saturates in
+    reality: the difference between one corroborating result and three is
+    informative, the difference between twenty and thirty is not, and a linear
+    factor would let a well-trodden node dominate every question in the
+    repository regardless of what was asked.
+    """
+    return 1.0 + LEARNING_WEIGHT * math.tanh(score / LEARNING_SCORE_SCALE)
+
+
 def rank_candidates(
     G: nx.Graph,
     question: str,
     candidates: dict[str, Candidate],
+    *,
+    learning: dict[str, dict[str, Any]] | None = None,
 ) -> list[ScoredNode]:
     """Score and order the candidate pool. This is where ``button.tsx`` dies.
 
@@ -670,16 +733,36 @@ def rank_candidates(
       whose IDF-weighted question coverage is below :data:`TOPICAL_FLOOR` is
       multiplied by :data:`ADJACENCY_ONLY_PENALTY`. It is still in the ranking,
       still in the ``--verbose`` appendix, and cannot reach the answer.
+    * **work memory** (PRD M6, T6.3) - ``reflect``'s time-decayed
+      useful/dead_end/corrected score for the node, mapped through
+      :func:`learning_factor`. This is the flywheel: a source two sessions
+      confirmed rises, a source someone marked as a dead end sinks, and a signal
+      from three months ago has mostly decayed away.
+
+      The two directions are **not** symmetric, on purpose. The penalty applies
+      to every candidate; the boost applies only to candidates that were not
+      demoted by the topical gate. Otherwise a node that is in the pool solely
+      because it neighbours a hit could be promoted into the answer by its
+      history on *other* questions, and "adjacency is not evidence" - the one
+      invariant this module was written to enforce - would hold everywhere
+      except for nodes that happen to be popular. Memory corroborates textual
+      evidence; it does not substitute for it.
     * **community coherence** - a small bonus for sharing a community with the
       current top hits, applied only to nodes already above the topical floor.
       Coherence is corroboration between two on-topic nodes; it is not evidence
       on its own, which is precisely the assumption that produced 224 nodes.
+
+    ``learning`` is ``{node id or label -> {"score", "pos", "neg", "last"}}``,
+    as produced by :func:`sprawl.reflect.load_node_scores`. Absent or empty, the
+    factor is exactly 1.0 for every node and the ranking is bit-for-bit what it
+    was before M6 - a repository with no saved results pays nothing for this.
     """
     corpus = corpus_for(G)
     terms = question_terms(question)
     scored: list[ScoredNode] = []
     for nid, cand in candidates.items():
         data = dict(G.nodes[nid]) if nid in G.nodes else {}
+        label = str(data.get("label") or nid)
         bm25 = corpus.score(nid, terms)
         topical = corpus.topical(nid, terms)
         boost = _intent_boost(data)
@@ -699,10 +782,16 @@ def rank_candidates(
         demoted = adjacency_only and topical < TOPICAL_FLOOR
         if demoted:
             base *= ADJACENCY_ONLY_PENALTY
+        entry = _learning_entry(learning, nid, label)
+        memory_score = float(entry.get("score") or 0.0) if entry else 0.0
+        factor = 1.0
+        if memory_score and not (demoted and memory_score > 0):
+            factor = learning_factor(memory_score)
+            base *= factor
         scored.append(
             ScoredNode(
                 node_id=nid,
-                label=str(data.get("label") or nid),
+                label=label,
                 source_file=str(data.get("source_file") or ""),
                 source_location=str(data.get("source_location") or ""),
                 community=data.get("community"),
@@ -715,6 +804,8 @@ def rank_candidates(
                 demoted=demoted,
                 via=set(cand.via),
                 data=data,
+                learning=factor,
+                learning_score=memory_score,
             )
         )
 
@@ -1599,6 +1690,7 @@ def ask(
     model: str | None = None,
     call: Callable[[str], str] | None = None,
     docs_first: bool = True,
+    learning: dict[str, dict[str, Any]] | None = None,
 ) -> Answer:
     """Answer *question* from *G*.
 
@@ -1610,12 +1702,29 @@ def ask(
 
     ``call`` injects a synthesis function (used by tests) and bypasses backend
     resolution entirely.
+
+    ``learning`` is the work-memory signal (PRD M6, T6.3) - see
+    :func:`rank_candidates`. It defaults to *nothing*, so a caller holding only a
+    graph object gets the pure retrieval ranking; :func:`ask_graph_path` is the
+    seam that loads it, because it is the one that knows where
+    ``sprawl-out/memory/`` is.
     """
     notes: list[str] = []
     root = Path(repo_root) if repo_root is not None else Path.cwd()
     corpus = corpus_for(G)
     candidates = gather_candidates(G, question, depth=depth)
-    ranked = rank_candidates(G, question, candidates)
+    ranked = rank_candidates(G, question, candidates, learning=learning)
+    if learning:
+        promoted = sum(1 for s in ranked if s.learning > 1.0)
+        sunk = sum(1 for s in ranked if s.learning < 1.0)
+        if promoted or sunk:
+            # Surfaced as a note rather than silently: a ranking that moved
+            # because of something the user marked weeks ago is only trustworthy
+            # if the tool says so.
+            notes.append(
+                f"work memory re-ranked {promoted + sunk} candidate(s) "
+                f"({promoted} corroborated, {sunk} previously unhelpful)"
+            )
 
     # One probe, two verdicts: `doc` leads the answer, `support` only rides
     # along in the context. Probing at the lower threshold costs nothing extra —
@@ -1787,9 +1896,14 @@ def format_answer(answer: Answer, *, verbose: bool = False) -> str:
                 flags.append("coherent")
             if any(u.node_id == node.node_id for u in answer.used):
                 flags.append("used")
+            # `mem=` is printed only when the work memory actually moved this
+            # node, so the appendix of a repository with no saved results reads
+            # exactly as it did before M6.
+            memory = f" mem={node.learning:.2f}" if node.learning != 1.0 else ""
             out.append(
                 f"  {i:3d}. {node.score:8.3f}  bm25={node.bm25:6.2f} topical={node.topical:4.2f} "
-                f"via={_via_label(node)}{(' [' + ','.join(flags) + ']') if flags else ''}  "
+                f"via={_via_label(node)}{memory}"
+                f"{(' [' + ','.join(flags) + ']') if flags else ''}  "
                 f"{sanitize_label(node.label)}  {node.citation}"
             )
     return "\n".join(out).rstrip() + "\n"
@@ -1841,10 +1955,37 @@ def answer_to_dict(answer: Answer) -> dict[str, Any]:
                 "via": sorted(n.via),
                 "demoted": n.demoted,
                 "coherence": n.coherence,
+                "learning": round(n.learning, 4),
+                "learning_score": round(n.learning_score, 4),
             }
             for n in answer.ranked
         ],
     }
+
+
+def memory_scores_for_graph(graph_path: str | Path) -> dict[str, dict[str, Any]]:
+    """Work-memory node scores for the graph at *graph_path* (PRD M6, T6.3).
+
+    Reads ``<graph dir>/memory/`` - the directory `sprawl save-result` writes to
+    and `sprawl reflect` aggregates - and returns reflect's decayed per-node
+    scores. Deliberately reads the memory docs directly rather than the
+    ``.sprawl_learning.json`` sidecar: the sidecar is a *display* projection and
+    carries only nodes with positive history (``build_learning_overlay`` leaves
+    dead ends out on purpose), so ranking from it could promote but never demote
+    - which is half a feedback loop and the wrong half.
+
+    Best-effort: no memory directory, an unreadable one, or a repository that
+    has never saved a result all yield ``{}``, and the ranking is unchanged.
+    """
+    memory_dir = Path(graph_path).parent / "memory"
+    if not memory_dir.is_dir():
+        return {}
+    try:
+        from sprawl.reflect import load_node_scores
+
+        return load_node_scores(memory_dir)
+    except Exception:  # pragma: no cover - defensive; ranking must not depend on it
+        return {}
 
 
 def ask_graph_path(
@@ -1857,9 +1998,19 @@ def ask_graph_path(
     ``repo_root`` defaults to the graph's project root (``sprawl-out/``'s
     parent), which is what ``source_file`` values are relative to since #1941 —
     so the docs-verbatim path resolves without the caller having to know that.
+
+    ``learning`` defaults to the work memory sitting next to the graph, so the
+    flywheel turns for anyone using the CLI without their having to wire it up.
+    Pass ``learning=False`` (or ``{}``) to answer as if nothing had ever been
+    marked - which is what ``sprawl ask --no-memory`` does, and the only honest
+    way to show what the memory changed.
     """
     from sprawl.paths import load_node_link_graph
 
     path = Path(graph_path)
     kwargs.setdefault("repo_root", path.parent.parent)
+    if kwargs.get("learning") is None:
+        kwargs["learning"] = memory_scores_for_graph(path)
+    elif kwargs["learning"] is False:
+        kwargs["learning"] = None
     return ask(load_node_link_graph(path), question, **kwargs)

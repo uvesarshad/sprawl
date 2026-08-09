@@ -139,6 +139,19 @@ try:
         if _txt:
             _root = Path(_txt)
     _rebuild_code(_root, changed_paths=changed, force=_force)
+    # Forward capture (PRD M6 T6.1): file the session context this commit
+    # carries into sprawl-out/memory/. Runs BEFORE the lessons refresh below so
+    # the new note is part of the doc the next session loads. Opt-in per repo
+    # (sprawl capture --hook on / SPRAWL_CAPTURE=1), deterministic, no LLM, and
+    # best-effort - a capture failure must never disturb a commit.
+    try:
+        from sprawl.capture import capture_commit as _capture
+        from sprawl.capture import capture_enabled as _capture_on
+        _outdir = _root / _out
+        if _capture_on(_outdir):
+            _capture(root=_root, out_dir=_outdir)
+    except Exception:
+        pass
     # Refresh the work-memory lessons doc when saved Q&A outcomes exist
     # (best-effort; never fails the hook).
     try:

@@ -11,6 +11,8 @@ import pytest
 
 from sprawl.security import (
     check_graph_file_size_cap,
+    find_secrets,
+    redact_secrets,
     sanitize_label,
     sanitize_metadata,
     safe_fetch,
@@ -461,3 +463,97 @@ def test_sanitize_metadata_bool_not_coerced_to_int():
     assert out["flag_t"] is True
     assert out["flag_f"] is False
     assert out["num"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Secret redaction (PRD M6 T6.2) — deterministic, no LLM
+# ---------------------------------------------------------------------------
+#
+# Every credential below is a fake with a real *shape*. The redactor keys on
+# shape, so that is what has to be exercised; validity is irrelevant to it.
+
+_SECRET_CASES = [
+    ("github-token", "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"),
+    ("github-token", "github_pat_" + "11ABCDEFG0abcdefghijklmnop_qrstuvwxyz012345"),
+    ("api-key", "sk-ant-api03-" + "ZzYyXxWwVvUuTtSsRrQqPpOo1234567890"),
+    ("api-key", "sk-proj-" + "abcdefghijklmnopqrstuvwxyz0123456789"),
+    ("aws-access-key-id", "AKIAIOSFODNN7EXAMPLE"),
+    ("google-api-key", "AIzaSyD-1234567890abcdefghijklmnopqrstu"),
+    ("slack-token", "xoxb-123456789012-abcdefghijklmnop"),
+    ("stripe-key", "sk_live_abcdefghij1234567890"),
+    ("npm-token", "npm_" + "abcdefghijklmnopqrstuvwxyz0123456789"),
+    ("sendgrid-key", "SG.abcdefghijklmnopqr.stuvwxyz0123456789"),
+    ("jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVP92K27uhbUJU1p"),
+]
+
+
+@pytest.mark.parametrize("kind,secret", _SECRET_CASES)
+def test_redact_removes_shaped_credentials(kind, secret):
+    text = f"the deploy failed with {secret} in the log"
+    assert find_secrets(text) == [kind]
+    out = redact_secrets(text)
+    assert secret not in out
+    assert f"[REDACTED:{kind}]" in out
+    # Surrounding prose is untouched — a redaction that eats the sentence makes
+    # the note it was protecting worthless.
+    assert out.startswith("the deploy failed with")
+    assert out.endswith("in the log")
+
+
+def test_redact_pem_private_key_block_including_an_unterminated_one():
+    body = "MIIEowIBAAKCAQEAxGgQ0f1n2m3k4j5h6g7f8d9s0a1z2x3c4v5b6n7m8"
+    whole = f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----"
+    assert body not in redact_secrets(f"key:\n{whole}\nend")
+    # Truncated mid-key (a size-capped note): the surviving half must still go.
+    assert body not in redact_secrets(f"-----BEGIN OPENSSH PRIVATE KEY-----\n{body}\n")
+
+
+def test_redact_keeps_the_frame_and_drops_the_value():
+    assert redact_secrets("Authorization: Bearer abcdef1234567890ABCDEF") == (
+        "Authorization: Bearer [REDACTED:bearer-token]"
+    )
+    assert redact_secrets("db=postgres://admin:hunter2pass@db.internal/app") == (
+        "db=postgres://admin:[REDACTED:url-credentials]@db.internal/app"
+    )
+    assert redact_secrets('api_key = "9f8e7d6c5b4a39281706"') == (
+        'api_key = "[REDACTED:secret]"'
+    )
+    assert redact_secrets("password: correcthorse123") == "password: [REDACTED:secret]"
+
+
+@pytest.mark.parametrize("text", [
+    "token = compute_next_token",
+    "the auth token flow lives in auth.py",
+    "the tokenizer emits one token per identifier and the token budget is 2000",
+    "secret sauce",
+    "password reset emails are sent by the mailer",
+])
+def test_redact_leaves_ordinary_prose_and_code_alone(text):
+    """Over-redaction is the safe direction but not a free one: a codebase full
+    of the words token/secret/password must survive being captured."""
+    assert find_secrets(text) == []
+    assert redact_secrets(text) == text
+
+
+def test_redact_is_idempotent_and_total_on_repeats():
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    text = f"{secret} then again {secret}"
+    once = redact_secrets(text)
+    assert secret not in once
+    assert once.count("[REDACTED:github-token]") == 2
+    assert redact_secrets(once) == once
+
+
+def test_redact_handles_none_and_empty():
+    assert redact_secrets(None) == ""
+    assert redact_secrets("") == ""
+    assert find_secrets(None) == []
+
+
+def test_redact_finds_every_kind_in_one_blob():
+    blob = "\n".join(secret for _kind, secret in _SECRET_CASES)
+    kinds = find_secrets(blob)
+    assert set(kinds) == {kind for kind, _ in _SECRET_CASES}
+    out = redact_secrets(blob)
+    for _kind, secret in _SECRET_CASES:
+        assert secret not in out

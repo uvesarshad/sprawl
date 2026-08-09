@@ -1001,8 +1001,8 @@ def dispatch_command(cmd: str) -> None:
         if len(sys.argv) < 3 or sys.argv[2].startswith("-"):
             print(
                 'Usage: sprawl ask "<question>" [--graph path] [--repo-root path] '
-                "[--verbose] [--no-llm] [--backend X] [--model M] [--top-k N] "
-                "[--budget N] [--depth N] [--json]",
+                "[--verbose] [--no-llm] [--no-memory] [--backend X] [--model M] "
+                "[--top-k N] [--budget N] [--depth N] [--json]",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -1020,6 +1020,9 @@ def dispatch_command(cmd: str) -> None:
         ask_budget = _ask_mod.MAX_CONTEXT_TOKENS
         ask_depth = _ask_mod.DEFAULT_DEPTH
         as_json = False
+        # PRD M6 T6.3: the work-memory signal is on by default (that is the
+        # flywheel), and --no-memory answers as if nothing had ever been marked.
+        use_memory = True
 
         def _ask_int(raw: str, flag: str) -> int:
             try:
@@ -1044,6 +1047,8 @@ def dispatch_command(cmd: str) -> None:
                 verbose = True; i += 1
             elif a == "--no-llm":
                 use_llm = False; i += 1
+            elif a in ("--no-memory", "--no-learning"):
+                use_memory = False; i += 1
             elif a == "--backend" and i + 1 < len(args):
                 ask_backend = args[i + 1]; i += 2
             elif a.startswith("--backend="):
@@ -1089,6 +1094,7 @@ def dispatch_command(cmd: str) -> None:
                 use_llm=use_llm,
                 backend=ask_backend,
                 model=ask_model,
+                learning=None if use_memory else False,
             )
         except Exception as exc:
             print(f"error: could not answer: {exc}", file=sys.stderr)
@@ -1255,6 +1261,124 @@ def dispatch_command(cmd: str) -> None:
             correction=opts.correction,
         )
         print(f"Saved to {out}")
+    elif cmd == "capture":
+        # sprawl capture [--note TEXT] [--asked T] [--decided T] [--constraint T]
+        #                [--commit REF] [--force] [--hook on|off]
+        #                [--git-notes on|off] [--keep-session] [--dry-run]
+        #
+        # Forward capture (PRD M6, T6.1): file the session's own context —
+        # what was asked, what was decided, what constrained it — into
+        # sprawl-out/memory/ alongside the Q&A results `save-result` writes.
+        # Deterministic, no LLM. Everything captured is redacted first (T6.2).
+        import argparse as _ap
+
+        p = _ap.ArgumentParser(prog="sprawl capture")
+        p.add_argument("--note", default=None,
+                       help="append TEXT to the session note and exit (what an "
+                            "agent calls mid-session; captured at the next commit)")
+        p.add_argument("--asked", default=None)
+        p.add_argument("--decided", default=None)
+        p.add_argument("--constraint", action="append", default=[])
+        p.add_argument("--commit", default="HEAD")
+        p.add_argument("--out", default=str(_SPRAWL_OUT))
+        p.add_argument("--root", default=".")
+        p.add_argument("--force", action="store_true",
+                       help="write a note even with no session context to capture")
+        p.add_argument("--keep-session", action="store_true",
+                       help="do not empty the session note after capturing it")
+        p.add_argument("--hook", choices=("on", "off"), default=None,
+                       help="turn capture on/off for hook-driven rebuilds")
+        p.add_argument("--git-notes", dest="git_notes", choices=("on", "off"),
+                       default=None,
+                       help="mirror captured notes to refs/notes/sprawl "
+                            "(DECIDE-3: off by default; the memory dir is the "
+                            "source of truth)")
+        p.add_argument("--dry-run", action="store_true",
+                       help="print the note that would be written, write nothing")
+        opts = p.parse_args(sys.argv[2:])
+
+        from sprawl import capture as _cap
+
+        _root = Path(opts.root)
+        _outp = Path(opts.out)
+        if not _outp.is_absolute():
+            _outp = _root / _outp
+
+        if opts.note is not None:
+            _sp = _cap.write_session_note(_outp, opts.note)
+            print(f"Session note appended -> {_sp}")
+            return
+        if opts.hook is not None or opts.git_notes is not None:
+            _outp.mkdir(parents=True, exist_ok=True)
+            if opts.hook is not None:
+                _marker = _outp / _cap.CAPTURE_HOOK_MARKER
+                if opts.hook == "on":
+                    _marker.write_text(
+                        "# Presence of this file turns on sprawl's forward-capture\n"
+                        "# pass during hook-driven rebuilds (PRD M6).\n"
+                        "# Remove it, or run `sprawl capture --hook off`, to turn it off.\n",
+                        encoding="utf-8",
+                    )
+                    print(f"forward capture enabled for rebuilds ({_marker})")
+                else:
+                    _marker.unlink(missing_ok=True)
+                    print("forward capture disabled for rebuilds")
+            if opts.git_notes is not None:
+                _marker = _outp / _cap.GIT_NOTES_MARKER
+                if opts.git_notes == "on":
+                    _marker.write_text(
+                        "# Presence of this file mirrors each captured note to\n"
+                        f"# {_cap.GIT_NOTES_REF} as well as sprawl-out/memory/ (DECIDE-3).\n"
+                        "# Remove it, or run `sprawl capture --git-notes off`, to stop.\n",
+                        encoding="utf-8",
+                    )
+                    print(f"git-notes mirroring enabled ({_cap.GIT_NOTES_REF})")
+                else:
+                    _marker.unlink(missing_ok=True)
+                    print("git-notes mirroring disabled")
+            return
+
+        if opts.dry_run:
+            _info = _cap.commit_info(_root, opts.commit)
+            _commit_ctx = _cap.parse_commit_message(str(_info.get("message") or ""))
+            _session = _cap.read_session_file(_outp / _cap.SESSION_FILE_NAME)
+            _ctx = _cap.merge_context(
+                {"asked": opts.asked or "", "decided": opts.decided or "",
+                 "constraints": list(opts.constraint)},
+                _cap.parse_context(_session),
+                _commit_ctx,
+            )
+            _note, _kinds = _cap.build_capture_note(
+                context=_ctx,
+                subject=str(_commit_ctx.get("subject") or ""),
+                commit=str(_info.get("sha") or ""),
+                changed_files=list(_info.get("changed_files") or []),
+            )
+            print(_note, end="")
+            if _kinds:
+                print(f"\n[{len(_kinds)} credential pattern(s) redacted: "
+                      f"{', '.join(sorted(_kinds))}]", file=sys.stderr)
+            return
+
+        _res = _cap.capture_commit(
+            root=_root,
+            out_dir=_outp,
+            commit=opts.commit,
+            asked=opts.asked,
+            decided=opts.decided,
+            constraints=opts.constraint or None,
+            require_context=not opts.force,
+            keep_session_file=opts.keep_session,
+        )
+        if _res.path is None:
+            print(f"Nothing captured: {_res.skipped}")
+        else:
+            _extra = ""
+            if _res.redacted:
+                _extra += f" ({len(_res.redacted)} credential pattern(s) redacted)"
+            if _res.mirrored:
+                _extra += f" (mirrored to {_cap.GIT_NOTES_REF})"
+            print(f"Captured -> {_res.path}{_extra}")
     elif cmd == "reflect":
         import argparse as _ap
 

@@ -24,9 +24,11 @@ from sprawl.reflect import (
     aggregate_lessons,
     lessons_fresh,
     load_memory_docs,
+    load_node_scores,
     parse_memory_doc,
     reflect,
     render_lessons_md,
+    score_nodes,
 )
 
 PYTHON = sys.executable
@@ -956,3 +958,92 @@ def test_ambiguous_or_unresolved_citation_is_skipped(tmp_path):
     # Ambiguous "Dup" skipped; only the unambiguous "Solo" survives.
     assert "dup_a" not in nodes and "dup_b" not in nodes
     assert "solo" in nodes
+
+
+# ── the raw per-node signal (PRD M6, T6.3) ───────────────────────────────────
+#
+# `aggregate_lessons` shapes its output for LESSONS.md, which means it *drops*
+# nodes that only ever attracted negative signals (they are surfaced through the
+# dead-end questions instead). `score_nodes` is the same arithmetic without that
+# editorial pass, because a consumer that wants to rank with this signal needs
+# the negative half most of all.
+
+
+def test_score_nodes_exposes_negative_only_nodes_that_the_aggregate_drops():
+    docs = [
+        {"outcome": "dead_end", "date": _days_before(1), "source_nodes": ["DeadEnd"],
+         "question": "q1"},
+        {"outcome": "useful", "date": _days_before(1), "source_nodes": ["Good"],
+         "question": "q2"},
+    ]
+    agg = aggregate_lessons(docs, now=_NOW)
+    listed = {e["node"] for e in agg["preferred"] + agg["tentative"] + agg["contested"]}
+    assert "DeadEnd" not in listed          # invisible to the lessons doc...
+
+    scores = score_nodes(docs, now=_NOW)
+    assert scores["DeadEnd"]["score"] < 0   # ...but not to the ranking signal
+    assert scores["DeadEnd"]["neg"] == 1
+    assert scores["Good"]["score"] > 0
+
+
+def test_score_nodes_decays_with_a_thirty_day_half_life():
+    docs = [
+        {"outcome": "useful", "date": _days_before(0), "source_nodes": ["Fresh"], "question": "q"},
+        {"outcome": "useful", "date": _days_before(30), "source_nodes": ["Month"], "question": "q"},
+        {"outcome": "useful", "date": _days_before(90), "source_nodes": ["Old"], "question": "q"},
+    ]
+    scores = score_nodes(docs, now=_NOW)
+    assert scores["Fresh"]["score"] == pytest.approx(1.0, abs=1e-6)
+    assert scores["Month"]["score"] == pytest.approx(0.5, abs=1e-6)
+    assert scores["Old"]["score"] == pytest.approx(0.125, abs=1e-6)
+
+
+def test_score_nodes_nets_out_mixed_signals_and_counts_both_sides():
+    docs = [
+        {"outcome": "useful", "date": _days_before(0), "source_nodes": ["Mixed"], "question": "a"},
+        {"outcome": "useful", "date": _days_before(0), "source_nodes": ["Mixed"], "question": "b"},
+        {"outcome": "corrected", "date": _days_before(0), "source_nodes": ["Mixed"],
+         "question": "c", "correction": "no"},
+    ]
+    entry = score_nodes(docs, now=_NOW)["Mixed"]
+    assert entry["pos"] == 2 and entry["neg"] == 1
+    assert entry["score"] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_score_nodes_ignores_docs_with_no_outcome():
+    """A captured session note (M6 T6.1) carries context, not a vote."""
+    docs = [{"date": _days_before(0), "source_nodes": ["Ctx"], "question": "q",
+             "generated_by": "captured"}]
+    assert score_nodes(docs, now=_NOW) == {}
+
+
+def test_load_node_scores_reads_the_memory_dir_without_a_graph(tmp_path):
+    memory = tmp_path / "memory"
+    save_query_result("q1", "a", memory, source_nodes=["Good"], outcome="useful")
+    save_query_result("q2", "a", memory, source_nodes=["Bad"], outcome="dead_end")
+    scores = load_node_scores(memory, now=_NOW)
+    assert scores["Good"]["score"] > 0 > scores["Bad"]["score"]
+
+
+def test_score_nodes_is_deterministic_and_sorted():
+    docs = [{"outcome": "useful", "date": _days_before(1), "source_nodes": ["b", "a"],
+             "question": "q"}]
+    scores = score_nodes(docs, now=_NOW)
+    assert list(scores) == ["a", "b"]
+    assert scores == score_nodes(docs, now=_NOW)
+
+
+def test_save_result_does_not_overwrite_a_same_second_save_of_the_same_question(tmp_path):
+    """Regression: the filename is timestamped to the second, so ten scripted
+    saves of one question used to collapse into one file — and the work-memory
+    scores M6 ranks on were simply not there."""
+    memory = tmp_path / "memory"
+    for i in range(10):
+        save_query_result("how does workflow execution work", f"answer {i}", memory,
+                          source_nodes=["Node"],
+                          outcome="useful" if i % 2 else "dead_end")
+    assert len(list(memory.glob("*.md"))) == 10
+    docs = load_memory_docs(memory)
+    assert len(docs) == 10
+    counts = aggregate_lessons(docs, now=_NOW)["counts"]
+    assert counts["useful"] == 5 and counts["dead_end"] == 5

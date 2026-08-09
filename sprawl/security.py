@@ -443,6 +443,185 @@ def sanitize_label(text: str | None) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Secret redaction (deterministic, no LLM) — PRD M6 "AVOID: capturing secrets"
+# ---------------------------------------------------------------------------
+#
+# `sprawl capture` files whatever an agent session left behind — a commit
+# message, a scratch note — into sprawl-out/memory/, where it is committed,
+# shared and later fed back into answers. Anything that reaches disk through
+# that path has to be scrubbed first, and scrubbed *deterministically*: the
+# capture path is on the no-LLM side of the PRD's hard rule, so this is regexes
+# and nothing else.
+#
+# Two layers, in this order:
+#
+#   1. **Shaped credentials** — provider tokens whose format is a fingerprint
+#      (`ghp_…`, `sk-ant-…`, `AKIA…`, a PEM block, a JWT). These are matched on
+#      their own, without needing a nearby keyword, because a token pasted into
+#      prose carries no keyword at all.
+#   2. **Keyword assignments** — `api_key = …`, `password: …`. Here the value
+#      has no shape, so the *key* is the signal and a value test decides whether
+#      it looks like a credential rather than like prose or an identifier. The
+#      key survives redaction (`api_key = [REDACTED:secret]`), because knowing
+#      that a key was configured is context worth keeping; its value is not.
+#
+# Over-redaction is the safe direction and is chosen deliberately where the two
+# trade off — but not blindly: `token = compute_next_token` (a real line in a
+# tokeniser) must not turn into noise, so the value test requires a credential
+# shape (mixed alphanumerics, or length, or base64 padding) and not merely a
+# suggestive variable name.
+
+#: Replacement marker. Kept greppable and kind-tagged so a reader of a captured
+#: note can tell *what* was removed without recovering it.
+_REDACTION_FORMAT = "[REDACTED:{kind}]"
+
+_PLACEHOLDER_VALUES = frozenset({
+    "changeme", "password", "secret", "example", "redacted", "your_api_key",
+    "yourapikey", "xxxxxxxx", "none", "null", "true", "false", "todo",
+})
+
+
+def _looks_like_secret(value: str) -> bool:
+    """Whether an assignment's value has the shape of a credential.
+
+    The keyword rules fire on the *name* (``token``, ``secret``, ``password``),
+    which is common in ordinary source and prose, so the value has to carry the
+    evidence. A credential is long and mixes character classes; a variable name
+    or an English word does not. Known placeholder values are redacted anyway —
+    they cost nothing and a "placeholder" that turns out to be real is exactly
+    the failure this function exists to prevent.
+    """
+    if len(value) < 8:
+        return False
+    if value.lower().strip("<>[]{}\"'") in _PLACEHOLDER_VALUES:
+        return True
+    has_digit = any(c.isdigit() for c in value)
+    has_alpha = any(c.isalpha() for c in value)
+    return (has_digit and has_alpha) or len(value) >= 20 or any(c in "+/=" for c in value)
+
+
+def _whole(kind: str):
+    """Replace the entire match — the match *is* the credential."""
+    def _repl(match: "re.Match[str]") -> str:
+        return _REDACTION_FORMAT.format(kind=kind)
+    return _repl
+
+
+def _keep_group(kind: str, *groups: int):
+    """Replace only the tail, keeping the named groups (a prefix/suffix frame).
+
+    Used where the surrounding text is meaningful and must survive: the word
+    ``Bearer``, the ``user:`` half of a URL credential, the quoting around an
+    assignment's value.
+    """
+    def _repl(match: "re.Match[str]") -> str:
+        head = "".join(match.group(g) or "" for g in groups if g > 0)
+        tail = "".join(match.group(-g) or "" for g in groups if g < 0)
+        return f"{head}{_REDACTION_FORMAT.format(kind=kind)}{tail}"
+    return _repl
+
+
+def _assignment(kind: str):
+    """Keyword-assignment rule: keep ``key = `` and the quotes, drop the value.
+
+    Skips values that do not look like credentials, so ordinary code and prose
+    that happens to use the word "token" survives intact.
+    """
+    def _repl(match: "re.Match[str]") -> str:
+        value = match.group(3)
+        if not _looks_like_secret(value):
+            return match.group(0)
+        quote = match.group(2) or ""
+        return f"{match.group(1)}{quote}{_REDACTION_FORMAT.format(kind=kind)}{quote}"
+    return _repl
+
+
+#: ``(kind, pattern, replacement)``, applied in order. Specific provider shapes
+#: run before the generic keyword rule so a matched token is labelled with what
+#: it actually is, which is the difference between "a secret leaked" and "an AWS
+#: key leaked" when someone reads the note later.
+_SECRET_RULES: list[tuple[str, "re.Pattern[str]", Any]] = [
+    # A PEM block, terminated or not: a note truncated mid-key must not ship the
+    # half that made it in, so the unterminated alternative swallows the rest.
+    ("private-key", re.compile(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+        r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*)"
+    ), _whole("private-key")),
+    ("jwt", re.compile(
+        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}"
+    ), _whole("jwt")),
+    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}\b"), _whole("github-token")),
+    ("github-token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), _whole("github-token")),
+    ("slack-token", re.compile(r"\bxox[abprse]-[A-Za-z0-9-]{10,}"), _whole("slack-token")),
+    ("stripe-key", re.compile(r"\b[srp]k_(?:live|test)_[A-Za-z0-9]{10,}\b"), _whole("stripe-key")),
+    # Covers OpenAI (`sk-`, `sk-proj-`) and Anthropic (`sk-ant-…`) alike.
+    ("api-key", re.compile(r"\bsk-(?:[A-Za-z0-9]+-)?[A-Za-z0-9_-]{20,}"), _whole("api-key")),
+    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"), _whole("google-api-key")),
+    ("aws-access-key-id", re.compile(
+        r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ABIA|ACCA)[0-9A-Z]{16}\b"
+    ), _whole("aws-access-key-id")),
+    ("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b"), _whole("npm-token")),
+    ("sendgrid-key", re.compile(
+        r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
+    ), _whole("sendgrid-key")),
+    ("bearer-token", re.compile(
+        r"\b([Bb]earer\s+)[A-Za-z0-9._~+/=-]{16,}"
+    ), _keep_group("bearer-token", 1)),
+    ("basic-auth", re.compile(
+        r"\b([Bb]asic\s+)[A-Za-z0-9+/=]{16,}"
+    ), _keep_group("basic-auth", 1)),
+    # `postgres://user:hunter2@host` — the host is context, the password is not.
+    ("url-credentials", re.compile(
+        r"([a-zA-Z][a-zA-Z0-9+.\-]*://[^\s:/@]+:)[^\s/@]{3,}(@)"
+    ), _keep_group("url-credentials", 1, -2)),
+    ("secret", re.compile(
+        r"(?i)((?:api[_-]?key|apikey|secret[_-]?key|client[_-]?secret|secret|"
+        r"access[_-]?token|refresh[_-]?token|auth[_-]?token|token|"
+        r"password|passwd|pwd|credentials?)\s*[:=]{1,2}\s*)"
+        r"([\"']?)([A-Za-z0-9_\-./+=~]{8,})\2"
+    ), _assignment("secret")),
+]
+
+
+def _redact(text: str) -> tuple[str, list[str]]:
+    """Apply every rule in order; return the scrubbed text and the kinds hit."""
+    kinds: list[str] = []
+    for kind, pattern, repl in _SECRET_RULES:
+        text, count = pattern.subn(repl, text)
+        if count and kind not in kinds:
+            # subn counts *matches*, and the assignment rule can match without
+            # replacing, so confirm the marker actually landed before claiming a
+            # redaction happened.
+            if _REDACTION_FORMAT.format(kind=kind) in text:
+                kinds.append(kind)
+    return text, kinds
+
+
+def redact_secrets(text: str | None) -> str:
+    """Return *text* with anything that looks like a credential replaced.
+
+    Deterministic and idempotent: the replacement markers match no rule, so
+    redacting twice is the same as redacting once. Use this on every piece of
+    free text captured from outside the graph before it reaches disk.
+    """
+    if not text:
+        return ""
+    return _redact(str(text))[0]
+
+
+def find_secrets(text: str | None) -> list[str]:
+    """The kinds of credential :func:`redact_secrets` would remove, in rule order.
+
+    Reporting only — the caller still has to redact. Kept separate so a capture
+    can *say* "3 secrets removed" without the reporting path re-deriving the
+    rules or, worse, logging the secret it found.
+    """
+    if not text:
+        return []
+    return _redact(str(text))[1]
+
+
+# ---------------------------------------------------------------------------
 # Metadata sanitisation (recursive, bounded, HTML-safe)
 # ---------------------------------------------------------------------------
 

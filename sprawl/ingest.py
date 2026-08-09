@@ -299,7 +299,19 @@ def save_query_result(
 
     now = datetime.now(timezone.utc)
     slug = re.sub(r"[^\w]", "_", question.lower())[:50].strip("_")
-    filename = f"query_{now.strftime('%Y%m%d_%H%M%S')}_{slug}.md"
+    # The name is timestamped to the second, so saving several outcomes for the
+    # SAME question inside one second collided and each write silently replaced
+    # the last — the exact shape of a scripted feedback session ("ask, mark it,
+    # ask again") and of M6's own acceptance run, where ten saved results
+    # collapsed into one file and the work-memory scores they were supposed to
+    # feed simply were not there. Disambiguate with a counter, the same way
+    # `ingest()` above already does for fetched URLs.
+    stem = f"query_{now.strftime('%Y%m%d_%H%M%S')}_{slug}"
+    filename = f"{stem}.md"
+    counter = 1
+    while (memory_dir / filename).exists():
+        filename = f"{stem}_{counter}.md"
+        counter += 1
 
     frontmatter_lines = [
         "---",
