@@ -57,6 +57,20 @@ sprawl-out/
 
 ---
 
+## Documentation
+
+Full project documentation lives in /docs and is written for both humans and AI coding agents.
+
+Start here: [docs/overview.md](docs/overview.md)
+
+The overview contains the project's tech stack, architecture decisions, directory map of all doc files, and a glossary of domain terms. All other doc files are linked from there.
+
+To UPDATE the docs after a change, read docs/maintenance.md.
+
+AI agents (Claude Code, Gemini CLI, Codex, Cursor, etc.) should read docs/overview.md before making any changes to this codebase.
+
+---
+
 ## See it in action
 
 <p align="center">
