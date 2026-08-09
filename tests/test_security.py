@@ -557,3 +557,57 @@ def test_redact_finds_every_kind_in_one_blob():
     out = redact_secrets(blob)
     for _kind, secret in _SECRET_CASES:
         assert secret not in out
+
+
+# --- regressions from the M6 independent verification (defect D1) -----------
+#
+# Six credential shapes reached sprawl-out/memory/ unredacted in the first
+# implementation. Each is pinned here by the exact shape that leaked.
+
+@pytest.mark.parametrize("text,leaked", [
+    # Quoted keys: a pasted JSON response is the likeliest way a credential
+    # enters a session note, and the keyword rule keyed on `word:` only.
+    ('{"client_secret": "abc123DEF456ghi789JKL"}', "abc123DEF456ghi789JKL"),
+    ('{"password": "hunter2hunter2hunter2"}', "hunter2hunter2hunter2"),
+    # No word boundary exists between AWS_ and SECRET, so a \b-anchored keyword
+    # could never match — the ID was scrubbed and the secret half survived.
+    ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+     "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+    ("DJANGO_SECRET_KEY=django-insecure-9f8e7d6c5b4a3928", "9f8e7d6c5b4a3928"),
+    # Shapes with no rule at all.
+    ("runner registered with glpat-AbCdEfGhIjKlMnOpQrSt", "glpat-AbCdEfGhIjKlMnOpQrSt"),
+    ("pypi-AgEIcHlwaS5vcmcCJDAwMDAwMDAwLTAwMDAtMDAwMC0wMDAw", "AgEIcHlwaS5vcmc"),
+    ("AccountKey=Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=;EndpointSuffix=core",
+     "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MDEyMzQ1Njc4OTA="),
+    # Alternative assignment spellings and the subscripted form.
+    ('password => "S3cretP@ssw0rd!!"', "S3cretP@ssw0rd!!"),
+    ("api key : hunter2hunter2hunter2", "hunter2hunter2hunter2"),
+    ("creds: abc123def456ghi789", "abc123def456ghi789"),
+    ("config['api_key'] = 'AAAA1111BBBB2222'", "AAAA1111BBBB2222"),
+    ("X-Api-Key: abcd1234efgh5678ijkl", "abcd1234efgh5678ijkl"),
+    # A Sentry DSN has no password half, so the url-credentials rule was blind.
+    ("https://a1b2c3d4e5f6a7b8c9d0e1f2@o12345.ingest.sentry.io/2",
+     "a1b2c3d4e5f6a7b8c9d0e1f2"),
+])
+def test_redact_closes_the_shapes_that_leaked(text, leaked):
+    out = redact_secrets(text)
+    assert leaked not in out
+    assert "[REDACTED:" in out
+
+
+@pytest.mark.parametrize("text", [
+    # The precision half of the same fix. The key is matched as
+    # <anything><secret word> anchored at the END, so a name that merely
+    # contains the word is not an assignment of a credential.
+    "tokenizer = build_tokenizer(vocab)",
+    "access_token_expiry_seconds = 3600",
+    "author = jsmith2024xyz",
+    "SELECT user_id, password_reset_token FROM users",
+    "secret = load_from(Path('config/secrets.yaml'))",
+    "Constraint: the credentials must never be written to sprawl-out/memory/",
+    "Decided: keep the secret sauce in one module",
+    "Asked: how does the token budget work",
+    "commit 65583adf1a2b3c4d5e6f70819293a4b5c6d7e8f9",
+])
+def test_widened_rules_did_not_start_eating_ordinary_text(text):
+    assert redact_secrets(text) == text

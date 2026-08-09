@@ -536,6 +536,38 @@ def _assignment(kind: str):
     return _repl
 
 
+#: Words that make the thing on the left of a ``:`` / ``=`` / ``=>`` a credential
+#: name. The key is matched as ``<anything><one of these>`` and is **anchored at
+#: the end**, which is what separates a credential from a variable that merely
+#: contains the word:
+#:
+#:   ``AWS_SECRET_ACCESS_KEY=…``  -> prefix ``AWS_SECRET_`` + ``ACCESS_KEY``  ✓
+#:   ``DJANGO_SECRET_KEY=…``      -> prefix ``DJANGO_``     + ``SECRET_KEY``  ✓
+#:   ``tokenizer = build_gpt2``   -> ends in ``izer``, not ``token``          ✗
+#:   ``access_token_expiry = 30`` -> ends in ``expiry``, not ``token``        ✗
+#:
+#: The unanchored version of this rule was the first thing written and it was
+#: wrong in both directions at once: it missed ``AWS_SECRET_ACCESS_KEY`` (no
+#: word boundary exists between ``AWS_`` and ``SECRET``, so a ``\b``-anchored
+#: keyword can never match inside a screaming-snake-case name) while flagging
+#: ``tokenizer``.
+#: A single space is allowed where a separator goes, so the prose spelling
+#: ("api key: …", "secret key = …") is caught alongside the identifier one.
+_SECRET_KEY_WORD = (
+    r"(?:api[ _-]?keys?|apikeys?|access[ _-]?keys?|secret[ _-]?keys?|"
+    r"signing[ _-]?keys?|session[ _-]?keys?|account[ _-]?keys?|"
+    r"private[ _-]?keys?|client[ _-]?secrets?|secrets?|tokens?|passwords?|"
+    r"passwd|pwd|passphrases?|credentials?|creds|connection[ _-]?strings?|"
+    r"oauth|dsn)"
+)
+
+#: Value charset. Deliberately excludes brackets and whitespace so a call
+#: expression (``token = compute_next_token(stream)``) is read as the bare
+#: identifier and then rejected by :func:`_looks_like_secret`, and includes the
+#: punctuation real passwords use (``S3cret P@ssw0rd!!``) and base64 padding.
+_SECRET_VALUE = r"[A-Za-z0-9_\-./+=~!@#$%^&*?]{8,}"
+
+
 #: ``(kind, pattern, replacement)``, applied in order. Specific provider shapes
 #: run before the generic keyword rule so a matched token is labelled with what
 #: it actually is, which is the difference between "a secret leaked" and "an AWS
@@ -561,6 +593,8 @@ _SECRET_RULES: list[tuple[str, "re.Pattern[str]", Any]] = [
         r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ABIA|ACCA)[0-9A-Z]{16}\b"
     ), _whole("aws-access-key-id")),
     ("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b"), _whole("npm-token")),
+    ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_-]{16,}"), _whole("gitlab-token")),
+    ("pypi-token", re.compile(r"\bpypi-[A-Za-z0-9_-]{16,}"), _whole("pypi-token")),
     ("sendgrid-key", re.compile(
         r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
     ), _whole("sendgrid-key")),
@@ -574,11 +608,24 @@ _SECRET_RULES: list[tuple[str, "re.Pattern[str]", Any]] = [
     ("url-credentials", re.compile(
         r"([a-zA-Z][a-zA-Z0-9+.\-]*://[^\s:/@]+:)[^\s/@]{3,}(@)"
     ), _keep_group("url-credentials", 1, -2)),
+    # A single opaque credential in the userinfo position and no password half —
+    # a Sentry DSN (`https://<key>@o1.ingest.sentry.io/2`) is the common shape,
+    # and the rule above cannot see it because there is no colon to key on.
+    ("url-token", re.compile(
+        r"([a-zA-Z][a-zA-Z0-9+.\-]*://)[A-Za-z0-9]{16,}(@)"
+    ), _keep_group("url-token", 1, -2)),
+    # The generic keyword rule, last: anything the shaped rules recognised has
+    # already been replaced and labelled with what it actually was. Handles the
+    # quoted-key forms too (`"client_secret": "…"` in a pasted JSON response is
+    # the single most likely way a credential enters a session note) and the
+    # `=>` / `:=` assignment spellings.
     ("secret", re.compile(
-        r"(?i)((?:api[_-]?key|apikey|secret[_-]?key|client[_-]?secret|secret|"
-        r"access[_-]?token|refresh[_-]?token|auth[_-]?token|token|"
-        r"password|passwd|pwd|credentials?)\s*[:=]{1,2}\s*)"
-        r"([\"']?)([A-Za-z0-9_\-./+=~]{8,})\2"
+        # The trailing `]`/`)` covers the subscripted form, which is how a
+        # credential is most often assigned in real code:
+        # `config["api_key"] = "…"`, `os.environ.get("TOKEN") or "…"`.
+        r"(?i)([\"'`]?[A-Za-z0-9_.\-]*" + _SECRET_KEY_WORD + r"[\"'`]?[\]\)]?"
+        r"\s*(?:=>|:=|[:=]{1,2})\s*)"
+        r"([\"'`]?)(" + _SECRET_VALUE + r")\2"
     ), _assignment("secret")),
 ]
 

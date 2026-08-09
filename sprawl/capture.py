@@ -288,6 +288,26 @@ def merge_context(*contexts: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _session_consumed(session: dict[str, Any], merged: dict[str, Any]) -> bool:
+    """Did anything from the session note actually survive into the merged context?
+
+    The outbox is emptied after a capture so the next commit does not re-file
+    it, and "it was non-empty" is *not* a safe test for that. When explicit
+    ``--asked``/``--decided`` arguments are passed, :func:`merge_context` gives
+    them precedence and the session note's own fields are dropped — deleting the
+    file at that point would silently destroy session context that was never
+    written down anywhere else. So the delete is conditional on at least one of
+    the note's fields reaching the note that was written.
+    """
+    if not session:
+        return False
+    for key in ("asked", "decided"):
+        value = str(session.get(key) or "").strip()
+        if value and str(merged.get(key) or "").strip() == value:
+            return True
+    return bool(set(session.get("constraints") or []) & set(merged.get("constraints") or []))
+
+
 def has_context(context: dict[str, Any]) -> bool:
     """Whether there is anything worth filing.
 
@@ -602,7 +622,8 @@ def capture_commit(
         "constraints": list(constraints or []),
     }
     commit_ctx = parse_commit_message(message)
-    context = merge_context(explicit, parse_context(session_text), commit_ctx)
+    session_ctx = parse_context(session_text)
+    context = merge_context(explicit, session_ctx, commit_ctx)
 
     if require_context and not has_context(context):
         return CaptureResult(skipped="no session context (no session note, no intent trailers)")
@@ -622,9 +643,10 @@ def capture_commit(
     path.write_text(note, encoding="utf-8")
 
     # Empty the outbox only after the note is safely on disk, and only when the
-    # note actually consumed it — otherwise a skipped capture would silently
-    # discard the context the next commit was going to file.
-    if session_text and not keep_session_file:
+    # note actually consumed it — otherwise a skipped capture, or one whose
+    # explicit arguments overrode the note, would silently discard context the
+    # next commit was going to file.
+    if session_text and not keep_session_file and _session_consumed(session_ctx, context):
         try:
             session_path.unlink()
         except OSError:
@@ -640,16 +662,23 @@ def write_session_note(out_dir: Path | str, text: str, *, append: bool = True) -
     """Append *text* to the session outbox (what `sprawl capture --note` writes).
 
     Appending is the default because a session accumulates: an agent records a
-    decision when it makes one, not all of them at the end. The outbox is *not*
-    redacted here — redaction happens at the boundary that writes the durable,
-    committed artifact, so there is exactly one place to audit it — but it is
-    size-capped, since an unbounded append loop would otherwise be a way to fill
-    a disk.
+    decision when it makes one, not all of them at the end.
+
+    **Redacted on the way in, and redacted again on the way out.** The first
+    version of this deliberately left the outbox raw, on the reasoning that
+    redaction belongs at the one boundary that writes the durable artifact.
+    Independent verification killed that: the outbox is a real file inside the
+    output directory and it survives between the note and the next commit, so a
+    `git add -A` in a repository that tracks its ``sprawl-out/`` commits the raw
+    secret to history before the capture that would have scrubbed it ever runs.
+    A file on disk with a live credential in it is a leak whatever the intended
+    lifetime was. :func:`sprawl.security.redact_secrets` is idempotent, so
+    scrubbing at both ends costs nothing and removes the window entirely.
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     path = out / SESSION_FILE_NAME
-    body = str(text or "").rstrip() + "\n"
+    body = redact_secrets(str(text or "")).rstrip() + "\n"
     if append and path.is_file():
         existing = read_session_file(path)
         if len(existing) + len(body) > MAX_SESSION_BYTES:

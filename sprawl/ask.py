@@ -696,6 +696,16 @@ def _learning_entry(
     citations verbatim for exactly this reason, so the resolution has to happen
     here, where both forms are in hand. Indexing on ids alone silently ignores
     the common case - the same bug ``reflect._load_known_nodes`` documents.
+
+    **Known amplification, accepted.** A label is not unique: this repository's
+    own graph has 195 nodes labelled ``Path``, so one entry recorded under a
+    common label moves every homonym at once. Verified and left in, for two
+    reasons - an id-only lookup would ignore the majority of real citations
+    (which is the larger error), and the effect is bounded by
+    :data:`LEARNING_WEIGHT` regardless of how many nodes it touches. An agent
+    that cites by id gets the precise behaviour; one that cites a bare common
+    label gets a blunt one, which is a fair reflection of how much information
+    the citation carried.
     """
     if not learning:
         return None
@@ -1973,6 +1983,18 @@ def memory_scores_for_graph(graph_path: str | Path) -> dict[str, dict[str, Any]]
     carries only nodes with positive history (``build_learning_overlay`` leaves
     dead ends out on purpose), so ranking from it could promote but never demote
     - which is half a feedback loop and the wrong half.
+
+    **The signal is per-node and question-agnostic**, which is what the PRD
+    specifies ("reflect's time-decayed useful/dead_end/corrected *node* scores")
+    and which has a real cost worth naming: ``reflect`` keys dead ends by
+    question, this does not, so marking a file unhelpful for one question damps
+    it for every question. That is defensible - "this source did not answer what
+    it looked like it would answer" usually generalises - and it is bounded to
+    at worst a 0.4x multiplier, so a node that is genuinely the best textual
+    match for a different question still wins. Making the signal question-scoped
+    (nearest-neighbour over the recorded questions rather than a flat sum) is
+    the obvious next iteration and needs a corpus of real saved results to tune
+    against, which does not exist yet.
 
     Best-effort: no memory directory, an unreadable one, or a repository that
     has never saved a result all yield ``{}``, and the ranking is unchanged.

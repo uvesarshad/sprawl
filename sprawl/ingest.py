@@ -7,7 +7,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sprawl.security import safe_fetch, safe_fetch_text, validate_url
+from sprawl.security import redact_secrets, safe_fetch, safe_fetch_text, validate_url
 
 
 def _yaml_str(s: str) -> str:
@@ -293,6 +293,19 @@ def save_query_result(
     """
     if outcome is not None and outcome not in OUTCOMES:
         raise ValueError(f"outcome must be one of {OUTCOMES}, got {outcome!r}")
+
+    # Redact before anything is written. `sprawl capture` (M6 T6.2) scrubs what
+    # it files into memory/, but this function writes to the SAME directory and
+    # was left open: a question or an answer pasted from a terminal is exactly
+    # where an API key ends up, and these docs are committed, shared, and read
+    # back into `ask`'s ranking. Same deterministic pass, no LLM, applied to
+    # every free-text field the caller supplies.
+    question = redact_secrets(question)
+    answer = redact_secrets(answer)
+    if correction is not None:
+        correction = redact_secrets(correction)
+    if source_nodes:
+        source_nodes = [redact_secrets(n) for n in source_nodes]
 
     memory_dir = Path(memory_dir)
     memory_dir.mkdir(parents=True, exist_ok=True)

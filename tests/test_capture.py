@@ -534,3 +534,75 @@ def test_installed_post_commit_hook_carries_the_capture_step():
 
     assert "from sprawl.capture import capture_commit" in _HOOK_SCRIPT
     assert "capture_on" in _HOOK_SCRIPT or "_capture_on" in _HOOK_SCRIPT
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# regressions from the M6 independent verification
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_session_outbox_is_redacted_on_write(tmp_path):
+    """Defect D2: the outbox held raw secrets between `--note` and the commit,
+    and a `git add -A` in a repo that tracks sprawl-out/ committed them."""
+    out = tmp_path / "sprawl-out"
+    path = cap.write_session_note(
+        out, f"Decided: pushed with {FAKE_GITHUB_TOKEN} and api_key = \"{FAKE_PASSWORD}\"")
+    written = path.read_text(encoding="utf-8")
+    assert FAKE_GITHUB_TOKEN not in written
+    assert FAKE_PASSWORD not in written
+    assert "[REDACTED:" in written
+
+
+def test_explicit_arguments_do_not_silently_destroy_the_session_note(tmp_path):
+    """Defect D3: the outbox was emptied whenever it was non-empty, even when
+    `merge_context` had just dropped everything in it in favour of --asked /
+    --decided — unrecoverable loss of context written down nowhere else."""
+    out = tmp_path / "sprawl-out"
+    out.mkdir()
+    session = out / cap.SESSION_FILE_NAME
+    session.write_text("## Asked\nthe session question\n\n## Decided\nthe session decision\n",
+                       encoding="utf-8")
+    result = cap.capture_commit(
+        root=tmp_path, out_dir=out, commit_sha="9" * 40, commit_message="x\n",
+        changed_files=[], now=_NOW,
+        asked="an explicit question", decided="an explicit decision",
+    )
+    assert result.path is not None
+    assert "an explicit question" in result.path.read_text(encoding="utf-8")
+    # The note's own words reached nothing, so the note survives for next time.
+    assert session.exists()
+    assert "the session decision" in session.read_text(encoding="utf-8")
+
+
+def test_the_outbox_is_still_consumed_when_it_did_reach_the_note(tmp_path):
+    out = tmp_path / "sprawl-out"
+    out.mkdir()
+    session = out / cap.SESSION_FILE_NAME
+    session.write_text("## Constraints\n- one that survives the merge\n", encoding="utf-8")
+    result = cap.capture_commit(
+        root=tmp_path, out_dir=out, commit_sha="8" * 40, commit_message="x\n",
+        changed_files=[], now=_NOW, asked="explicit", decided="explicit",
+    )
+    assert "one that survives the merge" in result.path.read_text(encoding="utf-8")
+    assert not session.exists()
+
+
+def test_save_result_redacts_too(tmp_path):
+    """Defect D6: `save-result` writes to the same memory/ directory `capture`
+    hardened, and was left writing free text through unscrubbed."""
+    from sprawl.ingest import save_query_result
+
+    path = save_query_result(
+        f"did the key {FAKE_GITHUB_TOKEN} work",
+        f"no; rotated to api_key = \"{FAKE_PASSWORD}\"",
+        tmp_path / "memory",
+        source_nodes=["Node"], outcome="corrected",
+        correction=f"use {FAKE_ANTHROPIC_KEY} instead",
+    )
+    written = path.read_text(encoding="utf-8")
+    for secret in (FAKE_GITHUB_TOKEN, FAKE_PASSWORD, FAKE_ANTHROPIC_KEY):
+        assert secret not in written
+    # Still a valid memory doc afterwards.
+    parsed = parse_memory_doc(written)
+    assert parsed["outcome"] == "corrected"
+    assert parsed["source_nodes"] == ["Node"]
