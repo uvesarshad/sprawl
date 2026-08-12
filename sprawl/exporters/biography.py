@@ -61,12 +61,12 @@ import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import networkx as nx
 
-from sprawl.excavate import _run_git
+from sprawl.excavate import _run_git, is_scar_commit
 
 # --------------------------------------------------------------------------
 # Tuning
@@ -74,9 +74,19 @@ from sprawl.excavate import _run_git
 
 #: How many nodes the "most scarred" section shows. PRD says top-10.
 MAX_SCARRED_NODES = 10
-#: Incident narratives rendered per scarred node. More than this and the
+#: Incident narratives shown *open* per scarred node. More than this and the
 #: section stops being a story and becomes a bug tracker.
 MAX_STORIES_PER_NODE = 4
+#: Incident narratives *kept* per scarred node. Everything past
+#: :data:`MAX_STORIES_PER_NODE` renders behind a ``<details>`` expander (HTML)
+#: or an indented "more incidents" block (Markdown), so the page can stop
+#: advertising "42 scar commits" while showing four of them and saying nothing
+#: about the rest. The visible default stays conservative on purpose.
+MAX_STORIES_COLLAPSED = 14
+#: Commit subjects surfaced per era behind its "what was actually being
+#: committed" expander. ``Era.sample_subjects`` holds up to
+#: :data:`ERA_SAMPLE_COMMITS`; this is how many of them reach a reader.
+MAX_ERA_SUBJECTS = 10
 #: Entries in "oldest surviving code".
 MAX_OLDEST = 8
 #: Entries in the graveyard, per kind.
@@ -104,9 +114,17 @@ MINIMAP_PADDING = 24
 #: Capping to the biggest regions restores the shape while keeping every disc a
 #: real, hoverable community.
 MINIMAP_MAX_TILES = 140
+#: Tiles a phone keeps. The same markup ships every tile; the mobile
+#: breakpoint hides everything ranked past this via ``data-thin``, because a
+#: 358 px map holding 140 discs and 667 edges is unreadable (A5).
+MINIMAP_MOBILE_TILES = 44
 #: Longest single scar/gotcha/why string rendered. Excavated text is already
 #: capped by distill.py; this is the second belt.
 MAX_TEXT_CHARS = 1200
+#: Buckets in the hero commit-activity chart. The bucket *width* is chosen from
+#: the repo's own span so this ceiling holds for a two-week repo and a
+#: fifteen-year one alike — see :func:`build_activity`.
+ACTIVITY_MAX_BUCKETS = 96
 
 #: Paths that are never interesting biography subjects even when they have the
 #: deepest history in the repo — vendored code, lockfiles, minified bundles.
@@ -212,7 +230,16 @@ def _clean(value: object, limit: int = MAX_TEXT_CHARS) -> str:
     text = text.replace(" ", " ").replace(" ", " ")
     text = text.strip()
     if len(text) > limit:
-        text = text[: limit - 1].rstrip() + "…"
+        # Break on the last word boundary rather than mid-word. "differing
+        # between mac…" reads as a bug in a launch artifact; "differing
+        # between…" reads as a cut. Only back up when a space is reasonably
+        # close to the limit, so a 1200-character run of one token still
+        # truncates rather than vanishing.
+        cut = text[: limit - 1]
+        space = cut.rfind(" ")
+        if space >= int(limit * 0.6):
+            cut = cut[:space]
+        text = cut.rstrip(" ,;:-—") + "…"
     return text
 
 
@@ -242,6 +269,37 @@ def _md_esc(value: object, limit: int = MAX_TEXT_CHARS) -> str:
     text = _clean(value, limit)
     text = _MD_SPECIAL.sub(r"\\\1", text)
     return " ".join(text.split())
+
+
+def _md_code(value: object, limit: int = 300) -> str:
+    """The markdown *code span* boundary: a fenced span, never backslashed.
+
+    :func:`_md_esc` is correct for running prose and actively wrong inside
+    backticks: CommonMark treats a backslash in a code span as a literal
+    character, so ``tests/test_extract.py`` came out as
+    ``tests/test\\_extract.py`` — measured at 48 of 137 code spans corrupted in
+    this repo's own biography. The only character a code span can be escaped
+    *from* is the backtick itself, and the fix for that is a longer fence, not
+    a backslash.
+    """
+    text = _clean(value, limit)
+    if not text:
+        return "``"
+    if "<" in text or ">" in text:
+        # Every call site is a path, a directory or a sha, and none of those
+        # legitimately contains an angle bracket — so a value that does is
+        # hostile input, not code. A CommonMark code span would render it
+        # inertly, but this module's markdown boundary has always guaranteed
+        # that *no* unescaped `<` reaches the output (two shipped XSS
+        # regressions bought that rule), and a rare corrupted-looking path is
+        # a cheaper failure than an exception to it.
+        return _md_esc(text, limit)
+    # A run of N backticks inside needs a fence of N+1 to survive, plus the
+    # padding spaces CommonMark strips back off.
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if longest else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
 
 
 # --------------------------------------------------------------------------
@@ -390,6 +448,48 @@ class MiniMap:
     tile_count: int = 0
     heat_enabled: bool = False
     note: str = ""
+    #: ``{source_file: tile ordinal}`` — the join that lets a scarred card in
+    #: the prose light up its own region on the map. Ordinals (not community
+    #: ids) because they are what the emitted ``id="rg7"`` attributes use, and
+    #: an ordinal cannot smuggle anything into a DOM id.
+    regions: dict[str, int] = field(default_factory=dict)
+    #: ``[(ordinal, label, member_count)]`` for the largest tiles, in the same
+    #: order the SVG draws them. Feeds the visually-hidden region list that
+    #: gives assistive tech the 140 ``<title>``s ``role="img"`` prunes away.
+    region_labels: list[tuple[int, str, int]] = field(default_factory=list)
+
+
+@dataclass
+class Activity:
+    """Commit volume over the repo's whole life, bucketed for the hero chart.
+
+    Pure rendering over data :func:`read_history` already holds in memory — no
+    extra git process, no extra mining pass. ``scars`` counts the same buckets
+    through :func:`sprawl.excavate.is_scar_commit`, so the chart can show the
+    stretches when the project was bleeding next to the stretches when it was
+    building.
+    """
+
+    bucket_days: int = 7
+    commits: list[int] = field(default_factory=list)
+    scars: list[int] = field(default_factory=list)
+    #: ISO date (``YYYY-MM-DD``) of each bucket's first day.
+    labels: list[str] = field(default_factory=list)
+    start: str = ""
+    end: str = ""
+
+    @property
+    def peak(self) -> int:
+        return max(self.commits, default=0)
+
+    @property
+    def bucket_phrase(self) -> str:
+        days = self.bucket_days
+        if days == 7:
+            return "week"
+        if days % 7 == 0:
+            return f"{days // 7}-week"
+        return f"{days}-day"
 
 
 @dataclass
@@ -407,11 +507,17 @@ class Biography:
     graveyard: list[GraveEntry] = field(default_factory=list)
     load_bearing: LoadBearing | None = None
     eras: list[Era] = field(default_factory=list)
+    activity: Activity = field(default_factory=Activity)
     #: Per-section "why this is empty" strings, keyed by section id. Present
     #: means the section rendered nothing and should explain itself.
     gaps: dict[str, str] = field(default_factory=dict)
     generated_at: str = ""
     excavated: bool = False
+    #: Canonical ``https://host/owner/repo`` for the repo, when ``origin``
+    #: resolves to a forge this module knows how to build commit/PR URLs for.
+    #: Empty means every citation renders as today's plain text — see
+    #: :func:`normalise_remote` for why this is an allowlist and not a passthrough.
+    repo_url: str = ""
 
 
 # --------------------------------------------------------------------------
@@ -593,6 +699,126 @@ def read_history(repo_root: str | Path, *, with_paths: bool = True) -> list[Comm
     return commits
 
 
+def build_activity(
+    commits: list[Commit], *, max_buckets: int = ACTIVITY_MAX_BUCKETS
+) -> Activity:
+    """Commit volume (and fix/revert volume) over the whole history.
+
+    The bucket width is derived from the repo's own span rather than fixed at a
+    week: a fifteen-year project bucketed weekly is 780 columns of noise in a
+    900 px chart, and a two-week project bucketed monthly is one column. Widths
+    double from a week (7, 14, 28, 56, …) so every bucket is a whole number of
+    weeks and the axis label stays sayable.
+    """
+    dated = sorted(
+        ((c.when, c) for c in commits if c.when is not None),
+        key=lambda pair: pair[0],
+    )
+    if not dated:
+        return Activity()
+    first, last = dated[0][0], dated[-1][0]
+    span_days = max(1.0, (last - first).total_seconds() / 86400.0)
+    bucket = 7
+    while span_days / bucket > max_buckets:
+        bucket *= 2
+    count = int(span_days // bucket) + 1
+    commit_counts = [0] * count
+    scar_counts = [0] * count
+    for when, commit in dated:
+        index = int((when - first).total_seconds() / 86400.0 // bucket)
+        index = max(0, min(count - 1, index))
+        commit_counts[index] += 1
+        if is_scar_commit(f"{commit.subject}\n{commit.body}"):
+            scar_counts[index] += 1
+    labels = [
+        (first + timedelta(days=bucket * i)).strftime("%Y-%m-%d") for i in range(count)
+    ]
+    return Activity(
+        bucket_days=bucket,
+        commits=commit_counts,
+        scars=scar_counts,
+        labels=labels,
+        start=first.strftime("%Y-%m-%d"),
+        end=last.strftime("%Y-%m-%d"),
+    )
+
+
+#: Forges this module knows how to build a commit / pull-request URL for.
+#: ``{host: (commit path, pull path or None)}``.
+FORGE_HOSTS: dict[str, tuple[str, str | None]] = {
+    "github.com": ("/commit/", "/pull/"),
+    "gitlab.com": ("/-/commit/", "/-/merge_requests/"),
+    "codeberg.org": ("/commit/", "/pulls/"),
+    "bitbucket.org": ("/commits/", "/pull-requests/"),
+    "gitea.com": ("/commit/", "/pulls/"),
+}
+
+_REMOTE_RE = re.compile(
+    r"^(?:https?://(?:[^/@\s]+@)?|git://|ssh://(?:git@)?|git@)"
+    r"(?P<host>[A-Za-z0-9.\-]+)"
+    r"(?::\d+)?[:/]"
+    r"(?P<owner>[A-Za-z0-9._\-]+)/"
+    r"(?P<repo>[A-Za-z0-9._\-]+?)(?:\.git)?/?$"
+)
+
+
+def normalise_remote(url: object) -> str:
+    """``git@github.com:o/r.git`` -> ``https://github.com/o/r``, or ``""``.
+
+    An **allowlist**, deliberately, and it is the security boundary for the
+    whole citation-linking feature. ``origin`` is attacker-influenced input on
+    any repo a stranger hands you (``git clone`` a repo whose ``.git/config``
+    names a remote, or a submodule URL), and the output of this function is
+    interpolated into an ``href``. Anything that is not one of
+    :data:`FORGE_HOSTS` plus a ``owner/repo`` pair of ordinary path characters
+    returns the empty string, so ``javascript:``, ``data:``, a userinfo
+    smuggle and a host with a stray ``/`` all fall back to today's behaviour:
+    plain, unlinked citation text.
+    """
+    text = _clean(url, 400)
+    if not text or any(ch.isspace() for ch in text):
+        return ""
+    match = _REMOTE_RE.match(text)
+    if not match:
+        return ""
+    host = match.group("host").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host not in FORGE_HOSTS:
+        return ""
+    owner, repo = match.group("owner"), match.group("repo")
+    if not owner or not repo or owner in (".", "..") or repo in (".", ".."):
+        return ""
+    return f"https://{host}/{owner}/{repo}"
+
+
+def detect_repo_url(repo_root: str | Path) -> str:
+    """``origin``'s URL, normalised, or ``""`` when there isn't a usable one."""
+    result = _run_git(["remote", "get-url", "origin"], Path(repo_root), max_bytes=8192)
+    if not result.ok:
+        return ""
+    return normalise_remote(result.stdout.strip().splitlines()[0] if result.stdout.strip() else "")
+
+
+def _forge_paths(repo_url: str) -> tuple[str, str | None]:
+    host = repo_url.split("//", 1)[-1].split("/", 1)[0].lower()
+    return FORGE_HOSTS.get(host, ("/commit/", None))
+
+
+_BARE_SHA_RE = re.compile(r"\b([0-9a-f]{40})\b")
+
+
+def _shorten_shas(text: str) -> str:
+    """Cut any bare 40-hex run in prose down to the 9 chars citations use.
+
+    An excavated ``deprecated.replacement`` reaches the page verbatim, and one
+    on this repo reads "Replaced by sprawl. Since cb9704bcac0c8912a54ee…" — a
+    full object name inline in a sentence where every other citation on the
+    page is nine characters.
+    """
+    return _BARE_SHA_RE.sub(lambda m: m.group(1)[:9], text or "")
+
+
 def tracked_files(repo_root: str | Path) -> set[str]:
     """Paths git currently tracks — the "still in the tree" test."""
     result = _run_git(["ls-files"], Path(repo_root), max_bytes=HISTORY_MAX_BYTES)
@@ -753,8 +979,14 @@ def _citation_from_scar(scar: dict) -> Citation:
     )
 
 
-def _stories_for(data: dict, *, limit: int = MAX_STORIES_PER_NODE) -> list[ScarStory]:
-    """Node ``scars[]`` -> ranked, cited, de-duplicated narratives."""
+def _stories_for(data: dict, *, limit: int = MAX_STORIES_COLLAPSED) -> list[ScarStory]:
+    """Node ``scars[]`` -> ranked, cited, de-duplicated narratives.
+
+    The cap is the *kept* count, not the *shown* count: the renderers open the
+    first :data:`MAX_STORIES_PER_NODE` and put the tail behind an expander.
+    Ranking is untouched — this only stops the ranking's output being thrown
+    away at position five.
+    """
     stories: list[ScarStory] = []
     seen: set[str] = set()
     for scar in data.get("scars") or ():
@@ -1540,12 +1772,43 @@ def build_minimap(
     points = {t["id"]: project(t) for t in tiles}
     max_size = max((t["size"] for t in tiles), default=1.0) or 1.0
 
+    # source_file -> tile ordinal, so the prose can address a region. Built
+    # from the same node_community map the tiles came from, which is why it
+    # cannot disagree with what is drawn.
+    tile_ordinals = {
+        tile["id"]: index
+        for index, tile in enumerate(
+            sorted(tiles, key=lambda t: (-t["member_count"], t["id"]))
+        )
+    }
+    community_ordinal = {
+        tile["community"]: tile_ordinals[tile["id"]] for tile in tiles
+    }
+    regions: dict[str, int] = {}
+    for node_id, data in G.nodes(data=True):
+        source = str((data or {}).get("source_file") or "")
+        if not source or source in regions:
+            continue
+        ordinal = community_ordinal.get(node_community.get(node_id, 0))
+        if ordinal is not None:
+            regions[source] = ordinal
+
     parts = [
         f'<svg class="minimap" viewBox="0 0 {MINIMAP_SIZE} {MINIMAP_SIZE}" '
+        # role="img" stays: it prunes 140 circles out of the accessibility
+        # tree, which is the right call for a decorative thumbnail. The
+        # information those <title>s carried is not dropped — to_html() emits
+        # a visually-hidden region list built from `region_labels` below, so
+        # a screen reader gets the region names as text instead of as 140
+        # unreachable tooltips (A25).
         f'role="img" aria-label="Community map of the codebase" '
         f'xmlns="http://www.w3.org/2000/svg">',
-        f'<rect width="{MINIMAP_SIZE}" height="{MINIMAP_SIZE}" fill="#0f0f1a" rx="14"/>',
-        '<g stroke="#2a2a4e" stroke-linecap="round">',
+        # Presentation attributes stay as the no-CSS fallback (the SVG has to
+        # survive being copied out of the page); the classes let the document's
+        # light/dark/print palettes repaint them.
+        f'<rect width="{MINIMAP_SIZE}" height="{MINIMAP_SIZE}" class="mm-bg" '
+        f'fill="#0f0f1a" rx="14"/>',
+        '<g class="mm-edges" stroke="#2a2a4e" stroke-linecap="round">',
     ]
     max_weight = max((e.get("weight", 1) for e in tile_edges), default=1) or 1
     for edge in tile_edges:
@@ -1555,11 +1818,23 @@ def build_minimap(
             continue
         width = round(0.35 + 1.6 * math.sqrt(edge.get("weight", 1) / max_weight), 2)
         opacity = round(0.18 + 0.42 * (edge.get("weight", 1) / max_weight), 2)
+        # `data-thin` marks everything the phone breakpoint drops (A5): at
+        # 390 px this map is 358 px wide, and 140 discs with 667 edges at that
+        # size is confetti. Marking it here rather than emitting a second SVG
+        # keeps one copy of the geometry.
+        thin = (
+            ' data-thin="1"'
+            if max(
+                tile_ordinals.get(edge["source"], 0), tile_ordinals.get(edge["target"], 0)
+            )
+            >= MINIMAP_MOBILE_TILES
+            else ""
+        )
         parts.append(
             f'<line x1="{a[0]}" y1="{a[1]}" x2="{b[0]}" y2="{b[1]}" '
-            f'stroke-width="{width}" stroke-opacity="{opacity}"/>'
+            f'stroke-width="{width}" stroke-opacity="{opacity}"{thin}/>'
         )
-    parts.append("</g><g>")
+    parts.append('</g><g class="mm-tiles">')
     # Largest first so the small regions land on top and stay visible.
     for tile in sorted(tiles, key=lambda t: -t["size"]):
         cx, cy = points[tile["id"]]
@@ -1570,8 +1845,15 @@ def build_minimap(
         if heat_enabled:
             color = _blend_to_hot(color, tile.get("heat", 0.0))
         title = _esc(f"{tile['label']} — {tile['member_count']} nodes", 200)
+        # `rank` drives the mobile thinning (A5): the CSS hides ranks past ~44
+        # below 720 px so a phone gets a readable map from the same markup, and
+        # `id` is what the prose->map coupling addresses. Both are integers this
+        # function generated, so neither can carry anything into the DOM.
+        ordinal = tile_ordinals[tile["id"]]
+        thin = ' data-thin="1"' if ordinal >= MINIMAP_MOBILE_TILES else ""
         parts.append(
-            f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="{_esc(color, 16)}" '
+            f'<circle id="rg{ordinal}" data-r="{ordinal}"{thin} '
+            f'cx="{cx}" cy="{cy}" r="{radius}" fill="{_esc(color, 16)}" '
             f'fill-opacity="0.82" stroke="#0f0f1a" stroke-width="0.6">'
             f"<title>{title}</title></circle>"
         )
@@ -1582,11 +1864,21 @@ def build_minimap(
         notes.append("No scar/churn data on this graph, so nothing is shaded by heat.")
     if total_tiles > len(tiles):
         notes.append(f"Showing the {len(tiles)} largest of {total_tiles} regions.")
+    region_labels = [
+        (
+            tile_ordinals[tile["id"]],
+            _clean(tile["label"], 120),
+            int(tile["member_count"]),
+        )
+        for tile in sorted(tiles, key=lambda t: (-t["member_count"], t["id"]))
+    ]
     return MiniMap(
         svg="".join(parts),
         tile_count=len(tiles),
         heat_enabled=heat_enabled,
         note=" ".join(notes),
+        regions=regions,
+        region_labels=region_labels,
     )
 
 
@@ -1606,6 +1898,7 @@ def build_biography(
     backend: str | None = None,
     verbose: bool = True,
     now: datetime | None = None,
+    repo_url: str | None = None,
 ) -> Biography:
     """Assemble the whole document from an (ideally excavated) graph + its repo.
 
@@ -1659,7 +1952,12 @@ def build_biography(
         stats=stats,
         generated_at=reference.strftime("%Y-%m-%d"),
         excavated=stats.excavated_nodes > 0,
+        # An explicit argument wins (the CLI knows the URL it cloned from);
+        # otherwise ask git. Either way it crosses `normalise_remote`, so a
+        # hostile `origin` cannot reach an href — see that function.
+        repo_url=normalise_remote(repo_url) if repo_url else detect_repo_url(root),
     )
+    bio.activity = build_activity(commits)
 
     if not commits:
         bio.gaps["history"] = (
@@ -1713,99 +2011,386 @@ def build_biography(
 
 
 # --------------------------------------------------------------------------
-# HTML rendering
+# Styling
 # --------------------------------------------------------------------------
 
-_STYLES = """<style>
+#: Light-mode token values. Declared once and emitted twice — under
+#: ``prefers-color-scheme: light`` for readers whose system asks for it, and
+#: under ``[data-theme="light"]`` for ``--theme light``. Print reuses them too
+#: (A4): Chrome defaults "background graphics" off, so the dark palette prints
+#: as #e8e8f0 ink on white paper — about 1.1:1, i.e. blank.
+_LIGHT_TOKENS = """
+    --bg: #fbfbfd; --bg2: #f1f1f7; --panel: #ffffff; --panel2: #f5f5fa;
+    --line: #dcdce8; --line2: #e9e9f2; --ink: #14142a; --dim: #464660;
+    --faint: #5b5b78; --accent: #1f5c99; --accent-strong: #123f6d;
+    --hot: #a8262f; --hot-line: #e7c4c8; --warm: #7d5210; --warm-line: #e6d6b6;
+    --good: #2f6d33; --code-bg: #f2f2f8; --code-ink: #2b2b46;
+    --map-bg: #f4f4fa; --map-edge: #c9c9dd; --shadow: rgba(20, 20, 42, 0.08);
+"""
+
+_STYLES = (
+    """<style>
   :root {
-    --bg: #0f0f1a; --panel: #171726; --panel2: #1d1d31; --line: #2a2a4e;
-    --ink: #e8e8f0; --dim: #a0a0b8; --faint: #6b6b85; --accent: #4E79A7;
-    --hot: #ff3b30; --warm: #f0a04b; --good: #59A14F;
+    color-scheme: dark light;
+    --bg: #0f0f1a; --bg2: #0b0b14; --panel: #171726; --panel2: #1d1d31;
+    --line: #2a2a4e; --line2: #22223c; --ink: #e8e8f0; --dim: #aeaec6;
+    --faint: #9494b2; --accent: #8ab0da; --accent-strong: #b3cdea;
+    --hot: #ff8f86; --hot-line: #59243a; --warm: #f0a04b; --warm-line: #5a4520;
+    --good: #7bbf70; --code-bg: #0b0b14; --code-ink: #cfd6e4;
+    --map-bg: #0f0f1a; --map-edge: #2a2a4e; --shadow: rgba(0, 0, 0, 0.4);
+    /* Chart hues are held outside the theme swap on purpose: both were
+       validated for lightness band, chroma, CVD separation and contrast
+       against the dark *and* light surfaces, so re-picking them per theme
+       would only break a passing palette. */
+    --chart-a: #3e93d8; --chart-b: #e15759;
+    --measure: 68ch; --radius: 12px;
   }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {"""
+    + _LIGHT_TOKENS
+    + """}
+  }
+  :root[data-theme="light"] {"""
+    + _LIGHT_TOKENS
+    + """}
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-text-size-adjust: 100%; }
+  @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
   body {
     background: var(--bg); color: var(--ink); line-height: 1.65;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    font-size: 16px; padding: 0 20px 96px;
+    font-size: 16px; padding: 0 24px 96px;
   }
-  .wrap { max-width: 860px; margin: 0 auto; }
   code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  code { background: #0b0b14; border: 1px solid var(--line); border-radius: 4px;
-         padding: 1px 5px; font-size: 0.85em; color: #cfd6e4; word-break: break-word; }
-  a { color: var(--accent); }
-  header.hero { padding: 64px 0 40px; border-bottom: 1px solid var(--line); }
-  .kicker { text-transform: uppercase; letter-spacing: 0.18em; font-size: 11px;
+  code { background: var(--code-bg); border: 1px solid var(--line); border-radius: 4px;
+         padding: 1px 5px; font-size: 0.85em; color: var(--code-ink); word-break: break-word; }
+  a { color: var(--accent); text-underline-offset: 2px; }
+  a:hover { color: var(--accent-strong); }
+  :focus-visible { outline: 2px solid var(--warm); outline-offset: 3px; border-radius: 4px; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden;
+        clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+  .skip { position: fixed; left: 12px; top: -60px; z-index: 20; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px;
+          color: var(--ink); text-decoration: none; transition: top .12s ease; }
+  .skip:focus { top: 12px; }
+  #progress { position: fixed; inset: 0 auto auto 0; height: 3px; width: 0;
+              background: var(--warm); z-index: 15; }
+
+  /* ---- layout: prose column + sticky rail (A12) ---------------------- */
+  .shell { max-width: 1180px; margin: 0 auto; display: grid;
+           grid-template-columns: minmax(0, 1fr); column-gap: 48px; }
+  main { min-width: 0; }
+  @media (min-width: 1080px) {
+    .shell { grid-template-columns: minmax(0, 1fr) 288px; }
+    .hero, footer { grid-column: 1 / -1; }
+    main { grid-column: 1; grid-row: 2; }
+    .rail { grid-column: 2; grid-row: 2; }
+  }
+
+  /* ---- hero ---------------------------------------------------------- */
+  header.hero { padding: 56px 0 36px; border-bottom: 1px solid var(--line); }
+  .kicker { display: block; text-transform: uppercase; letter-spacing: 0.18em; font-size: 11.5px;
             color: var(--faint); margin-bottom: 14px; }
   h1 { font-size: 46px; line-height: 1.12; letter-spacing: -0.02em; font-weight: 700; }
-  h1 .sub { display: block; font-size: 17px; font-weight: 400; color: var(--dim);
-            letter-spacing: 0; margin-top: 14px; line-height: 1.5; }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr);
-           gap: 1px; background: var(--line); border: 1px solid var(--line);
-           border-radius: 10px; overflow: hidden; margin: 32px 0; }
-  .stat { background: var(--panel); padding: 14px 16px; }
+  p.sub { font-size: 17px; color: var(--dim); margin-top: 14px; max-width: var(--measure); }
+  ul.precis { list-style: none; margin: 26px 0 4px; display: grid; gap: 8px;
+              max-width: 80ch; }
+  ul.precis li { position: relative; padding-left: 20px; color: var(--dim);
+                 font-size: 15.5px; }
+  ul.precis li::before { content: "→"; position: absolute; left: 0; color: var(--warm); }
+  ul.precis li b { color: var(--ink); font-weight: 600; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+           background: var(--line); border: 1px solid var(--line);
+           border-radius: 10px; overflow: hidden; margin: 30px 0 4px; }
+  .stat { background: var(--panel); padding: 13px 15px; }
   .stat b { display: block; font-size: 22px; font-weight: 650; letter-spacing: -0.01em;
             white-space: nowrap; }
-  .stat span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.09em;
+  .stat span { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.08em;
                color: var(--faint); }
-  .map { margin: 8px 0 4px; }
+  .stat abbr { text-decoration: none; border-bottom: 1px dotted var(--line); cursor: help; }
+  .caption { color: var(--faint); font-size: 13px; margin-top: 10px;
+             max-width: var(--measure); }
+
+  /* ---- activity chart (F2) ------------------------------------------- */
+  figure.chart { margin: 30px 0 4px; position: relative; }
+  figure.chart svg { width: 100%; height: auto; display: block;
+                     background: var(--panel); border: 1px solid var(--line);
+                     border-radius: var(--radius); }
+  .chartsvg { color: var(--faint); }
+  .chart .grid { stroke: var(--line); stroke-width: 1; }
+  .chart .axis { fill: var(--faint); font-size: 11px;
+                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .chart .band { fill: var(--ink); fill-opacity: 0.035; cursor: pointer; }
+  .chart .band.alt { fill-opacity: 0.075; }
+  .chart .band.on, .chart .band:hover { fill: var(--warm); fill-opacity: 0.16; }
+  .chart .band:focus-visible { outline: 2px solid var(--warm); outline-offset: -2px; }
+  .chart .lull { fill: url(#lullhatch); }
+  .chart .rule { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 3 3;
+                 stroke-opacity: 0.7; }
+  .chart .eralabel { fill: var(--dim); font-size: 11px; font-weight: 600; }
+  .chart .fill-a { fill: var(--chart-a); fill-opacity: 0.22; }
+  .chart .line-a { fill: none; stroke: var(--chart-a); stroke-width: 2;
+                   stroke-linejoin: round; stroke-linecap: round; }
+  .chart .line-b { fill: none; stroke: var(--chart-b); stroke-width: 2;
+                   stroke-linejoin: round; stroke-linecap: round; }
+  .chart .cross { stroke: var(--ink); stroke-width: 1; stroke-opacity: 0.45;
+                  visibility: hidden; }
+  .chart .dot { fill: var(--chart-a); stroke: var(--panel); stroke-width: 2;
+                visibility: hidden; }
+  .chart .dot-b { fill: var(--chart-b); }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px;
+            font-size: 12.5px; color: var(--dim); align-items: center; }
+  .legend i { display: inline-block; width: 22px; height: 3px; border-radius: 2px;
+              margin-right: 7px; vertical-align: middle; }
+  .legend .sw-a { background: var(--chart-a); }
+  .legend .sw-b { background: var(--chart-b); }
+  .legend .sw-lull { height: 11px; width: 14px; border: 1px solid var(--line);
+                     background: repeating-linear-gradient(45deg, transparent,
+                       transparent 2px, var(--faint) 2px, var(--faint) 3px); }
+  .tip { position: absolute; pointer-events: none; opacity: 0; z-index: 5;
+         background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+         padding: 7px 10px; font-size: 12.5px; color: var(--ink); white-space: nowrap;
+         box-shadow: 0 6px 20px var(--shadow, rgba(0,0,0,.4)); transform: translate(-50%, -120%); }
+  .tip b { display: block; font-size: 11.5px; color: var(--faint); font-weight: 500;
+           letter-spacing: 0.04em; }
+
+  /* ---- rail ---------------------------------------------------------- */
+  .rail { display: flex; flex-direction: column; gap: 22px; padding: 30px 0 0;
+          font-size: 14px; }
+  @media (min-width: 1080px) {
+    .rail { position: sticky; top: 20px; align-self: start; padding-top: 52px;
+            max-height: calc(100vh - 40px); overflow-y: auto; overscroll-behavior: contain; }
+  }
+  .rail-h { text-transform: uppercase; letter-spacing: 0.14em; font-size: 10.5px;
+            color: var(--faint); margin-bottom: 10px; }
+  .rail-block { border: 1px solid var(--line); border-radius: var(--radius);
+                background: var(--panel); padding: 14px 15px; }
+  nav.toc ol { list-style: none; counter-reset: toc; }
+  nav.toc li { counter-increment: toc; }
+  nav.toc a { display: flex; gap: 9px; align-items: baseline; text-decoration: none;
+              color: var(--dim); padding: 8px 8px 8px 10px; border-radius: 8px;
+              border-left: 2px solid transparent; line-height: 1.35; min-height: 24px; }
+  nav.toc a::before { content: counter(toc); color: var(--faint); font-size: 11px;
+                      font-variant-numeric: tabular-nums; }
+  nav.toc a:hover { background: var(--panel2); color: var(--ink); }
+  nav.toc a[aria-current] { color: var(--ink); border-left-color: var(--warm);
+                            background: var(--panel2); font-weight: 600; }
+  nav.toc .n { margin-left: auto; color: var(--faint); font-size: 11.5px;
+               font-variant-numeric: tabular-nums; }
+  dl.mini { display: grid; grid-template-columns: 1fr auto; gap: 7px 12px; }
+  dl.mini dt { color: var(--faint); font-size: 12.5px; }
+  dl.mini dd { text-align: right; font-weight: 620; font-variant-numeric: tabular-nums; }
+  .rail .prov { color: var(--dim); font-size: 12.5px; }
+  .rail .prov p { margin-bottom: 6px; }
+  .rail .prov code { font-size: 11.5px; }
+  details.map-wrap > summary { list-style: none; cursor: pointer; padding: 6px 0;
+                               color: var(--dim); font-size: 13.5px; }
+  details.map-wrap > summary::-webkit-details-marker { display: none; }
+  details.map-wrap > summary::before { content: "▸ "; color: var(--faint); }
+  details.map-wrap[open] > summary::before { content: "▾ "; }
   .map svg { width: 100%; height: auto; display: block; border: 1px solid var(--line);
-             border-radius: 14px; }
-  .caption { color: var(--faint); font-size: 13px; margin-top: 10px; }
-  section { padding: 52px 0 8px; border-bottom: 1px solid var(--line); }
+             border-radius: var(--radius); }
+  .mm-bg { fill: var(--map-bg); }
+  .mm-edges { stroke: var(--map-edge); }
+  .mm-tiles circle { transition: stroke .12s ease, stroke-width .12s ease; }
+  .mm-tiles circle.on { stroke: var(--warm); stroke-width: 3.5; fill-opacity: 1; }
+  @media (prefers-reduced-motion: no-preference) {
+    .mm-tiles circle.on { animation: pulse 1.1s ease-out infinite; }
+  }
+  @keyframes pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: 0.25; } }
+  .js .mm-tiles circle { cursor: pointer; }
+
+  /* ---- sections & collapsibles (A3, A13) ------------------------------ */
+  section { padding: 44px 0 28px; border-bottom: 1px solid var(--line);
+            scroll-margin-top: 16px; }
   section:last-of-type { border-bottom: 0; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.16em;
-       color: var(--warm); margin-bottom: 6px; }
-  h2 + .lede { font-size: 27px; line-height: 1.28; letter-spacing: -0.015em;
-               font-weight: 650; margin-bottom: 10px; }
-  .note { color: var(--dim); font-size: 15px; margin-bottom: 26px; max-width: 62ch; }
-  .empty { background: var(--panel); border: 1px dashed var(--line); border-radius: 10px;
-           padding: 18px 20px; color: var(--dim); font-size: 15px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-          padding: 20px 22px; margin-bottom: 16px; }
-  .card.hot { border-color: #59243a; }
-  .card h3, ul.plain h3 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em;
+  details.sec > summary { list-style: none; cursor: pointer; display: flex;
+                          gap: 14px; align-items: flex-start; padding: 4px 0;
+                          border-radius: 8px; }
+  details.sec > summary::-webkit-details-marker { display: none; }
+  .chev { flex: none; width: 20px; height: 20px; margin-top: 9px; color: var(--warm);
+          transition: transform .15s ease; }
+  .chev::before { content: "▶"; font-size: 12px; }
+  details[open] > summary .chev { transform: rotate(90deg); }
+  @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
+  h2 { font-size: 27px; line-height: 1.28; letter-spacing: -0.015em; font-weight: 650; }
+  .note { color: var(--dim); font-size: 15px; margin: 16px 0 24px;
+          max-width: var(--measure); }
+  .empty { background: var(--panel); border: 1px dashed var(--line);
+           border-radius: 10px; padding: 18px 20px; color: var(--dim); font-size: 15px;
+           max-width: var(--measure); }
+  .empty code { white-space: nowrap; }
+
+  /* ---- cards --------------------------------------------------------- */
+  .card { background: var(--panel); border: 1px solid var(--line);
+          border-radius: var(--radius); padding: 20px 22px; margin-bottom: 16px;
+          scroll-margin-top: 16px; }
+  .card.hot { border-color: var(--hot-line); }
+  details.card > summary { list-style: none; cursor: pointer; margin: -20px -22px;
+                           padding: 20px 22px; border-radius: var(--radius); }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card[open] > summary { margin-bottom: 0; }
+  details.card > summary .sumline { color: var(--dim); font-size: 14px; margin-top: 6px;
+                                    max-width: var(--measure); }
+  details.card > summary .sumline::after { content: " — open"; color: var(--faint); }
+  details.card[open] > summary .sumline::after { content: " — close"; }
+  .card h3, li.entry h3 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em;
              display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+  .card h3 a.anchor, li.entry h3 a.anchor { color: var(--faint); text-decoration: none;
+             font-size: 13px; opacity: 0; }
+  .card:hover h3 a.anchor, li.entry:hover h3 a.anchor,
+  h3 a.anchor:focus-visible { opacity: 1; }
   .path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
           font-size: 12.5px; color: var(--faint); word-break: break-all; }
   .badges { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 4px; }
-  .badge { font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase;
-           border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px;
-           color: var(--dim); background: #0e0e1b; white-space: nowrap; }
-  .badge.scar { border-color: #59243a; color: #ff8f86; }
-  .badge.churn { border-color: #5a4520; color: var(--warm); }
-  .why { color: var(--dim); font-size: 15px; margin: 12px 0 4px; }
+  .badge { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase;
+           border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px;
+           color: var(--dim); background: var(--bg2); white-space: nowrap; }
+  .badge.scar { border-color: var(--hot-line); color: var(--hot); }
+  .badge.churn { border-color: var(--warm-line); color: var(--warm); }
+  .badge.xref { border-color: var(--line); color: var(--faint); text-decoration: none; }
+  a.badge.xref:hover { color: var(--ink); border-color: var(--accent); }
+  .why { color: var(--dim); font-size: 15px; margin: 12px 0 4px;
+         max-width: var(--measure); }
   ul.stories { list-style: none; margin-top: 16px; }
-  ul.stories li { border-left: 2px solid #59243a; padding: 4px 0 4px 16px;
-                  margin-bottom: 16px; }
+  ul.stories li { border-left: 2px solid var(--hot-line); padding: 4px 0 4px 16px;
+                  margin-bottom: 16px; color: var(--ink); max-width: var(--measure); }
   .cite { display: block; margin-top: 6px; font-size: 12px; color: var(--faint);
           font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .cite a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted; }
   .cite .conf { text-transform: uppercase; letter-spacing: 0.07em; }
+  details.more { margin: 4px 0 8px; }
+  details.more > summary { list-style: none; cursor: pointer; color: var(--accent);
+                           font-size: 13.5px; padding: 7px 2px; display: inline-block;
+                           border-radius: 6px; }
+  details.more > summary::-webkit-details-marker { display: none; }
+  details.more > summary::before { content: "＋ "; }
+  details.more[open] > summary::before { content: "－ "; }
   ul.plain { list-style: none; }
-  ul.plain li { padding: 10px 0; border-bottom: 1px solid #22223c; }
-  ul.plain li:last-child { border-bottom: 0; }
+  ul.plain > li { padding: 12px 0; border-bottom: 1px solid var(--line2);
+                  scroll-margin-top: 16px; }
+  ul.plain > li:last-child { border-bottom: 0; }
   ol.gotchas { margin: 14px 0 0 20px; }
-  ol.gotchas li { margin-bottom: 10px; color: var(--dim); }
+  ol.gotchas li { margin-bottom: 10px; color: var(--dim); max-width: var(--measure); }
   ol.gotchas li b { color: var(--ink); font-weight: 400; }
-  .era { display: grid; grid-template-columns: 132px 1fr; gap: 20px;
-         padding: 20px 0; border-bottom: 1px solid #22223c; }
+
+  /* ---- graveyard (A23) ------------------------------------------------ */
+  details.grave { border: 1px solid var(--line); border-radius: var(--radius);
+                  background: var(--panel); margin-bottom: 12px; padding: 0 18px; }
+  details.grave > summary { list-style: none; cursor: pointer; padding: 14px 0;
+                            display: flex; gap: 10px; align-items: baseline; }
+  details.grave > summary::-webkit-details-marker { display: none; }
+  details.grave > summary::before { content: "▸"; color: var(--faint); }
+  details.grave[open] > summary::before { content: "▾"; }
+  details.grave > summary b { font-size: 15px; }
+  details.grave .kindcount { margin-left: auto; color: var(--faint); font-size: 12.5px; }
+  li.entry h3 .kind { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+          border-radius: 4px; padding: 2px 7px; border: 1px solid var(--line);
+          color: var(--dim); font-weight: 500; }
+  .kind.k-deprecated { border-color: var(--warm-line); color: var(--warm); }
+  .kind.k-abandoned { border-color: var(--line); color: var(--faint); }
+  .kind.k-revert { border-color: var(--hot-line); color: var(--hot); }
+  .kind.k-deleted { border-color: var(--line); color: var(--dim); }
+
+  /* ---- eras ----------------------------------------------------------- */
+  .era { display: grid; grid-template-columns: 128px 1fr; gap: 20px;
+         padding: 20px 0; border-bottom: 1px solid var(--line2);
+         scroll-margin-top: 16px; }
   .era:last-child { border-bottom: 0; }
+  .era.on { background: var(--panel2); border-radius: 8px; }
   .era .when { font-size: 12.5px; color: var(--faint);
                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .era h3 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
-  .era p { color: var(--dim); font-size: 15px; margin-top: 6px; }
-  .era .areas { margin-top: 8px; font-size: 12px; color: var(--faint); }
-  .bar { height: 4px; background: var(--accent); border-radius: 2px;
-         margin-top: 12px; opacity: 0.55; }
-  .kind { display: inline-block; font-size: 10.5px; letter-spacing: 0.1em;
-          text-transform: uppercase; color: var(--faint); margin-right: 8px; }
-  footer { padding: 44px 0 0; color: var(--faint); font-size: 13px; }
-  @media (max-width: 640px) {
-    h1 { font-size: 33px; } h2 + .lede { font-size: 22px; }
-    .era { grid-template-columns: 1fr; gap: 6px; }
+  .era p { color: var(--dim); font-size: 15px; margin-top: 6px;
+           max-width: var(--measure); }
+  .era .areas { margin-top: 8px; font-size: 12.5px; color: var(--faint); }
+  ul.subjects { list-style: none; margin-top: 10px; }
+  ul.subjects li { color: var(--dim); font-size: 14px; padding: 3px 0 3px 14px;
+                   border-left: 2px solid var(--line); max-width: var(--measure); }
+  .prov-chip { font-size: 11px; color: var(--faint); border: 1px solid var(--line);
+               border-radius: 999px; padding: 1px 8px; margin-left: 8px;
+               text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
+
+  /* ---- comparison table (F6) ------------------------------------------ */
+  table.compare { border-collapse: collapse; width: 100%; font-size: 14px;
+                  margin-top: 6px; }
+  table.compare caption { text-align: left; color: var(--faint); font-size: 12.5px;
+                          margin-bottom: 8px; }
+  table.compare th, table.compare td { text-align: left; padding: 8px 10px;
+                    border-bottom: 1px solid var(--line2); }
+  table.compare th { color: var(--faint); font-weight: 500; font-size: 12px;
+                     text-transform: uppercase; letter-spacing: 0.06em; }
+  table.compare td.num { text-align: right; font-variant-numeric: tabular-nums;
+                         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  table.compare tr.self td { color: var(--ink); font-weight: 650; }
+  table.compare tr.self { background: var(--panel2); }
+
+  figure.sigmawrap { margin: 26px 0 4px; }
+  #sigmamap { height: 460px; border: 1px solid var(--line); border-radius: var(--radius);
+              background: var(--map-bg); overflow: hidden; }
+  #sigmamap canvas { display: block; }
+  footer { padding: 40px 0 0; color: var(--faint); font-size: 13px; }
+  footer p { max-width: var(--measure); }
+  footer a { color: var(--accent); }
+
+  /* ---- mobile (A5, A24) ------------------------------------------------ */
+  @media (max-width: 719px) {
+    body { padding: 0 16px 64px; font-size: 16px; }
+    h1 { font-size: 32px; } h2 { font-size: 22px; }
+    .era { grid-template-columns: 1fr; gap: 4px; }
     .stats { grid-template-columns: repeat(2, 1fr); }
-    body { padding: 0 16px 64px; }
+    .stat { padding: 9px 12px; }
+    .stat b { font-size: 18px; }
+    .minimap [data-thin] { display: none; }
+    .card { padding: 16px 15px; }
+    details.card > summary { margin: -16px -15px; padding: 16px 15px; }
+    figure.chart svg { min-height: 200px; }
+  }
+
+  /* ---- print / PDF (A4) ------------------------------------------------ */
+  @media print {
+    :root {"""
+    + _LIGHT_TOKENS
+    + """}
+    body { background: #fff; color: #111; font-size: 11pt; padding: 0; }
+    #progress, .skip, .rail nav.toc, .tip, .chev { display: none !important; }
+    .shell { display: block; max-width: none; }
+    details { display: block; }
+    details > summary { list-style: none; }
+    details > *:not(summary) { display: revert; }
+    details.card > summary .sumline::after { content: ""; }
+    details.map-wrap > summary { display: none; }
+    section { break-inside: auto; padding: 22pt 0 10pt; }
+    .card, .era, ul.stories li, figure.chart { break-inside: avoid; }
+    h1, h2, h3 { break-after: avoid; }
+    .rail { display: block; padding: 0; }
+    .map svg { max-width: 380px; }
+    a { color: #14306b; }
+    a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 8pt;
+                             color: #444; word-break: break-all; }
+    nav.toc a[href^="#"]::after, .cite a::after, h3 a.anchor::after { content: ""; }
+    .card h3 a.anchor { display: none; }
   }
 </style>"""
+)
+
+
+_INLINE_CODE_RE = re.compile(r"`([^`\n]{1,160})`")
+
+
+def _esc_with_code(value: object, limit: int = 600) -> str:
+    """``_esc`` first, then promote backticked runs to ``<code>``.
+
+    Order matters and is the whole safety argument: by the time the backtick
+    substitution runs, every ``&<>"'`` in the string is already an entity, so
+    the only thing the regex can capture is inert text. Used for the section
+    notes and the "this section is empty because…" copy, which need to name a
+    command (``sprawl excavate <path> --github``) in a document whose Markdown
+    twin has always been able to.
+    """
+    return _INLINE_CODE_RE.sub(
+        lambda match: f"<code>{match.group(1)}</code>", _esc(value, limit)
+    )
 
 
 def _plural(count: int, singular: str, plural: str | None = None) -> str:
@@ -1815,24 +2400,65 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
 
 
 def _path_html(label: str, source_file: str) -> str:
-    """The path chip next to a heading — omitted when it just repeats the label.
+    """The path chip next to a heading — trimmed, not deleted, when it repeats.
 
-    Nodes are frequently labelled with their own basename (or their full
-    relative path), and rendering "detect.py detect.py" reads as a bug.
+    The rule used to suppress the chip whenever the basename equalled the
+    label, which on a repo whose node labels *are* basenames deleted the
+    directory from every single heading: ``tests/test_extract.py`` rendered as
+    ``test_extract.py``, and the reader could not tell source from tests in the
+    section that matters most (A14). Now only the exact duplicate is dropped,
+    and a basename match keeps the directory prefix — ``tests/`` — which is the
+    part that carried the information.
     """
-    if not source_file:
+    if not source_file or source_file == label:
         return ""
-    if source_file == label or source_file.rsplit("/", 1)[-1] == label:
-        return ""
+    if label and source_file.endswith("/" + label):
+        prefix = source_file[: -len(label)]
+        return f'<span class="path">{_esc(prefix, 300)}</span>'
     return f'<span class="path">{_esc(source_file, 300)}</span>'
 
 
-def _cite_html(citation: Citation, confidence: str = "") -> str:
+def _commit_url(repo_url: str, sha: str) -> str:
+    if not repo_url or not sha or not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+        return ""
+    return f"{repo_url}{_forge_paths(repo_url)[0]}{sha}"
+
+
+def _pr_url(repo_url: str, number: object) -> str:
+    path = _forge_paths(repo_url)[1] if repo_url else None
+    if not repo_url or not path:
+        return ""
+    parsed = _as_int(number)
+    if parsed is None or parsed <= 0:
+        return ""
+    return f"{repo_url}{path}{parsed}"
+
+
+def _link(url: str, text: str) -> str:
+    """An outbound link, or the plain text when there is no URL.
+
+    ``url`` is only ever produced by :func:`_commit_url` / :func:`_pr_url`,
+    both of which build on :func:`normalise_remote`'s allowlisted host plus a
+    hex sha or a positive integer. It still crosses ``_esc`` here, because
+    "it was safe upstream" is exactly the reasoning that shipped this module's
+    two previous XSS regressions.
+    """
+    if not url:
+        return text
+    return (
+        f'<a href="{_esc(url, 300)}" target="_blank" rel="noopener noreferrer">'
+        f"{text}</a>"
+    )
+
+
+def _cite_html(citation: Citation, confidence: str = "", repo_url: str = "") -> str:
     bits = []
     if citation.pr:
-        bits.append(f"PR #{_esc(citation.pr, 12)}")
+        bits.append(_link(_pr_url(repo_url, citation.pr), f"PR #{_esc(citation.pr, 12)}"))
     if citation.sha:
-        bits.append(_esc(citation.sha[:9], 12))
+        bits.append(
+            _link(_commit_url(repo_url, citation.sha), _esc(citation.sha[:9], 12))
+        )
     if citation.date:
         bits.append(_esc(_short_date(citation.date), 20))
     if confidence:
@@ -1842,169 +2468,1071 @@ def _cite_html(citation: Citation, confidence: str = "") -> str:
     return '<span class="cite">' + " · ".join(bits) + "</span>"
 
 
-def _stories_html(stories: list[ScarStory]) -> str:
+def _story_li(story: ScarStory, repo_url: str) -> str:
+    return (
+        f"<li>{_esc(_shorten_shas(story.desc))}"
+        f"{_cite_html(story.citation, story.confidence, repo_url)}</li>"
+    )
+
+
+def _stories_html(
+    stories: list[ScarStory],
+    repo_url: str = "",
+    *,
+    visible: int = MAX_STORIES_PER_NODE,
+    noun: str = "incident",
+) -> str:
+    """The open narratives, plus everything past ``visible`` behind a expander.
+
+    The cap used to be enforced by throwing the tail away, so a card badged
+    "42 scar commits" showed four narratives and said nothing about the rest
+    (A8). Now the tail ships and the reader is told how much of it there is.
+    """
     if not stories:
         return ""
-    items = "".join(
-        f"<li>{_esc(s.desc)}{_cite_html(s.citation, s.confidence)}</li>" for s in stories
+    head = "".join(_story_li(s, repo_url) for s in stories[:visible])
+    out = f'<ul class="stories">{head}</ul>'
+    rest = stories[visible:]
+    if rest:
+        tail = "".join(_story_li(s, repo_url) for s in rest)
+        out += (
+            f'<details class="more"><summary>{len(rest)} more recorded '
+            f'{noun}{"" if len(rest) == 1 else "s"}</summary>'
+            f'<ul class="stories">{tail}</ul></details>'
+        )
+    return out
+
+
+_SLUG_RE = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _slug(value: object, prefix: str, seen: set[str]) -> str:
+    """A stable, collision-free anchor id for a permalinkable card (F5)."""
+    base = _SLUG_RE.sub("-", str(value or "")).strip("-").lower()[:70] or "item"
+    candidate = f"{prefix}-{base}"
+    suffix = 2
+    while candidate in seen:
+        candidate = f"{prefix}-{base}-{suffix}"
+        suffix += 1
+    seen.add(candidate)
+    return candidate
+
+
+def _anchor_html(anchor_id: str, what: str) -> str:
+    return (
+        f'<a class="anchor" href="#{_esc(anchor_id, 90)}" '
+        f'title="Permalink to this {_esc(what, 40)}" '
+        f'aria-label="Permalink to this {_esc(what, 40)}">#</a>'
     )
-    return f'<ul class="stories">{items}</ul>'
+
+
+def _region_attr(bio: Biography, source_file: str) -> str:
+    """``data-region="7"`` when this file's region is drawn on the mini-map."""
+    ordinal = bio.minimap.regions.get(source_file)
+    return f' data-region="{int(ordinal)}"' if ordinal is not None else ""
 
 
 def _section(
     section_id: str,
-    kicker: str,
-    lede: str,
+    ordinal: str,
+    title: str,
     note: str,
     body: str,
-    gap: str = "",
+    gap: str,
+    *,
+    count_label: str = "",
 ) -> str:
-    inner = body if body else f'<div class="empty">{_esc(gap or "Nothing to show here.")}</div>'
+    """One section: a real ``<h2>`` inside a collapsible ``<details>``.
+
+    Two things changed here and both are load-bearing. The ``<h2>`` now carries
+    the section *title* rather than the string "Section three" — every TOC, the
+    screen-reader rotor and any outline extractor read this tree, and reading
+    "Section one, Section two, Section three" made all of them useless (A3).
+    And the body sits in a ``<details open>`` so a reader can fold a section
+    they have finished, which is the mechanism that makes raising the content
+    caps affordable (A13).
+
+    ``gap`` is required, not defaulted: the old signature defaulted to
+    "Nothing to show here.", and a small repo's first-ever biography printed
+    that sentence four times (A1). There is no longer a way to reach it.
+    """
+    inner = body or f'<div class="empty">{_esc_with_code(gap, 600)}</div>'
+    kicker = ordinal + (f" · {_esc(count_label, 60)}" if count_label else "")
     return (
         f'<section id="{_esc(section_id, 60)}">'
-        f"<h2>{_esc(kicker, 80)}</h2>"
-        f'<p class="lede">{_esc(lede, 200)}</p>'
-        + (f'<p class="note">{_esc(note, 500)}</p>' if note else "")
+        f'<details class="sec" open>'
+        f"<summary><span class=\"chev\" aria-hidden=\"true\"></span><span>"
+        f'<span class="kicker">{kicker}</span>'
+        f"<h2>{_esc(title, 200)}</h2></span></summary>"
+        f'<div class="secbody">'
+        + (f'<p class="note">{_esc_with_code(note, 700)}</p>' if note else "")
         + inner
-        + "</section>"
+        + "</div></details></section>"
     )
 
 
-def to_html(bio: Biography) -> str:
+# --------------------------------------------------------------------------
+# The commit-activity chart (F2)
+# --------------------------------------------------------------------------
+
+_CHART_W = 960.0
+_CHART_H = 236.0
+_CHART_L = 46.0
+_CHART_R = 16.0
+_CHART_T = 30.0
+_CHART_B = 42.0
+
+
+def _activity_svg(bio: Biography) -> str:
+    """A full-width commit-activity area chart with the eras drawn on it.
+
+    Replaces the 4 px, 55%-opacity ``.bar`` the timeline used to carry — a
+    rectangle whose width encoded commit count, left-aligned inside a grid
+    column so no two bars shared an axis, and which encoded era *duration* not
+    at all (A18). Everything here is data :func:`read_history` already held:
+    weekly volume, the fix/revert share of it, the era boundaries, and the
+    lulls those boundaries were cut at.
+
+    Static by construction — with JavaScript off this is a complete chart with
+    native ``<title>`` tooltips on every era band. The crosshair, the readout
+    and the band<->era-list highlighting are enhancements over it.
+    """
+    activity = bio.activity
+    counts = activity.commits
+    if len(counts) < 2:
+        return ""
+    plot_w = _CHART_W - _CHART_L - _CHART_R
+    plot_h = _CHART_H - _CHART_T - _CHART_B
+    n = len(counts)
+    peak = max(max(counts), 1)
+    step = plot_w / float(n - 1)
+
+    def px(index: float) -> float:
+        return round(_CHART_L + max(0.0, min(float(n - 1), index)) * step, 2)
+
+    def py(value: float) -> float:
+        return round(_CHART_T + plot_h - (value / peak) * plot_h, 2)
+
+    origin = _parse_iso(activity.start)
+
+    def index_of(date: object) -> float | None:
+        when = _parse_iso(date)
+        if when is None or origin is None:
+            return None
+        return (when - origin).total_seconds() / 86400.0 / activity.bucket_days
+
+    baseline = round(_CHART_T + plot_h, 2)
+    parts: list[str] = [
+        f'<svg class="chartsvg" viewBox="0 0 {_CHART_W:.0f} {_CHART_H:.0f}" role="img" '
+        f'aria-label="{_esc(_activity_alt(bio), 400)}" '
+        f'xmlns="http://www.w3.org/2000/svg">',
+        '<defs><pattern id="lullhatch" width="6" height="6" '
+        'patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+        '<line x1="0" y1="0" x2="0" y2="6" stroke="currentColor" '
+        'stroke-width="1" stroke-opacity="0.28"/></pattern></defs>',
+    ]
+
+    # Era bands first, so every mark sits on top of them.
+    spans: list[tuple[float, float]] = []
+    for era in bio.eras:
+        start = index_of(era.start)
+        end = index_of(era.end)
+        if start is None or end is None:
+            continue
+        spans.append((start, end))
+    for position, (era, (start, end)) in enumerate(zip(bio.eras, spans)):
+        x0, x1 = px(start), px(end)
+        width = max(1.0, round(x1 - x0, 2))
+        label = _esc(era.label, 120)
+        parts.append(
+            f'<rect class="band{" alt" if position % 2 else ""}" '
+            f'data-era="{position}" x="{x0}" y="{_CHART_T}" '
+            f'width="{width}" height="{plot_h:.2f}" tabindex="0" role="button" '
+            f'aria-label="Era: {label}">'
+            f"<title>{label} — {_plural(era.commit_count, 'commit')}</title></rect>"
+        )
+        if position:
+            parts.append(
+                f'<line class="rule" x1="{x0}" y1="{_CHART_T}" x2="{x0}" y2="{baseline}"/>'
+            )
+        if width > 62:
+            room = int(width / 5.6)
+            text = era.label if len(era.label) <= room else era.label[: max(3, room - 1)] + "…"
+            parts.append(
+                f'<text class="eralabel" x="{round(x0 + width / 2, 2)}" '
+                f'y="{_CHART_T - 10}" text-anchor="middle">{_esc(text, 120)}</text>'
+            )
+    # The lulls the boundaries were cut at — the section's own note says the
+    # stream is "cut at its own longest lulls" and they were never drawn.
+    for position in range(len(spans) - 1):
+        gap_start = px(spans[position][1])
+        gap_end = px(spans[position + 1][0])
+        if gap_end - gap_start > 1.5:
+            parts.append(
+                f'<rect class="lull" x="{gap_start}" y="{_CHART_T}" '
+                f'width="{round(gap_end - gap_start, 2)}" height="{plot_h:.2f}"/>'
+            )
+
+    # Horizontal grid + y labels: two lines only. More is chartjunk here.
+    for value in (peak, peak / 2.0):
+        y = py(value)
+        parts.append(
+            f'<line class="grid" x1="{_CHART_L}" y1="{y}" x2="{_CHART_W - _CHART_R}" y2="{y}"/>'
+            f'<text class="axis" x="{_CHART_L - 8}" y="{y + 4}" text-anchor="end">'
+            f"{int(round(value)):,}</text>"
+        )
+    parts.append(
+        f'<line class="grid" x1="{_CHART_L}" y1="{baseline}" '
+        f'x2="{_CHART_W - _CHART_R}" y2="{baseline}"/>'
+    )
+
+    area = (
+        f"M {px(0)},{baseline} "
+        + " ".join(f"L {px(i)},{py(v)}" for i, v in enumerate(counts))
+        + f" L {px(n - 1)},{baseline} Z"
+    )
+    line = "M " + " L ".join(f"{px(i)},{py(v)}" for i, v in enumerate(counts))
+    parts.append(f'<path class="fill-a" d="{area}"/><path class="line-a" d="{line}"/>')
+    if any(activity.scars):
+        scar_line = "M " + " L ".join(
+            f"{px(i)},{py(v)}" for i, v in enumerate(activity.scars)
+        )
+        parts.append(f'<path class="line-b" d="{scar_line}"/>')
+
+    # X labels: five stops, first and last anchored inside the frame.
+    stops = 4
+    for stop in range(stops + 1):
+        index = int(round((n - 1) * stop / stops))
+        x = px(index)
+        anchor = "start" if stop == 0 else ("end" if stop == stops else "middle")
+        parts.append(
+            f'<text class="axis" x="{x}" y="{baseline + 18}" text-anchor="{anchor}">'
+            f"{_esc(_month(activity.labels[index]), 20)}</text>"
+        )
+
+    parts.append(
+        f'<line class="cross" x1="0" y1="{_CHART_T}" x2="0" y2="{baseline}"/>'
+        f'<circle class="dot" cx="0" cy="0" r="4"/>'
+        f'<circle class="dot dot-b" cx="0" cy="0" r="3.5"/>'
+        "</svg>"
+    )
+    return "".join(parts)
+
+
+def _activity_alt(bio: Biography) -> str:
+    activity = bio.activity
+    if not activity.commits:
+        return "No commit activity to chart."
+    return (
+        f"Commit activity per {activity.bucket_phrase} from {activity.start} to "
+        f"{activity.end}: {sum(activity.commits):,} commits, peaking at "
+        f"{activity.peak:,} in one {activity.bucket_phrase}, of which "
+        f"{sum(activity.scars):,} read as fixes or reverts, split into "
+        f"{len(bio.eras)} eras."
+    )
+
+
+def _chart_html(bio: Biography) -> str:
+    svg = _activity_svg(bio)
+    if not svg:
+        return ""
+    activity = bio.activity
+    data = (
+        f' data-c="{",".join(str(v) for v in activity.commits)}"'
+        f' data-s="{",".join(str(v) for v in activity.scars)}"'
+        f' data-l="{_esc(activity.start, 20)}" data-b="{int(activity.bucket_days)}"'
+        f' data-x0="{_CHART_L}" data-x1="{_CHART_W - _CHART_R}" data-w="{_CHART_W}"'
+    )
+    scars = sum(activity.scars)
+    legend = (
+        '<p class="legend">'
+        f'<span><i class="sw-a"></i>commits per {_esc(activity.bucket_phrase, 20)}</span>'
+        + (
+            f'<span><i class="sw-b"></i>of which fixes &amp; reverts '
+            f"({scars:,})</span>"
+            if scars
+            else ""
+        )
+        + '<span><i class="sw-lull"></i>the lulls the eras were cut at</span>'
+        "</p>"
+    )
+    return (
+        f'<figure class="chart" id="activity"{data}>{svg}'
+        f'<div class="tip" role="status" aria-live="off"></div>'
+        f"<figcaption>{legend}</figcaption></figure>"
+    )
+
+
+# --------------------------------------------------------------------------
+# The opt-in Sigma canvas (F3 phase 2)
+# --------------------------------------------------------------------------
+
+_SIGMA_INIT = """
+(function () {
+  var host = document.getElementById("sigmamap");
+  if (!host || typeof graphology === "undefined" || typeof Sigma === "undefined") return;
+  var data = JSON.parse(document.getElementById("sigmadata").textContent);
+  var g = new graphology.Graph({ type: "undirected", multi: false });
+  data.nodes.forEach(function (n) {
+    g.addNode(n.id, { x: n.x, y: n.y, size: n.size, label: n.label, color: n.color });
+  });
+  data.edges.forEach(function (e) {
+    if (g.hasNode(e.source) && g.hasNode(e.target) && !g.hasEdge(e.source, e.target)) {
+      g.addEdge(e.source, e.target, { size: e.size, color: data.edgeColor });
+    }
+  });
+  var hovered = null;
+  var r = new Sigma(g, host, {
+    renderLabels: true, labelDensity: 0.35, labelGridCellSize: 90,
+    labelRenderedSizeThreshold: 9, defaultEdgeColor: data.edgeColor,
+    labelColor: { color: data.labelColor }, labelFont: "ui-monospace, monospace",
+    labelSize: 11, minCameraRatio: 0.08, maxCameraRatio: 8,
+    nodeReducer: function (key, attrs) {
+      if (hovered && key !== hovered && !g.areNeighbors(hovered, key)) {
+        return Object.assign({}, attrs, { color: data.dimColor, label: "" });
+      }
+      return attrs;
+    },
+    edgeReducer: function (key, attrs) {
+      if (hovered && !g.extremities(key).includes(hovered)) {
+        return Object.assign({}, attrs, { hidden: true });
+      }
+      return attrs;
+    }
+  });
+  r.on("enterNode", function (e) { hovered = e.node; r.refresh(); });
+  r.on("leaveNode", function () { hovered = null; r.refresh(); });
+  // Scroll-jacking guard: a canvas inside a 17-screen article must not eat
+  // the page scroll until the reader has asked it to.
+  host.addEventListener("wheel", function (e) {
+    if (!host.classList.contains("live")) { e.stopPropagation(); }
+  }, true);
+  host.addEventListener("click", function () { host.classList.add("live"); });
+})();
+"""
+
+
+def build_interactive_map(
+    G: nx.Graph,
+    communities: dict[int, list[str]],
+    community_labels: dict[int, str] | None = None,
+) -> str:
+    """The opt-in level-0 Sigma canvas — ``sprawl biography --interactive-map``.
+
+    Deliberately **not** the default. The audit measured the cost honestly:
+    Sigma 3 + graphology inlined is +262 KB raw / +61 KB gzipped, roughly 2.4×
+    the artifact, and a pannable canvas that does not know what the article
+    says adds less than the prose<->map coupling the static SVG already has.
+    So this ships behind a flag, reuses the *same* level-0 tiles
+    :func:`build_minimap` draws (so the two maps cannot disagree), and the
+    static SVG stays on the page as the coupling target and the no-JS
+    fallback.
+    """
+    from sprawl.exporters.webgl_html import (
+        COMMUNITY_COLORS,
+        EDGE_BUDGET_DEFAULT,
+        _community_tiles,
+        _json_dump,
+        _node_community_map,
+        _node_heat_values,
+        _read_bundle,
+        _resolve_positions,
+        _tile_prefix,
+        GRAPHOLOGY_BUNDLE,
+        SIGMA_BUNDLE,
+    )
+
+    if G.number_of_nodes() == 0:
+        return ""
+    node_community = _node_community_map(communities)
+    positions = _resolve_positions(G, verbose=False)
+    heat_values = _node_heat_values(G)
+    heat_enabled = heat_values is not None
+    nodes = []
+    for node_id, _data in G.nodes(data=True):
+        position = positions.get(node_id)
+        if position is None:
+            continue
+        record = {
+            "id": str(node_id),
+            "community": node_community.get(node_id, 0),
+            "x": float(position[0]),
+            "y": float(position[1]),
+        }
+        if heat_enabled:
+            record["heat"] = heat_values.get(node_id, 0.0)
+        nodes.append(record)
+    if not nodes:
+        return ""
+    present = {n["id"] for n in nodes}
+    edges = [
+        {"source": str(u), "target": str(v)}
+        for u, v in G.edges()
+        if str(u) in present and str(v) in present
+    ]
+    prefix = _tile_prefix(n["id"] for n in nodes)
+    tiles, tile_edges, _total = _community_tiles(
+        nodes, edges, community_labels or {}, prefix,
+        edge_budget=EDGE_BUDGET_DEFAULT, heat_enabled=heat_enabled,
+    )
+    if not tiles:
+        return ""
+    payload = {
+        "nodes": [
+            {
+                "id": tile["id"],
+                "label": _clean(tile["label"], 120),
+                "x": tile["x"],
+                "y": tile["y"],
+                "size": tile["size"],
+                "color": (
+                    _blend_to_hot(
+                        tile.get("color") or COMMUNITY_COLORS[0], tile.get("heat", 0.0)
+                    )
+                    if heat_enabled
+                    else (tile.get("color") or COMMUNITY_COLORS[0])
+                ),
+            }
+            for tile in tiles
+        ],
+        "edges": [
+            {"source": e["source"], "target": e["target"], "size": e["size"]}
+            for e in tile_edges
+        ],
+        "edgeColor": "#2a2a4e",
+        "labelColor": "#c9c9e2",
+        "dimColor": "#2a2a3e",
+    }
+    # _json_dump escapes "</" so nothing in a community label can close the
+    # script element it rides in; the payload lands in an
+    # `application/json` <script>, which is never executed and never parsed as
+    # HTML, and is read back with JSON.parse.
+    return (
+        '<figure class="sigmawrap"><div id="sigmamap"></div>'
+        '<figcaption class="caption">The level-0 region map, live. Scroll to zoom '
+        "after clicking into it; hover a region to isolate its neighbours. "
+        "Rendered with Sigma.js and graphology, both inlined — this page still "
+        "makes no network request.</figcaption></figure>"
+        f'<script type="application/json" id="sigmadata">{_json_dump(payload)}</script>'
+        f"<script>{_read_bundle(GRAPHOLOGY_BUNDLE)}</script>"
+        f"<script>{_read_bundle(SIGMA_BUNDLE)}</script>"
+        f"<script>{_SIGMA_INIT}</script>"
+    )
+
+
+# --------------------------------------------------------------------------
+# Comparative framing (F6)
+# --------------------------------------------------------------------------
+
+#: Structural measurements of the four reference graphs shipped in ``worked/``,
+#: computed once from those ``graph.json`` files and baked in so the exporter
+#: needs no corpus at run time.
+#:
+#: **Only graph-shape numbers are here, and that is deliberate.** F6 asked for
+#: a scar-density comparison; every one of those four corpora has
+#: ``total_scars == 0`` (verified — they are extraction benchmarks that were
+#: never excavated), so a scar-density column would have been invented. Scar
+#: density is instead framed against *this repo's own distribution*, which is
+#: real. See :func:`_comparison_rows`.
+REFERENCE_GRAPHS: tuple[tuple[str, int, int, int], ...] = (
+    # (name, nodes, edges, files)
+    ("httpx (benchmark)", 144, 330, 6),
+    ("karpathy-repos", 177, 246, 26),
+    ("mixed-corpus", 22, 38, 3),
+    ("rsl-siege-manager", 1886, 3876, 221),
+)
+
+
+def _comparison_rows(bio: Biography) -> list[tuple[str, float, float, bool]]:
+    """``[(name, nodes-per-file, edges-per-node, is_this_repo)]``, ranked."""
+    stats = bio.stats
+    files = stats.tracked_files or 0
+    if not stats.node_count or not files:
+        return []
+    rows = [
+        (name, nodes / max(1, fs), edges / max(1, nodes), False)
+        for name, nodes, edges, fs in REFERENCE_GRAPHS
+    ]
+    rows.append(
+        (
+            stats.name,
+            stats.node_count / files,
+            stats.edge_count / max(1, stats.node_count),
+            True,
+        )
+    )
+    rows.sort(key=lambda row: -row[1])
+    return rows
+
+
+def _scar_distribution(bio: Biography) -> str:
+    """One honest sentence putting the headline scar number in context.
+
+    Percentiles against *this* repo, not against invented peers: the featured
+    files are compared to the median excavated file of the same repository, a
+    number the ``Biography`` already holds every input for.
+    """
+    stats = bio.stats
+    if not stats.total_scars or not stats.excavated_nodes:
+        return ""
+    density = stats.total_scars / max(1, stats.excavated_nodes)
+    top = bio.scarred[0] if bio.scarred else None
+    lead = (
+        f"{stats.total_scars:,} scar commits across {stats.excavated_nodes:,} "
+        f"excavated files — {density:.2f} per file on average"
+    )
+    if top and density > 0:
+        lead += (
+            f", against {top.scar_count:,} on {top.source_file}, "
+            f"{top.scar_count / density:.0f}× the average"
+        )
+    return lead + "."
+
+
+def _comparison_html(bio: Biography) -> str:
+    rows = _comparison_rows(bio)
+    if not rows:
+        return ""
+    body = "".join(
+        ('<tr class="self">' if is_self else "<tr>")
+        + f"<td>{_esc(name, 80)}</td>"
+        + f'<td class="num">{per_file:.1f}</td>'
+        + f'<td class="num">{per_node:.2f}</td></tr>'
+        for name, per_file, per_node, is_self in rows
+    )
+    scar_line = _scar_distribution(bio)
+    return (
+        '<table class="compare">'
+        "<caption>Graph shape against the four reference corpora shipped with "
+        "sprawl. Those corpora were never excavated, so there is no scar column "
+        "to compare against — the scar numbers below are this repo measured "
+        "against itself.</caption>"
+        "<thead><tr><th>Repository</th><th class=\"num\">Nodes / file</th>"
+        "<th class=\"num\">Edges / node</th></tr></thead>"
+        f"<tbody>{body}</tbody></table>"
+        + (f'<p class="caption">{_esc(scar_line, 400)}</p>' if scar_line else "")
+    )
+
+
+# --------------------------------------------------------------------------
+# HTML rendering
+# --------------------------------------------------------------------------
+
+
+def _precis_html(bio: Biography) -> str:
+    """The "read this in 60 seconds" bullets (F4).
+
+    Every fact is already in the object; the page just never said any of them
+    before the reader had scrolled 1,437 px.
+    """
+    stats = bio.stats
+    bullets: list[str] = []
+    if bio.oldest:
+        first = bio.oldest[0]
+        bullets.append(
+            f"<b>Oldest surviving code:</b> <code>{_esc(first.source_file, 300)}</code>"
+            f" — first touched {_esc(_short_date(first.first_date))}, "
+            f"{_esc(_humanise_days(first.age_days))} ago."
+        )
+    if bio.scarred:
+        worst = bio.scarred[0]
+        bullets.append(
+            f"<b>Most scarred:</b> <code>{_esc(worst.source_file, 300)}</code> — "
+            f"{_esc(_plural(worst.scar_count, 'scar commit'))}, "
+            f"{_esc(_plural(len(worst.stories), 'recorded incident'))} below."
+        )
+    if bio.load_bearing:
+        lb = bio.load_bearing
+        bullets.append(
+            f"<b>The file to be careful with:</b> "
+            f"<code>{_esc(lb.source_file, 300)}</code> — churn "
+            f"{lb.churn_score:.2f} × {_esc(_plural(lb.degree, 'connection'))} × "
+            f"{_esc(_plural(len(lb.gotchas), 'documented trap'))}."
+        )
+    if bio.graveyard:
+        kinds = Counter(entry.kind for entry in bio.graveyard)
+        detail = ", ".join(f"{count} {kind}" for kind, count in kinds.most_common(3))
+        bullets.append(
+            f"<b>Buried:</b> {_esc(_plural(len(bio.graveyard), 'approach', 'approaches'))}"
+            f" tried and gone — {_esc(detail, 120)}."
+        )
+    if bio.eras:
+        bullets.append(
+            f"<b>{_esc(_plural(len(bio.eras), 'era'))}</b> of sustained work, "
+            f"{_esc(_short_date(bio.eras[0].start))} to "
+            f"{_esc(_short_date(bio.eras[-1].end))}, across "
+            f"{_esc(_plural(stats.commit_count, 'commit'))}."
+        )
+    if not bullets:
+        return ""
+    items = "".join(f"<li>{bullet}</li>" for bullet in bullets)
+    return f'<ul class="precis" aria-label="In 60 seconds">{items}</ul>' 
+
+
+def _rail_html(bio: Biography, toc: list[tuple[str, str, str]], command: str) -> str:
+    stats = bio.stats
+    links = "".join(
+        f'<li><a href="#{_esc(anchor, 60)}" data-spy="{_esc(anchor, 60)}">'
+        f"<span>{_esc(title, 120)}</span>"
+        + (f'<span class="n">{_esc(count, 20)}</span>' if count else "")
+        + "</a></li>"
+        for anchor, title, count in toc
+    )
+    mini_rows = [
+        ("Age", stats.age_phrase),
+        ("Commits", f"{stats.commit_count:,}"),
+        ("Authors", f"{stats.author_count:,}"),
+        ("Scar commits", f"{stats.total_scars:,}"),
+        ("Files with scars", f"{stats.nodes_with_scars:,}"),
+    ]
+    mini = "".join(
+        f"<dt>{_esc(label, 40)}</dt><dd>{_esc(value, 40)}</dd>"
+        for label, value in mini_rows
+    )
+    map_block = ""
+    if bio.minimap.svg:
+        hidden = "".join(
+            f"<li>{_esc(label, 120)} — {count:,} nodes</li>"
+            for _ordinal, label, count in bio.minimap.region_labels[:24]
+        )
+        map_block = (
+            '<div class="rail-block">'
+            '<p class="rail-h">Region map</p>'
+            '<details class="map-wrap" open>'
+            f"<summary>{bio.minimap.tile_count:,} regions</summary>"
+            f'<div class="map">{bio.minimap.svg}</div>'
+            f'<p class="caption">Hover a file in the prose to find it here; '
+            f"click a region to jump to what mentions it."
+            + (f" {_esc(bio.minimap.note, 200)}" if bio.minimap.note else "")
+            + "</p>"
+            + (
+                f'<ul class="vh">{hidden}</ul>'
+                if hidden
+                else ""
+            )
+            + "</details></div>"
+        )
+    provenance = [
+        f"Generated {_esc(bio.generated_at, 20)} by <code>sprawl biography</code>.",
+    ]
+    if stats.first_commit and stats.last_commit:
+        provenance.append(
+            f"Commits {_esc(_short_date(stats.first_commit))} → "
+            f"{_esc(_short_date(stats.last_commit))}."
+        )
+    provenance.append(f"<code>{_esc(command, 200)}</code>")
+    if bio.repo_url:
+        provenance.append(
+            f'<a href="{_esc(bio.repo_url, 300)}" target="_blank" '
+            f'rel="noopener noreferrer">{_esc(bio.repo_url, 300)}</a>'
+        )
+    prov = "".join(f"<p>{bit}</p>" for bit in provenance)
+    return (
+        '<aside class="rail" aria-label="Contents and provenance">'
+        '<nav class="toc rail-block" aria-label="Sections">'
+        '<p class="rail-h">Contents</p>'
+        f"<ol>{links}</ol></nav>"
+        '<div class="rail-block"><p class="rail-h">At a glance</p>'
+        f'<dl class="mini">{mini}</dl></div>'
+        + map_block
+        + f'<div class="rail-block prov"><p class="rail-h">Provenance</p>{prov}</div>'
+        "</aside>"
+    )
+
+
+_SCRIPT = """<script>
+(function () {
+  var d = document, root = d.documentElement;
+  root.className += " js";
+
+  /* reading progress ------------------------------------------------- */
+  var bar = d.getElementById("progress");
+  function progress() {
+    if (!bar) return;
+    var h = d.body.scrollHeight - window.innerHeight;
+    bar.style.width = (h > 0 ? Math.min(100, Math.max(0, window.scrollY / h * 100)) : 0) + "%";
+  }
+
+  /* scroll spy on the rail TOC --------------------------------------- */
+  var spies = [].slice.call(d.querySelectorAll("[data-spy]"));
+  var targets = spies.map(function (a) { return d.getElementById(a.getAttribute("data-spy")); });
+  function spy() {
+    var best = -1;
+    for (var i = 0; i < targets.length; i++) {
+      var t = targets[i];
+      if (t && t.getBoundingClientRect().top <= 140) best = i;
+    }
+    for (var j = 0; j < spies.length; j++) {
+      if (j === best) spies[j].setAttribute("aria-current", "true");
+      else spies[j].removeAttribute("aria-current");
+    }
+  }
+  var ticking = false;
+  function onScroll() {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () { progress(); spy(); ticking = false; });
+  }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", onScroll, { passive: true });
+  onScroll();
+
+  /* prose <-> map coupling (F3 phase 1) ------------------------------ */
+  var byRegion = {};
+  [].slice.call(d.querySelectorAll("[data-region]")).forEach(function (el) {
+    var r = el.getAttribute("data-region");
+    (byRegion[r] = byRegion[r] || []).push(el);
+  });
+  function light(r, on) {
+    var c = d.getElementById("rg" + r);
+    if (c) c.classList.toggle("on", on);
+  }
+  Object.keys(byRegion).forEach(function (r) {
+    byRegion[r].forEach(function (el) {
+      el.addEventListener("mouseenter", function () { light(r, true); });
+      el.addEventListener("mouseleave", function () { light(r, false); });
+      el.addEventListener("focusin", function () { light(r, true); });
+      el.addEventListener("focusout", function () { light(r, false); });
+    });
+  });
+  var tiles = d.querySelector(".mm-tiles");
+  if (tiles) {
+    tiles.addEventListener("click", function (e) {
+      var c = e.target.closest ? e.target.closest("circle[data-r]") : null;
+      if (!c) return;
+      var list = byRegion[c.getAttribute("data-r")];
+      if (!list || !list.length) return;
+      var open = list[0].closest("details");
+      while (open) { open.open = true; open = open.parentNode.closest ? open.parentNode.closest("details") : null; }
+      list[0].scrollIntoView({ block: "center" });
+    });
+  }
+
+  /* era list <-> chart band ------------------------------------------ */
+  var bands = [].slice.call(d.querySelectorAll(".band"));
+  var eras = [].slice.call(d.querySelectorAll("[data-erarow]"));
+  function pair(i, on) {
+    if (bands[i]) bands[i].classList.toggle("on", on);
+    if (eras[i]) eras[i].classList.toggle("on", on);
+  }
+  bands.forEach(function (b, i) {
+    b.addEventListener("mouseenter", function () { pair(i, true); });
+    b.addEventListener("mouseleave", function () { pair(i, false); });
+    b.addEventListener("focus", function () { pair(i, true); });
+    b.addEventListener("blur", function () { pair(i, false); });
+    function go() { if (eras[i]) eras[i].scrollIntoView({ block: "center" }); }
+    b.addEventListener("click", go);
+    b.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); }
+    });
+  });
+  eras.forEach(function (row, i) {
+    row.addEventListener("mouseenter", function () { pair(i, true); });
+    row.addEventListener("mouseleave", function () { pair(i, false); });
+  });
+
+  /* chart crosshair + readout ---------------------------------------- */
+  var fig = d.getElementById("activity");
+  if (fig) {
+    var svg = fig.querySelector("svg"), tip = fig.querySelector(".tip");
+    var cs = (fig.getAttribute("data-c") || "").split(",").map(Number);
+    var ss = (fig.getAttribute("data-s") || "").split(",").map(Number);
+    var x0 = +fig.getAttribute("data-x0"), x1 = +fig.getAttribute("data-x1");
+    var vw = +fig.getAttribute("data-w"), bd = +fig.getAttribute("data-b");
+    var t0 = Date.parse(fig.getAttribute("data-l") + "T00:00:00Z");
+    var cross = svg.querySelector(".cross");
+    var dots = svg.querySelectorAll(".dot");
+    var peak = Math.max.apply(null, cs) || 1;
+    function hide() {
+      cross.style.visibility = "hidden";
+      dots[0].style.visibility = dots[1].style.visibility = "hidden";
+      tip.style.opacity = 0;
+    }
+    function move(e) {
+      if (!cs.length) return;
+      var box = svg.getBoundingClientRect();
+      var u = (e.clientX - box.left) / box.width * vw;
+      var frac = (u - x0) / (x1 - x0);
+      if (frac < -0.02 || frac > 1.02) { hide(); return; }
+      var i = Math.round(Math.min(1, Math.max(0, frac)) * (cs.length - 1));
+      var ux = x0 + (x1 - x0) * (i / (cs.length - 1));
+      var top = 30, h = 236 - 30 - 42;
+      cross.setAttribute("x1", ux); cross.setAttribute("x2", ux);
+      cross.style.visibility = "visible";
+      var cy = top + h - (cs[i] / peak) * h;
+      dots[0].setAttribute("cx", ux); dots[0].setAttribute("cy", cy);
+      dots[0].style.visibility = "visible";
+      if (ss.length === cs.length) {
+        var sy = top + h - (ss[i] / peak) * h;
+        dots[1].setAttribute("cx", ux); dots[1].setAttribute("cy", sy);
+        dots[1].style.visibility = "visible";
+      }
+      var when = new Date(t0 + i * bd * 86400000);
+      tip.innerHTML = "<b>" + when.toISOString().slice(0, 10) + "</b>" +
+        cs[i] + (cs[i] === 1 ? " commit" : " commits") +
+        (ss.length === cs.length ? " · " + ss[i] + " fixes" : "");
+      tip.style.left = (ux / vw * box.width) + "px";
+      tip.style.top = (cy / 236 * box.height) + "px";
+      tip.style.opacity = 1;
+    }
+    svg.addEventListener("pointermove", move);
+    svg.addEventListener("pointerleave", hide);
+  }
+
+  /* copy-link on the permalink anchors (F5) -------------------------- */
+  d.addEventListener("click", function (e) {
+    var a = e.target.closest ? e.target.closest("a.anchor") : null;
+    if (!a || !navigator.clipboard) return;
+    e.preventDefault();
+    var url = location.href.split("#")[0] + a.getAttribute("href");
+    navigator.clipboard.writeText(url).then(function () {
+      var was = a.textContent;
+      a.textContent = "copied";
+      setTimeout(function () { a.textContent = was; }, 1200);
+    });
+    history.replaceState(null, "", a.getAttribute("href"));
+  });
+})();
+</script>"""
+
+
+def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -> str:
     """Render the biography as one self-contained HTML document.
 
     No external resource of any kind — no CDN script, no webfont, no remote
-    image. The only ``<script>`` is a smooth-scroll nudge for the section nav;
-    strip it and the document still reads top to bottom.
+    image, no network. Everything below the fold works with JavaScript
+    disabled: the table of contents is a list of anchors, every collapsible is
+    a native ``<details>``, and the activity chart is static SVG. The script
+    adds a scroll-spy, the prose<->map coupling and the chart's crosshair, and
+    strips cleanly.
+
+    ``theme`` is ``auto`` (follow ``prefers-color-scheme``, dark when the
+    reader has no preference), ``dark`` or ``light``.
+
+    ``interactive_map`` is the opt-in Sigma canvas from
+    :func:`build_interactive_map`; empty (the default) keeps the artifact at
+    its light weight, which is the whole point of the flag.
     """
     stats = bio.stats
     title = f"{stats.name} — a biography"
+    repo_url = bio.repo_url
+    theme_attr = f' data-theme="{_esc(theme, 10)}"' if theme in ("dark", "light") else ""
 
     # Eight cells so the 4-column grid fills exactly two rows with no ragged
-    # tail — an auto-fit grid left a half-empty third row on this repo.
+    # tail — an auto-fit grid left a half-empty third row on this repo. The
+    # four graph-structure cells carry a definition, because "region" is
+    # sprawl jargon and it is the unit the whole map is denominated in (A24).
     stat_cells = [
-        (stats.age_phrase, "age"),
-        (f"{stats.commit_count:,}", "commits"),
-        (f"{stats.author_count:,}", "authors"),
-        (f"{stats.tracked_files:,}", "files"),
-        (f"{stats.node_count:,}", "nodes"),
-        (f"{stats.edge_count:,}", "edges"),
-        (f"{stats.community_count:,}", "regions"),
-        (f"{stats.total_scars:,}", "scar commits"),
+        (stats.age_phrase, "age", ""),
+        (f"{stats.commit_count:,}", "commits", ""),
+        (f"{stats.author_count:,}", "authors", ""),
+        (f"{stats.tracked_files:,}", "files", "paths git currently tracks"),
+        (f"{stats.node_count:,}", "nodes", "a file or a symbol inside one"),
+        (f"{stats.edge_count:,}", "edges", "a dependency between two nodes"),
+        (f"{stats.community_count:,}", "regions", "a detected community of related nodes"),
+        (f"{stats.total_scars:,}", "scar commits", "commits that read as fixes or reverts"),
     ]
     stats_html = "".join(
-        f'<div class="stat"><b>{_esc(value, 40)}</b><span>{_esc(label, 40)}</span></div>'
-        for value, label in stat_cells
+        f'<div class="stat"><b>{_esc(value, 40)}</b><span>'
+        + (
+            f'<abbr title="{_esc(hint, 120)}">{_esc(label, 40)}</abbr>'
+            if hint
+            else _esc(label, 40)
+        )
+        + "</span></div>"
+        for value, label, hint in stat_cells
     )
 
-    span = ""
-    if stats.first_commit and stats.last_commit:
-        span = (
-            f"{_short_date(stats.first_commit)} → {_short_date(stats.last_commit)}"
-        )
     subline = (
-        f"{_esc(stats.excavated_nodes)} of its files have had their history excavated. "
+        f"{_esc(stats.excavated_nodes)} of its files have had their history "
+        f"excavated and {_esc(stats.nodes_with_scars)} carry incident narratives. "
         f"This is what that history says."
         if bio.excavated
-        else "This graph has not been excavated yet, so the intent sections below are empty."
+        else (
+            "This graph has not been excavated yet, so the intent sections below "
+            "are empty. Run <code>sprawl excavate &lt;path&gt; --github</code> to "
+            "fill them."
+        )
     )
 
     hero = (
         '<header class="hero">'
         '<p class="kicker">A repository biography</p>'
-        f'<h1>{_esc(stats.name, 120)}'
-        f'<span class="sub">{subline}</span></h1>'
-        f'<div class="stats">{stats_html}</div>'
-        + (f'<div class="map">{bio.minimap.svg}</div>' if bio.minimap.svg else "")
-        + '<p class="caption">'
-        + _esc(
-            f"{bio.minimap.tile_count} regions of the codebase, placed where the graph "
-            f"puts them"
-            + (", shaded red by scar and churn density" if bio.minimap.heat_enabled else "")
-            + ". " + (bio.minimap.note or "")
-        )
-        + (f" {_esc(span)}." if span else "")
-        + "</p></header>"
+        f"<h1>{_esc(stats.name, 120)}</h1>"
+        f'<p class="sub">{subline}</p>'
+        + _precis_html(bio)
+        + f'<div class="stats">{stats_html}</div>'
+        + _chart_html(bio)
+        + interactive_map
+        + "</header>"
     )
+
+    # Which sections a file has already appeared in, so a repeat appearance can
+    # cross-reference rather than read as the tool finding one cluster and
+    # writing about it three times (A17). The ranking is untouched — this is
+    # presentation over the five lists the Biography already holds.
+    seen_anchors: set[str] = set()
+    appearances: dict[str, list[tuple[str, str]]] = defaultdict(list)
+
+    def note_appearance(source_file: str, anchor: str, what: str) -> str:
+        prior = appearances[source_file]
+        chips = "".join(
+            f'<a class="badge xref" href="#{_esc(a, 90)}">also {_esc(w, 60)} ↑</a>'
+            for a, w in prior
+        )
+        appearances[source_file] = prior + [(anchor, what)]
+        return chips
 
     # 1. Oldest. The birth-commit line is suppressed when it repeats the entry
     # above's — most repos open with one large commit, and printing the same
     # subject eight times buries the one entry that arrived separately.
     oldest_parts = []
     previous_sha = ""
-    for entry in bio.oldest:
+    for position, entry in enumerate(bio.oldest, 1):
+        anchor = _slug(entry.source_file, "old", seen_anchors)
+        xrefs = note_appearance(entry.source_file, anchor, f"the {_ordinal(position)} oldest")
         birth = (
             f'<p class="why"><em>{_esc(entry.first_subject, 300)}</em>'
-            + _cite_html(Citation(sha=entry.first_sha, date=entry.first_date))
+            + _cite_html(Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url)
             + "</p>"
             if entry.first_sha != previous_sha
             else '<p class="caption">Arrived in the same commit as the entry above.</p>'
         )
         previous_sha = entry.first_sha
         oldest_parts.append(
-            "<li><h3>"
+            f'<li class="entry" id="{_esc(anchor, 90)}"'
+            + _region_attr(bio, entry.source_file)
+            + "><h3>"
             f"<span>{_esc(entry.label, 160)}</span>"
-            f"{_path_html(entry.label, entry.source_file)}</h3>"
+            f"{_path_html(entry.label, entry.source_file)}"
+            f"{_anchor_html(anchor, 'entry')}</h3>"
             '<div class="badges">'
             f'<span class="badge">first touched {_esc(_short_date(entry.first_date))}</span>'
             f'<span class="badge">{_esc(_humanise_days(entry.age_days))} ago</span>'
             f'<span class="badge">{_esc(_plural(entry.commits_since, "commit"))} since</span>'
-            "</div>"
+            f"{xrefs}</div>"
             + (f'<p class="why">{_esc(entry.summary)}</p>' if entry.summary else "")
+            + (
+                f'<p class="why">{_esc(_shorten_shas(entry.why))}</p>'
+                if entry.why and entry.why != entry.summary
+                else ""
+            )
             + birth
             + "</li>"
         )
     oldest_html = f'<ul class="plain">{"".join(oldest_parts)}</ul>' if oldest_parts else ""
 
-    # 2. Most scarred
-    scarred_cards = "".join(
-        '<div class="card hot"><h3>'
-        f'<span>{_esc(node.label, 160)}</span>'
-        f'{_path_html(node.label, node.source_file)}</h3>'
-        '<div class="badges">'
-        f'<span class="badge scar">{_esc(_plural(node.scar_count, "scar commit"))}</span>'
-        + (
-            f'<span class="badge churn">churn {node.churn_score:.2f}</span>'
-            if node.churn_score is not None
-            else ""
+    # 2. Most scarred. The first few cards stay open; the tail collapses behind
+    # a summary that still names the file and the count, so a reader scanning
+    # the section sees ten entries rather than 7.8 screens of the same shape.
+    scarred_cards = []
+    for position, node in enumerate(bio.scarred, 1):
+        anchor = _slug(node.source_file, "scar", seen_anchors)
+        xrefs = note_appearance(node.source_file, anchor, f"the {_ordinal(position)} most scarred")
+        narrated = len(node.stories)
+        head = (
+            "<h3>"
+            f"<span>{_esc(node.label, 160)}</span>"
+            f"{_path_html(node.label, node.source_file)}"
+            f"{_anchor_html(anchor, 'file')}</h3>"
+            '<div class="badges">'
+            f'<span class="badge scar">{_esc(_plural(node.scar_count, "scar commit"))}</span>'
+            f'<span class="badge">{_esc(_plural(narrated, "narrated incident"))}</span>'
+            + (
+                f'<span class="badge churn">churn {node.churn_score:.2f}</span>'
+                if node.churn_score is not None
+                else ""
+            )
+            + xrefs
+            + "</div>"
         )
-        + "</div>"
-        + (f'<p class="why">{_esc(node.why)}</p>' if node.why else "")
-        + _stories_html(node.stories)
-        + "</div>"
-        for node in bio.scarred
-    )
+        body = (
+            (
+                f'<p class="why">{_esc(_shorten_shas(node.why or node.summary))}</p>'
+                if (node.why or node.summary)
+                else ""
+            )
+            + _stories_html(node.stories, repo_url)
+        )
+        attrs = f'id="{_esc(anchor, 90)}"' + _region_attr(bio, node.source_file)
+        if position <= 4:
+            scarred_cards.append(f'<article class="card hot" {attrs}>{head}{body}</article>')
+        else:
+            teaser = _clean(node.why or node.summary or node.stories[0].desc, 150)
+            scarred_cards.append(
+                f'<details class="card hot" {attrs}><summary>{head}'
+                f'<p class="sumline">{_esc(teaser)}</p></summary>{body}</details>'
+            )
+    scarred_html = "".join(scarred_cards)
 
-    # 3. Graveyard
-    grave_items = "".join(
-        '<li>'
-        f'<span class="kind">{_esc(entry.kind, 30)}</span>'
-        f'<span class="path">{_esc(entry.title, 300)}</span>'
-        f'<p class="why">{_esc(entry.detail)}</p>'
-        + _cite_html(entry.citation)
-        + "</li>"
-        for entry in bio.graveyard
-    )
-    grave_html = f'<ul class="plain">{grave_items}</ul>' if grave_items else ""
+    # 3. Graveyard, grouped by kind — four kinds interleaved in one flat list
+    # made the single most useful sorting signal invisible.
+    grave_html = ""
+    if bio.graveyard:
+        groups: dict[str, list[GraveEntry]] = defaultdict(list)
+        for entry in bio.graveyard:
+            groups[entry.kind].append(entry)
+        blocks = []
+        for kind in ("deprecated", "abandoned", "revert", "deleted"):
+            entries = groups.get(kind)
+            if not entries:
+                continue
+            items = []
+            for entry in entries:
+                anchor = _slug(f"{kind}-{entry.title}", "grave", seen_anchors)
+                detail = _shorten_shas(entry.detail)
+                items.append(
+                    f'<li class="entry" id="{_esc(anchor, 90)}"'
+                    + _region_attr(bio, entry.title)
+                    + "><h3>"
+                    f'<span class="kind k-{_esc(kind, 20)}">{_esc(kind, 30)}</span>'
+                    f'<span class="path">{_esc(entry.title, 300)}</span>'
+                    f"{_anchor_html(anchor, 'headstone')}</h3>"
+                    f'<p class="why">{_esc(detail)}</p>'
+                    + (
+                        f'<p class="caption"><em>{_esc(entry.subject, 300)}</em></p>'
+                        if entry.subject and entry.subject not in detail
+                        else ""
+                    )
+                    + _cite_html(entry.citation, "", repo_url)
+                    + "</li>"
+                )
+            blocks.append(
+                f'<details class="grave" open><summary><b>{_esc(kind.title(), 30)}</b>'
+                f'<span class="kindcount">{len(entries)}</span></summary>'
+                f'<ul class="plain">{"".join(items)}</ul></details>'
+            )
+        grave_html = "".join(blocks)
 
     # 4. Load-bearing hack
     load_html = ""
     if bio.load_bearing:
         lb = bio.load_bearing
-        gotchas = "".join(f"<li><b>{_esc(g)}</b></li>" for g in lb.gotchas)
+        anchor = _slug(lb.source_file, "load", seen_anchors)
+        xrefs = note_appearance(lb.source_file, anchor, "the load-bearing hack")
+        gotchas = "".join(f"<li><b>{_esc(_shorten_shas(g))}</b></li>" for g in lb.gotchas)
         load_html = (
-            '<div class="card"><h3>'
+            f'<article class="card" id="{_esc(anchor, 90)}"'
+            + _region_attr(bio, lb.source_file)
+            + "><h3>"
             f'<span>{_esc(lb.label, 160)}</span>'
-            f'{_path_html(lb.label, lb.source_file)}</h3>'
+            f"{_path_html(lb.label, lb.source_file)}"
+            f"{_anchor_html(anchor, 'file')}</h3>"
             '<div class="badges">'
             f'<span class="badge churn">churn {lb.churn_score:.2f}</span>'
             f'<span class="badge">{_esc(_plural(lb.degree, "connection"))}</span>'
             f'<span class="badge">centrality {lb.centrality:.3f}</span>'
             f'<span class="badge scar">{_esc(_plural(len(lb.gotchas), "gotcha"))}</span>'
-            "</div>"
-            + (f'<p class="why">{_esc(lb.why or lb.summary)}</p>' if (lb.why or lb.summary) else "")
+            f'<span class="badge scar">{_esc(_plural(lb.scar_count, "scar commit"))}</span>'
+            f'<span class="badge">score {lb.score:.4f}</span>'
+            f"{xrefs}</div>"
+            + (
+                f'<p class="why">{_esc(_shorten_shas(lb.why or lb.summary))}</p>'
+                if (lb.why or lb.summary)
+                else ""
+            )
             + (f'<ol class="gotchas">{gotchas}</ol>' if gotchas else "")
-            + _stories_html(lb.stories)
+            + _stories_html(lb.stories, repo_url, visible=2)
             + (
                 '<p class="caption">Runners-up: '
                 + _esc(", ".join(f"{path} ({score:.3f})" for path, score in lb.runners_up))
@@ -2012,32 +3540,52 @@ def to_html(bio: Biography) -> str:
                 if lb.runners_up
                 else ""
             )
-            + "</div>"
+            + "</article>"
         )
 
-    # 5. Timeline
-    max_era = max((e.commit_count for e in bio.eras), default=1) or 1
-    era_html = "".join(
-        '<div class="era">'
-        f'<div class="when">{_esc(_short_date(era.start))}<br>{_esc(_short_date(era.end))}</div>'
-        f"<div><h3>{_esc(era.label, 120)}</h3>"
-        + (f"<p>{_esc(era.blurb)}</p>" if era.blurb else "")
-        + f'<p class="areas">{_esc(_plural(era.commit_count, "commit"))} · '
-        + _esc(_plural(era.author_count, "author"))
-        + (
-            " · "
-            + _esc(", ".join(f"{path}" for path, _count in era.top_paths))
-            if era.top_paths
-            else ""
+    # 5. Timeline. The eras now hang off the hero chart rather than off a 4 px
+    # bar, and each one carries the commit subjects it was labelled from.
+    era_parts = []
+    for position, era in enumerate(bio.eras):
+        anchor = _slug(f"{era.start}-{position}", "era", seen_anchors)
+        subjects = "".join(
+            f"<li>{_esc(subject, 300)}</li>"
+            for subject in era.sample_subjects[:MAX_ERA_SUBJECTS]
         )
-        + "</p>"
-        f'<div class="bar" style="width: {round(100.0 * era.commit_count / max_era, 1)}%"></div>'
-        "</div></div>"
-        for era in bio.eras
-    )
+        areas = ", ".join(
+            f"{path} ({count:,})" for path, count in era.top_paths
+        )
+        provenance = (
+            f'<span class="prov-chip">{_esc(era.labelled_by, 40)}</span>'
+            if era.labelled_by and era.labelled_by != "deterministic"
+            else '<span class="prov-chip">date range</span>'
+        )
+        era_parts.append(
+            f'<div class="era" id="{_esc(anchor, 90)}" data-erarow="{position}">'
+            f'<div class="when">{_esc(_short_date(era.start))}<br>'
+            f"{_esc(_short_date(era.end))}</div>"
+            f"<div><h3>{_esc(era.label, 120)}{provenance}</h3>"
+            + (f"<p>{_esc(era.blurb)}</p>" if era.blurb else "")
+            + f'<p class="areas">{_esc(_plural(era.commit_count, "commit"))} · '
+            + _esc(_plural(era.author_count, "author"))
+            + (f" · {_esc(areas, 240)}" if areas else "")
+            + "</p>"
+            + (
+                '<details class="more"><summary>What was actually being committed'
+                f"</summary><ul class=\"subjects\">{subjects}</ul></details>"
+                if subjects
+                else ""
+            )
+            + "</div></div>"
+        )
+    era_html = "".join(era_parts)
 
-    sections = (
-        _section(
+    def gap_for(section_id: str, remedy: str) -> str:
+        """Never the bare shrug the old default emitted — see :func:`_section`."""
+        return bio.gaps.get(section_id) or bio.gaps.get("history") or remedy
+
+    section_specs = [
+        (
             "oldest",
             "Section one",
             "The oldest code still standing",
@@ -2045,19 +3593,34 @@ def to_html(bio: Biography) -> str:
             "tree today. Git records a rename as a touch on the new path, so a file "
             "moved since dates from the move.",
             oldest_html,
-            bio.gaps.get("oldest") or bio.gaps.get("history", ""),
-        )
-        + _section(
+            gap_for(
+                "oldest",
+                "No path in this tree has more than one commit behind it yet, so "
+                "there is no surviving-oldest ranking to draw. Point sprawl at a "
+                "checkout with real history.",
+            ),
+            _plural(len(bio.oldest), "entry", "entries") if bio.oldest else "",
+        ),
+        (
             "scarred",
             "Section two",
             "The most scarred code in the repo",
             "Ranked by how many of a file's commits were fixes, reverts or "
             "regressions — then by whether its recorded incidents are actually worth "
-            "reading. Every narrative below carries the commit that proves it.",
-            scarred_cards,
-            bio.gaps.get("scarred", ""),
-        )
-        + _section(
+            "reading. Every narrative below carries the commit that proves it. The "
+            "scar-commit badge counts commits; the narrated-incident badge counts the "
+            "ones the excavation could describe, and the rest of each file's "
+            "narratives sit behind its expander.",
+            scarred_html,
+            gap_for(
+                "scarred",
+                "No node carries an incident narrative yet. Scars come from the LLM "
+                "pass of `sprawl excavate <path> --github`; a --no-llm run measures "
+                "scar_count but records no stories.",
+            ),
+            _plural(len(bio.scarred), "file") if bio.scarred else "",
+        ),
+        (
             "graveyard",
             "Section three",
             "The graveyard",
@@ -2065,9 +3628,15 @@ def to_html(bio: Biography) -> str:
             "lived a real life before being deleted, and the abandonments the "
             "excavated history narrates in its own words.",
             grave_html,
-            bio.gaps.get("graveyard", ""),
-        )
-        + _section(
+            gap_for(
+                "graveyard",
+                "Nothing has been reverted, deleted after a real life, or marked "
+                "deprecated in this history — worth checking the clone is not "
+                "shallow, since `git clone --depth 1` truncates all three signals.",
+            ),
+            _plural(len(bio.graveyard), "headstone") if bio.graveyard else "",
+        ),
+        (
             "load-bearing",
             "Section four",
             "The load-bearing hack",
@@ -2075,26 +3644,57 @@ def to_html(bio: Biography) -> str:
             "changed constantly, connected to everything, and carrying the most "
             "documented traps. Touch it carefully.",
             load_html,
-            bio.gaps.get("load_bearing", ""),
-        )
-        + _section(
+            gap_for(
+                "load_bearing",
+                "No node carries both a churn_score and a graph connection — run "
+                "`sprawl excavate <path>` to measure churn.",
+            ),
+            "",
+        ),
+        (
             "timeline",
             "Section five",
             "Eras",
             "The commit stream cut at its own longest lulls, so each era is a stretch "
-            "of sustained work rather than a calendar quarter.",
+            "of sustained work rather than a calendar quarter. The chart at the top "
+            "of the page draws the same eras over the actual commit volume.",
             era_html,
-            bio.gaps.get("timeline", ""),
+            gap_for(
+                "timeline",
+                "There is no commit history to divide into eras. The biography is "
+                "built from git; point it at a checkout with commits.",
+            ),
+            _plural(len(bio.eras), "era") if bio.eras else "",
+        ),
+    ]
+    sections = "".join(
+        _section(sid, ordinal, heading, note, body, gap, count_label=count)
+        for sid, ordinal, heading, note, body, gap, count in section_specs
+    )
+    comparison = _comparison_html(bio)
+    if comparison:
+        sections += _section(
+            "context",
+            "Section six",
+            "How this repo compares",
+            "sprawl ships four reference graphs. This is where the numbers above sit "
+            "against them — and, for the scar numbers those corpora cannot supply, "
+            "against this repository's own distribution.",
+            comparison,
+            "There is not enough graph structure here to compare.",
         )
-    )
 
-    nav = (
-        '<nav class="caption" style="margin-top:26px">'
-        '<a href="#oldest">Oldest code</a> · <a href="#scarred">Most scarred</a> · '
-        '<a href="#graveyard">Graveyard</a> · <a href="#load-bearing">Load-bearing hack</a> · '
-        '<a href="#timeline">Eras</a></nav>'
-    )
+    toc = [(spec[0], spec[2], spec[6]) for spec in section_specs]
+    if comparison:
+        toc.append(("context", "How this repo compares", ""))
+    command = f"sprawl biography {stats.name}"
+    rail = _rail_html(bio, toc, command)
 
+    graph_link = (
+        ' <a href="graph.html">Open the full interactive graph →</a>'
+        if bio.minimap.svg
+        else ""
+    )
     footer = (
         "<footer><p>"
         + _esc(
@@ -2102,22 +3702,62 @@ def to_html(bio: Biography) -> str:
             f"{stats.commit_count:,} commits and a {stats.node_count:,}-node "
             f"knowledge graph. git blame tells you who. This tells you why."
         )
+        + graph_link
+        + (
+            f' <a href="{_esc(bio.repo_url, 300)}" target="_blank" '
+            f'rel="noopener noreferrer">The repository →</a>'
+            if bio.repo_url
+            else ""
+        )
         + "</p></footer>"
     )
 
-    # Progressive enhancement only: the document is complete without it.
-    script = (
-        "<script>document.documentElement.style.scrollBehavior='smooth';</script>"
+    description = _esc(
+        f"{stats.commit_count:,} commits, {stats.author_count:,} authors, "
+        f"{stats.age_phrase}. The oldest code, the deepest scars, and what was "
+        f"buried — a biography of {stats.name} generated by sprawl.",
+        300,
+    )
+    meta = (
+        f'<meta name="description" content="{description}">\n'
+        f'<meta name="generator" content="sprawl biography">\n'
+        f'<meta name="color-scheme" content="dark light">\n'
+        f'<meta name="theme-color" content="#0f0f1a" media="(prefers-color-scheme: dark)">\n'
+        f'<meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">\n'
+        f'<meta property="og:type" content="article">\n'
+        f'<meta property="og:title" content="{_esc(title, 200)}">\n'
+        f'<meta property="og:description" content="{description}">\n'
+        f'<meta name="twitter:card" content="summary">\n'
+        f'<meta name="twitter:title" content="{_esc(title, 200)}">\n'
+        f'<meta name="twitter:description" content="{description}">\n'
     )
 
     return (
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
+        f'<!DOCTYPE html>\n<html lang="en"{theme_attr}>\n<head>\n'
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{_esc(title, 200)}</title>\n"
-        f"{_STYLES}\n</head>\n<body>\n<div class=\"wrap\">\n"
-        f"{hero}{nav}{sections}{footer}\n</div>\n{script}\n</body>\n</html>\n"
+        f"{meta}"
+        f"{_STYLES}\n</head>\n<body>\n"
+        '<a class="skip" href="#main">Skip to the biography</a>\n'
+        '<div id="progress" aria-hidden="true"></div>\n'
+        '<div class="shell">\n'
+        f"{hero}{rail}"
+        f'<main id="main">{sections}</main>'
+        f"{footer}\n</div>\n{_SCRIPT}\n</body>\n</html>\n"
     )
+
+
+_ORDINALS = (
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+    "eighth", "ninth", "tenth", "eleventh", "twelfth",
+)
+
+
+def _ordinal(position: int) -> str:
+    if 1 <= position <= len(_ORDINALS):
+        return _ORDINALS[position - 1]
+    return f"{position}th"
 
 
 # --------------------------------------------------------------------------
@@ -2135,17 +3775,141 @@ def _md_date(value: object) -> str:
     return _md_esc(_short_date(value), 40)
 
 
-def _cite_md(citation: Citation, confidence: str = "") -> str:
+def _md_link(url: str, text: str) -> str:
+    """``[text](url)`` when a forge URL exists, else the text alone.
+
+    ``url`` comes only from :func:`_commit_url` / :func:`_pr_url`, both built
+    on :func:`normalise_remote`'s allowlist — the same boundary the HTML side
+    links through, so the two formats cannot disagree about what is safe.
+    """
+    if not url:
+        return text
+    return f"[{text}]({url})"
+
+
+def _cite_md(citation: Citation, confidence: str = "", repo_url: str = "") -> str:
     bits = []
     if citation.pr:
-        bits.append(f"PR #{citation.pr}")
+        bits.append(_md_link(_pr_url(repo_url, citation.pr), f"PR #{int(citation.pr)}"))
     if citation.sha:
-        bits.append(f"`{_md_esc(citation.sha[:9], 12)}`")
+        bits.append(
+            _md_link(_commit_url(repo_url, citation.sha), _md_code(citation.sha[:9], 12))
+        )
     if citation.date:
         bits.append(_md_date(citation.date))
     if confidence:
         bits.append(_md_esc(confidence, 20))
     return " · ".join(bits)
+
+
+#: Eight blocks, so a sparkline column is legible at 1/8 resolution. `▁` is
+#: reserved for "some activity but not much" and a genuinely empty bucket
+#: prints a space, which is the distinction a run of `▁` would lose.
+_SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
+
+
+def _sparkline(values: list[int], *, width: int = 60) -> str:
+    """A unicode-block sparkline, downsampled to ``width`` columns (F8).
+
+    The Markdown twin could not show the activity chart and said so; a
+    sparkline is not the chart, but it carries the shape — the ramp, the
+    plateau, the lull — which is the part a reader pasting the ``.md`` into a
+    README actually wants.
+    """
+    if not values:
+        return ""
+    if len(values) > width:
+        bucket = len(values) / float(width)
+        merged = [
+            max(values[int(i * bucket) : max(int((i + 1) * bucket), int(i * bucket) + 1)] or [0])
+            for i in range(width)
+        ]
+    else:
+        merged = list(values)
+    peak = max(merged) or 1
+    out = []
+    for value in merged:
+        if value <= 0:
+            out.append(" ")
+            continue
+        step = int(round((value / peak) * (len(_SPARK_BLOCKS) - 1)))
+        out.append(_SPARK_BLOCKS[max(0, min(len(_SPARK_BLOCKS) - 1, step))])
+    return "".join(out)
+
+
+def _precis_md(bio: Biography) -> list[str]:
+    """The same five facts :func:`_precis_html` opens with (F4)."""
+    stats = bio.stats
+    lines: list[str] = []
+    if bio.oldest:
+        first = bio.oldest[0]
+        lines.append(
+            f"- **Oldest surviving code:** {_md_code(first.source_file)} — first "
+            f"touched {_md_date(first.first_date)}, "
+            f"{_md_esc(_humanise_days(first.age_days), 40)} ago."
+        )
+    if bio.scarred:
+        worst = bio.scarred[0]
+        lines.append(
+            f"- **Most scarred:** {_md_code(worst.source_file)} — "
+            f"{_plural(worst.scar_count, 'scar commit')}, "
+            f"{_plural(len(worst.stories), 'recorded incident')} below."
+        )
+    if bio.load_bearing:
+        lb = bio.load_bearing
+        lines.append(
+            f"- **The file to be careful with:** {_md_code(lb.source_file)} — churn "
+            f"{lb.churn_score:.2f} × {_plural(lb.degree, 'connection')} × "
+            f"{_plural(len(lb.gotchas), 'documented trap')}."
+        )
+    if bio.graveyard:
+        kinds = Counter(entry.kind for entry in bio.graveyard)
+        detail = ", ".join(f"{count} {kind}" for kind, count in kinds.most_common(3))
+        lines.append(
+            f"- **Buried:** {_plural(len(bio.graveyard), 'approach', 'approaches')} "
+            f"tried and gone — {_md_esc(detail, 120)}."
+        )
+    if bio.eras:
+        lines.append(
+            f"- **{_plural(len(bio.eras), 'era')}** of sustained work, "
+            f"{_md_date(bio.eras[0].start)} to {_md_date(bio.eras[-1].end)}, across "
+            f"{_plural(stats.commit_count, 'commit')}."
+        )
+    return lines
+
+
+def _stories_md(
+    stories: list[ScarStory],
+    repo_url: str,
+    add,
+    *,
+    visible: int = MAX_STORIES_PER_NODE,
+    noun: str = "incident",
+) -> None:
+    """Open narratives inline, the tail inside a raw ``<details>`` (F8).
+
+    GitHub, GitLab and most static-site renderers pass raw ``<details>``
+    through, so the Markdown twin gets the same "four open, the rest folded"
+    shape the HTML has rather than either dumping fourteen narratives or
+    silently dropping ten.
+    """
+    for story in stories[:visible]:
+        add(f"- {_md_esc(_shorten_shas(story.desc))}  ")
+        add(f"  {_cite_md(story.citation, story.confidence, repo_url)}")
+    rest = stories[visible:]
+    if not rest:
+        return
+    add("")
+    add(
+        f"<details><summary>{len(rest)} more recorded "
+        f"{noun}{'' if len(rest) == 1 else 's'}</summary>"
+    )
+    add("")
+    for story in rest:
+        add(f"- {_md_esc(_shorten_shas(story.desc))}  ")
+        add(f"  {_cite_md(story.citation, story.confidence, repo_url)}")
+    add("")
+    add("</details>")
 
 
 def to_markdown(bio: Biography) -> str:
@@ -2154,8 +3918,15 @@ def to_markdown(bio: Biography) -> str:
     Kept a pure function of :class:`Biography` alongside :func:`to_html` so the
     two cannot drift: a section added to one and not the other shows up as a
     parity test failure rather than as a quietly missing heading.
+
+    Where the HTML collapses, this file *includes* — Markdown cannot fold, and
+    a reader who chose the text format wants the text. The two exceptions are
+    raw ``<details>`` blocks (which GitHub renders) for the long story tails,
+    and the mini-map, which becomes a region table with unicode bars rather
+    than a pointer at the other format.
     """
     stats = bio.stats
+    repo_url = bio.repo_url
     lines: list[str] = []
     add = lines.append
 
@@ -2164,12 +3935,15 @@ def to_markdown(bio: Biography) -> str:
     add(
         f"> {stats.commit_count:,} commits · {stats.author_count:,} authors · "
         f"{stats.age_phrase} old · {stats.node_count:,} nodes · "
-        f"{stats.edge_count:,} edges · {stats.community_count:,} regions"
+        f"{stats.edge_count:,} edges · {stats.community_count:,} regions · "
+        f"{stats.total_scars:,} scar commits"
     )
     if stats.first_commit and stats.last_commit:
         add(
             f"> {_md_date(stats.first_commit)} → {_md_date(stats.last_commit)}"
         )
+    if repo_url:
+        add(f"> {repo_url}")
     add("")
     if bio.excavated:
         add(
@@ -2183,15 +3957,58 @@ def to_markdown(bio: Biography) -> str:
             "below are empty. Run `sprawl excavate <path> --github` to fill them."
         )
     add("")
-    if bio.minimap.tile_count:
-        add(
-            f"*Mini-map: {bio.minimap.tile_count} regions"
-            + (", shaded by scar/churn heat" if bio.minimap.heat_enabled else "")
-            + ". See the HTML variant for the rendered map.*"
-        )
+
+    precis = _precis_md(bio)
+    if precis:
+        add("## In 60 seconds")
+        add("")
+        lines.extend(precis)
         add("")
 
-    def gap(section_id: str, fallback: str = "Nothing to show here.") -> None:
+    # The mini-map, as a table rather than as a pointer at the HTML (F8).
+    if bio.minimap.region_labels:
+        add("## The map")
+        add("")
+        add(
+            f"*{bio.minimap.tile_count} regions"
+            + (", shaded by scar/churn heat in the HTML" if bio.minimap.heat_enabled else "")
+            + ". The ten largest:*"
+        )
+        add("")
+        top = bio.minimap.region_labels[:10]
+        widest = max((count for _o, _l, count in top), default=1) or 1
+        add("| Region | Nodes | |")
+        add("| --- | ---: | --- |")
+        for _ordinal, label, count in top:
+            bar = "█" * max(1, int(round(20.0 * count / widest)))
+            add(f"| {_md_esc(label, 120)} | {count:,} | `{bar}` |")
+        add("")
+        if bio.minimap.note:
+            add(f"*{_md_esc(bio.minimap.note, 200)}*")
+            add("")
+
+    if bio.activity.commits:
+        activity = bio.activity
+        add(
+            f"**Commit activity**, one column per {activity.bucket_phrase}, "
+            f"{_md_date(activity.start)} → {_md_date(activity.end)}, peak "
+            f"{activity.peak:,}:"
+        )
+        add("")
+        add("```")
+        add(_sparkline(activity.commits))
+        if any(activity.scars):
+            add(_sparkline(activity.scars))
+        add("```")
+        add("")
+        if any(activity.scars):
+            add(
+                f"*Top row: all commits. Bottom row: the "
+                f"{sum(activity.scars):,} that read as fixes or reverts.*"
+            )
+            add("")
+
+    def gap(section_id: str, fallback: str) -> None:
         add(f"*{_md_esc(bio.gaps.get(section_id) or bio.gaps.get('history') or fallback)}*")
         add("")
 
@@ -2207,7 +4024,7 @@ def to_markdown(bio: Biography) -> str:
         for entry in bio.oldest:
             add(f"### {_md_esc(entry.label, 160)}")
             add("")
-            add(f"`{_md_esc(entry.source_file, 300)}`")
+            add(_md_code(entry.source_file))
             add("")
             add(
                 f"- First touched **{_md_date(entry.first_date)}** "
@@ -2215,20 +4032,29 @@ def to_markdown(bio: Biography) -> str:
             )
             if entry.summary:
                 add(f"- {_md_esc(entry.summary)}")
+            if entry.why and entry.why != entry.summary:
+                add(f"- *Why it exists:* {_md_esc(_shorten_shas(entry.why))}")
             add(
                 f"- That first commit: *{_md_esc(entry.first_subject, 300)}* — "
-                f"{_cite_md(Citation(sha=entry.first_sha, date=entry.first_date))}"
+                f"{_cite_md(Citation(sha=entry.first_sha, date=entry.first_date), '', repo_url)}"
             )
             add("")
     else:
-        gap("oldest")
+        gap(
+            "oldest",
+            "No path in this tree has more than one commit behind it yet, so there "
+            "is no surviving-oldest ranking to draw. Point sprawl at a checkout "
+            "with real history.",
+        )
 
     add("## 2. The most scarred code in the repo")
     add("")
     add(
         "Ranked by how many of a file's commits were fixes, reverts or regressions "
         "— then by whether its recorded incidents are actually worth reading. Every "
-        "narrative below carries the commit that proves it."
+        "narrative below carries the commit that proves it. The scar-commit count "
+        "counts commits; the narrated count is how many of them the excavation "
+        "could describe."
     )
     add("")
     if bio.scarred:
@@ -2236,17 +4062,23 @@ def to_markdown(bio: Biography) -> str:
             churn = f" · churn {node.churn_score:.2f}" if node.churn_score is not None else ""
             add(f"### {_md_esc(node.label, 160)}")
             add("")
-            add(f"`{_md_esc(node.source_file, 300)}` — **{_plural(node.scar_count, 'scar commit')}**{churn}")
+            add(
+                f"{_md_code(node.source_file)} — **{_plural(node.scar_count, 'scar commit')}**"
+                f" · {_plural(len(node.stories), 'narrated incident')}{churn}"
+            )
             add("")
-            if node.why:
-                add(f"{_md_esc(node.why)}")
+            if node.why or node.summary:
+                add(f"{_md_esc(_shorten_shas(node.why or node.summary))}")
                 add("")
-            for story in node.stories:
-                add(f"- {_md_esc(story.desc)}  ")
-                add(f"  {_cite_md(story.citation, story.confidence)}")
+            _stories_md(node.stories, repo_url, add)
             add("")
     else:
-        gap("scarred")
+        gap(
+            "scarred",
+            "No node carries an incident narrative yet. Scars come from the LLM "
+            "pass of `sprawl excavate <path> --github`; a --no-llm run measures "
+            "scar_count but records no stories.",
+        )
 
     add("## 3. The graveyard")
     add("")
@@ -2257,16 +4089,32 @@ def to_markdown(bio: Biography) -> str:
     )
     add("")
     if bio.graveyard:
+        grouped: dict[str, list[GraveEntry]] = defaultdict(list)
         for entry in bio.graveyard:
-            citation = _cite_md(entry.citation)
-            suffix = f" — {citation}" if citation else ""
-            add(
-                f"- **[{_md_esc(entry.kind, 30)}]** `{_md_esc(entry.title, 300)}` — "
-                f"{_md_esc(entry.detail)}{suffix}"
-            )
-        add("")
+            grouped[entry.kind].append(entry)
+        for kind in ("deprecated", "abandoned", "revert", "deleted"):
+            entries = grouped.get(kind)
+            if not entries:
+                continue
+            add(f"### {_md_esc(kind.title(), 30)} ({len(entries)})")
+            add("")
+            for entry in entries:
+                citation = _cite_md(entry.citation, "", repo_url)
+                suffix = f" — {citation}" if citation else ""
+                add(
+                    f"- {_md_code(entry.title)} — "
+                    f"{_md_esc(_shorten_shas(entry.detail))}{suffix}"
+                )
+                if entry.subject and entry.subject not in entry.detail:
+                    add(f"  *{_md_esc(entry.subject, 300)}*")
+            add("")
     else:
-        gap("graveyard")
+        gap(
+            "graveyard",
+            "Nothing has been reverted, deleted after a real life, or marked "
+            "deprecated in this history — worth checking the clone is not shallow, "
+            "since `git clone --depth 1` truncates all three signals.",
+        )
 
     add("## 4. The load-bearing hack")
     add("")
@@ -2279,25 +4127,23 @@ def to_markdown(bio: Biography) -> str:
         lb = bio.load_bearing
         add(f"### {_md_esc(lb.label, 160)}")
         add("")
-        add(f"`{_md_esc(lb.source_file, 300)}`")
+        add(_md_code(lb.source_file))
         add("")
         add(
             f"- churn **{lb.churn_score:.2f}** · {_plural(lb.degree, 'connection')} "
             f"(centrality {lb.centrality:.3f}) · {_plural(len(lb.gotchas), 'recorded gotcha')} "
-            f"· score **{lb.score:.4f}**"
+            f"· {_plural(lb.scar_count, 'scar commit')} · score **{lb.score:.4f}**"
         )
         if lb.why or lb.summary:
-            add(f"- {_md_esc(lb.why or lb.summary)}")
+            add(f"- {_md_esc(_shorten_shas(lb.why or lb.summary))}")
         add("")
         if lb.gotchas:
             add("**The traps it carries:**")
             add("")
             for gotcha in lb.gotchas:
-                add(f"1. {_md_esc(gotcha)}")
+                add(f"1. {_md_esc(_shorten_shas(gotcha))}")
             add("")
-        for story in lb.stories:
-            add(f"- {_md_esc(story.desc)}  ")
-            add(f"  {_cite_md(story.citation, story.confidence)}")
+        _stories_md(lb.stories, repo_url, add, visible=2)
         if lb.runners_up:
             add("")
             add(
@@ -2307,7 +4153,11 @@ def to_markdown(bio: Biography) -> str:
             )
         add("")
     else:
-        gap("load_bearing")
+        gap(
+            "load_bearing",
+            "No node carries both a churn_score and a graph connection — run "
+            "`sprawl excavate <path>` to measure churn.",
+        )
 
     add("## 5. Eras")
     add("")
@@ -2326,14 +4176,52 @@ def to_markdown(bio: Biography) -> str:
             if era.blurb:
                 add(_md_esc(era.blurb))
                 add("")
-            areas = ", ".join(f"`{_md_esc(p, 120)}`" for p, _c in era.top_paths)
+            areas = ", ".join(
+                f"{_md_code(path, 120)} ({count:,})" for path, count in era.top_paths
+            )
             add(
                 f"{_plural(era.commit_count, 'commit')} · {_plural(era.author_count, 'author')}"
                 + (f" · mostly {areas}" if areas else "")
+                + f" · labelled by {_md_esc(era.labelled_by or 'deterministic', 40)}"
             )
             add("")
+            subjects = era.sample_subjects[:MAX_ERA_SUBJECTS]
+            if subjects:
+                add("<details><summary>What was actually being committed</summary>")
+                add("")
+                for subject in subjects:
+                    add(f"- {_md_esc(subject, 300)}")
+                add("")
+                add("</details>")
+                add("")
     else:
-        gap("timeline")
+        gap(
+            "timeline",
+            "There is no commit history to divide into eras. The biography is built "
+            "from git; point it at a checkout with commits.",
+        )
+
+    rows = _comparison_rows(bio)
+    if rows:
+        add("## 6. How this repo compares")
+        add("")
+        add(
+            "sprawl ships four reference graphs. This is where the numbers above sit "
+            "against them. Those corpora were never excavated, so there is no scar "
+            "column to compare against — the scar line below is this repository "
+            "measured against itself."
+        )
+        add("")
+        add("| Repository | Nodes / file | Edges / node |")
+        add("| --- | ---: | ---: |")
+        for name, per_file, per_node, is_self in rows:
+            label = f"**{_md_esc(name, 80)}**" if is_self else _md_esc(name, 80)
+            add(f"| {label} | {per_file:.1f} | {per_node:.2f} |")
+        add("")
+        scar_line = _scar_distribution(bio)
+        if scar_line:
+            add(f"*{_md_esc(scar_line, 400)}*")
+            add("")
 
     add("---")
     add("")
@@ -2363,6 +4251,9 @@ def write_biography(
     llm: bool = False,
     backend: str | None = None,
     verbose: bool = True,
+    repo_url: str | None = None,
+    theme: str = "auto",
+    interactive_map: bool = False,
 ) -> Path:
     """Build and write one biography. Returns the path written."""
     bio = build_biography(
@@ -2374,8 +4265,17 @@ def write_biography(
         llm=llm,
         backend=backend,
         verbose=verbose,
+        repo_url=repo_url,
     )
-    text = to_markdown(bio) if markdown else to_html(bio)
+    if markdown:
+        text = to_markdown(bio)
+    else:
+        payload = (
+            build_interactive_map(G, communities or {}, community_labels)
+            if interactive_map
+            else ""
+        )
+        text = to_html(bio, theme=theme, interactive_map=payload)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")

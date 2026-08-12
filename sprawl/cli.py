@@ -4695,6 +4695,9 @@ def dispatch_command(cmd: str) -> None:
         bio_branch: str | None = None
         bio_name: str | None = None
         full_extract = False
+        bio_theme = "auto"
+        bio_interactive_map = False
+        bio_repo_url: str | None = None
         i = 0
         while i < len(rest):
             a = rest[i]
@@ -4730,6 +4733,12 @@ def dispatch_command(cmd: str) -> None:
                 render_only = True; i += 1
             elif a == "--full-extract":
                 full_extract = True; i += 1
+            elif a == "--interactive-map":
+                bio_interactive_map = True; i += 1
+            elif a == "--theme" and i + 1 < len(rest):
+                bio_theme = rest[i + 1]; i += 2
+            elif a.startswith("--theme="):
+                bio_theme = a.split("=", 1)[1]; i += 1
             elif a == "--branch" and i + 1 < len(rest):
                 bio_branch = rest[i + 1]; i += 2
             elif a == "--name" and i + 1 < len(rest):
@@ -4754,6 +4763,10 @@ def dispatch_command(cmd: str) -> None:
                 print("  --no-github     skip GitHub PR/issue enrichment during excavation", file=sys.stderr)
                 print("  --render-only   render from the existing graph.json; no extract/excavate", file=sys.stderr)
                 print("  --full-extract  semantic (LLM) extraction too, not just AST/code", file=sys.stderr)
+                print("  --theme T       light|dark|auto colour scheme (default: auto —", file=sys.stderr)
+                print("                  follows the reader's system preference, dark when unset)", file=sys.stderr)
+                print("  --interactive-map  swap the static region map for a live Sigma.js", file=sys.stderr)
+                print("                  canvas. Adds ~262 KB of inlined JS; still zero network.", file=sys.stderr)
                 print("  --branch B      branch to clone (github-url only)", file=sys.stderr)
                 print("  --name NAME     display name in the biography (default: directory name)", file=sys.stderr)
                 sys.exit(0)
@@ -4762,6 +4775,9 @@ def dispatch_command(cmd: str) -> None:
 
         if bio_limit < 0:
             print("error: --limit must be >= 0", file=sys.stderr)
+            sys.exit(2)
+        if bio_theme not in ("auto", "light", "dark"):
+            print("error: --theme must be one of light|dark|auto", file=sys.stderr)
             sys.exit(2)
 
         # A GitHub URL (or bare owner/repo) clones; anything else is a path.
@@ -4779,6 +4795,7 @@ def dispatch_command(cmd: str) -> None:
             # full_history=True is the whole point: a depth-1 clone has one
             # commit, and every section of a biography reads history.
             bio_target = _clone_repo(url, branch=bio_branch, full_history=True)
+            bio_repo_url = url
             if bio_name is None:
                 bio_name = bio_target.name
         else:
@@ -4892,6 +4909,9 @@ def dispatch_command(cmd: str) -> None:
             llm=not bio_no_llm,
             backend=bio_backend,
             verbose=True,
+            repo_url=bio_repo_url,
+            theme=bio_theme,
+            interactive_map=bio_interactive_map,
         )
         print(f"Biography written: {written}")
         if not md:

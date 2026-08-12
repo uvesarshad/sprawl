@@ -664,7 +664,17 @@ def test_no_git_history_at_all_still_renders(tmp_path: Path, bare_graph):
     assert "not a git repository" in bio.gaps["history"]
     html = to_html(bio)
     assert "not a git repository" in html
-    assert to_markdown(bio).count("## ") == 5
+    md = to_markdown(bio)
+    # The five numbered narrative sections are always present, however empty
+    # the repo is; "## The map" rides along whenever the graph has regions.
+    for heading in (
+        "## 1. The oldest code still standing",
+        "## 2. The most scarred code in the repo",
+        "## 3. The graveyard",
+        "## 4. The load-bearing hack",
+        "## 5. Eras",
+    ):
+        assert heading in md
 
 
 def test_empty_graph_and_empty_repo_do_not_crash(tmp_path: Path):
@@ -724,9 +734,16 @@ def test_hostile_scar_text_cannot_break_out_of_the_html(tmp_path: Path):
     assert re.search(r"""\bon[a-z]+\s*=\s*["']""", html, re.IGNORECASE) is None
     # Only the one progressive-enhancement script exists, and it is balanced.
     assert len(re.findall(r"<script\b", html)) == html.count("</script>") == 1
-    # Attribute-context injection: the payload must never appear inside a tag.
+    # Attribute-context injection. The payload reaches two attributes on
+    # purpose — og:description and twitter:description are built from the repo
+    # name (A19) — so the rule is not "never appears in a tag" but "never
+    # appears in a tag in a form that could close the attribute": every angle
+    # bracket and every quote around it must already be an entity.
     for tag in re.findall(r"<[a-zA-Z][^>]*>", html):
-        assert "alert(1)" not in tag
+        if "alert(1)" not in tag:
+            continue
+        assert "&quot;alert(1)&quot;" in tag, tag
+        assert "onerror=\"" not in tag, tag
 
 
 def test_hostile_text_is_neutralised_in_markdown_too(tmp_path: Path):
