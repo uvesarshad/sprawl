@@ -1066,3 +1066,252 @@ def test_noise_and_metadata_path_classification():
     assert bio_mod._is_metadata_path(".gitignore")
     assert bio_mod._is_metadata_path("pyproject.toml")
     assert not bio_mod._is_metadata_path("sprawl/detect.py")
+
+
+# --------------------------------------------------------------------------
+# Rendered-output contracts (F9)
+#
+# Every P0 in the 26-08-10 audit was invisible to this file because it asserted
+# on the `Biography` dataclass rather than on the rendered strings. These four
+# tests are the ones that would have caught them, plus the reflection-driven
+# parity test that would have caught all eight rows of A9.
+# --------------------------------------------------------------------------
+
+
+def test_an_all_empty_render_never_shrugs(tmp_path: Path):
+    """A1: the degenerate page must explain itself, never say "Nothing to show"."""
+    plain = tmp_path / "tiny"
+    plain.mkdir()
+    bio = build_biography(nx.Graph(), {}, plain, repo_name="tiny-repo",
+                          llm=False, verbose=False)
+    html, md = to_html(bio), to_markdown(bio)
+    assert "Nothing to show here" not in html
+    assert "Nothing to show here" not in md
+    # And each empty section says *something* specific rather than nothing.
+    assert html.count('class="empty"') == 5
+    assert "not a git repository" in html and "not a git repository" in md
+    # The map caption must not survive a map that was never drawn.
+    assert "regions of the codebase" not in html
+
+
+def test_markdown_code_spans_carry_no_backslashes(repo: Path, graph):
+    """A2: `_md_esc` inside backticks corrupted 48 of 137 spans."""
+    md = to_markdown(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    # Unescaped backtick pairs only — a `\`` in prose is a legitimate escape.
+    spans = re.findall(r"(?<!\\)`([^`\n]*)(?<!\\)`", md)
+    assert spans, "the document must contain code spans at all"
+    assert [s for s in spans if "\\" in s] == []
+    assert "test\\_" not in "".join(spans)
+
+
+def test_the_heading_outline_is_navigable(repo: Path, graph):
+    """A3: every h2 was the string "Section one".."Section five"."""
+    html = to_html(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    h1s = re.findall(r"<h1[^>]*>(.*?)</h1>", html, re.DOTALL)
+    assert len(h1s) == 1
+    # The h1's accessible name is the repo name and nothing else — the sub-line
+    # used to be a <span> inside it.
+    assert "<" not in h1s[0]
+    h2s = [re.sub(r"<[^>]+>", "", h) for h in re.findall(r"<h2[^>]*>(.*?)</h2>", html, re.DOTALL)]
+    assert h2s[:5] == [
+        "The oldest code still standing",
+        "The most scarred code in the repo",
+        "The graveyard",
+        "The load-bearing hack",
+        "Eras",
+    ]
+    assert "Section one" not in "".join(h2s)
+    # A landmark, a skip link and headings on the graveyard entries.
+    assert '<main id="main">' in html
+    assert 'class="skip"' in html
+    graveyard = html.split('id="graveyard"', 1)[1].split("</section>", 1)[0]
+    assert graveyard.count("<h3") >= 1
+
+
+def test_every_populated_field_reaches_both_renderers(repo: Path, graph):
+    """A9/F9(d): a field the miner fills and no renderer prints is dead weight."""
+    import dataclasses
+
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    bio.eras[0].blurb = "a blurb the labeller wrote"
+    html, md = to_html(bio), to_markdown(bio)
+
+    def probes(value, depth=0):
+        """The strings a renderer would have to print to prove it read this."""
+        if depth > 2 or value in (None, "", [], {}, 0, 0.0, True, False):
+            return []
+        if dataclasses.is_dataclass(value):
+            out = []
+            for f in dataclasses.fields(value):
+                out += probes(getattr(value, f.name), depth + 1)
+            return out
+        if isinstance(value, (list, tuple)):
+            return probes(value[0], depth + 1) if value else []
+        if isinstance(value, dict):
+            return []
+        if isinstance(value, str) and len(value) > 6 and not value.startswith("<"):
+            # Both renderers print dates through `_short_date` and shas through
+            # `Citation.label`, so probe the rendered form rather than the
+            # stored one — otherwise the test demands the raw ISO stamp.
+            if re.fullmatch(r"[0-9a-f]{40}", value):
+                return [value[:9]]
+            if re.match(r"^\d{4}-\d{2}-\d{2}T", value):
+                return [value[:10]]
+            return [value[:24]]
+        return []
+
+    missing = []
+    for field_ in dataclasses.fields(bio):
+        if field_.name in ("minimap", "gaps", "activity"):
+            continue  # rendered as SVG / as gap copy / as a chart, not as text
+        for probe in probes(getattr(bio, field_.name)):
+            flat = _html.unescape(re.sub(r"<[^>]+>", "", html))
+            if probe not in flat and probe not in md.replace("\\", ""):
+                missing.append((field_.name, probe))
+    assert missing == [], f"populated fields that reach neither renderer: {missing}"
+
+
+def test_a_hostile_community_label_cannot_reach_the_page_as_markup():
+    """A26: `bio.minimap.svg` is the one raw interpolation and nothing tested it."""
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", source_location="L1", community=0)
+    G.add_node("b", label="b.py", source_file="b.py", source_location="L1", community=1)
+    G.add_edge("a", "b")
+    payload = "</title><script>alert(1)</script>"
+    mm = build_minimap(G, {0: ["a"], 1: ["b"]}, {0: payload, 1: "ok"})
+    assert payload not in mm.svg
+    bio = Biography(stats=RepoStats(name="x"), minimap=mm)
+    html = to_html(bio)
+    assert payload not in html
+    assert len(re.findall(r"<script\b", html)) == html.count("</script>") == 1
+
+
+# --------------------------------------------------------------------------
+# New rendering logic
+# --------------------------------------------------------------------------
+
+
+def test_remote_normalisation_is_an_allowlist(tmp_path: Path):
+    n = bio_mod.normalise_remote
+    assert n("git@github.com:owner/repo.git") == "https://github.com/owner/repo"
+    assert n("https://github.com/owner/repo") == "https://github.com/owner/repo"
+    assert n("ssh://git@gitlab.com/owner/repo.git") == "https://gitlab.com/owner/repo"
+    assert n("https://www.github.com/owner/repo/") == "https://github.com/owner/repo"
+    # Everything that is not a known forge plus a plain owner/repo is refused.
+    for hostile in (
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "https://evil.example.com/owner/repo",
+        "https://github.com.evil.test/owner/repo",
+        "https://github.com/owner/repo\" onload=\"alert(1)",
+        "https://github.com/../../etc/passwd",
+        "",
+        None,
+    ):
+        assert n(hostile) == "", hostile
+
+
+def test_citations_link_out_when_a_forge_url_is_known(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False,
+                          repo_url="git@github.com:demo/demo.git")
+    assert bio.repo_url == "https://github.com/demo/demo"
+    html, md = to_html(bio), to_markdown(bio)
+    # The href carries the full object name; the visible label stays at nine.
+    assert 'href="https://github.com/demo/demo/commit/' + "a" * 40 + '"' in html
+    assert 'href="https://github.com/demo/demo/pull/1357"' in html
+    assert ">aaaaaaaaa</a>" in html
+    assert "https://github.com/demo/demo/commit/" + "a" * 40 in md
+    # No URL known -> today's plain text, byte for byte.
+    plain = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    assert plain.repo_url == ""
+    assert "github.com" not in to_html(plain)
+
+
+def test_story_overflow_is_collapsed_not_discarded():
+    """A8: the cap used to be enforced by throwing the tail away."""
+    G = nx.Graph()
+    scars = [
+        {"desc": f"a genuine production regression number {i} that broke every caller",
+         "commit": f"{i:040x}", "date": "2024-01-01"}
+        for i in range(9)
+    ]
+    G.add_node("a", label="a.py", source_file="a.py", source_location="L1",
+               community=0, scar_count=42, scars=scars, churn_score=0.5)
+    G.add_node("b", label="b.py", source_file="b.py", source_location="L1", community=0)
+    G.add_edge("a", "b")
+    ranked = rank_scarred(G)
+    assert len(ranked[0].stories) == 9, "narratives past the fourth must survive"
+    html = to_html(Biography(stats=RepoStats(name="x"), scarred=ranked))
+    assert "42 scar commits" in html and "9 narrated incidents" in html
+    assert "5 more recorded incidents" in html
+    for story in ranked[0].stories:
+        assert _html.escape(story.desc) in html
+    md = to_markdown(Biography(stats=RepoStats(name="x"), scarred=ranked))
+    assert "<details><summary>5 more recorded incidents</summary>" in md
+
+
+def test_activity_buckets_the_whole_history_and_widens_for_long_repos():
+    def commits(n, step_days):
+        base = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        return [
+            Commit(sha=f"{i:040x}",
+                   date=(base + timedelta(days=i * step_days)).isoformat(),
+                   author="a",
+                   subject="fix: a regression" if i % 3 == 0 else "feat: a feature")
+            for i in range(n)
+        ]
+
+    short = bio_mod.build_activity(commits(20, 3))
+    assert short.bucket_days == 7
+    assert sum(short.commits) == 20
+    assert sum(short.scars) == len([i for i in range(20) if i % 3 == 0])
+    # A fifteen-year history must not produce 780 weekly columns.
+    long = bio_mod.build_activity(commits(400, 14))
+    assert long.bucket_days > 7
+    assert len(long.commits) <= bio_mod.ACTIVITY_MAX_BUCKETS + 1
+    assert sum(long.commits) == 400
+    assert bio_mod.build_activity([]).commits == []
+
+
+def test_the_path_chip_keeps_the_directory(repo: Path, graph):
+    """A14: `tests/test_extract.py` used to render as `test_extract.py`."""
+    assert bio_mod._path_html("util.py", "src/util.py") == '<span class="path">src/</span>'
+    assert bio_mod._path_html("util.py", "util.py") == ""
+    assert bio_mod._path_html("Utilities", "src/util.py") == '<span class="path">src/util.py</span>'
+
+
+def test_theme_flag_pins_the_palette(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    assert 'data-theme="light"' in to_html(bio, theme="light")
+    assert 'data-theme="dark"' in to_html(bio, theme="dark")
+    assert re.search(r"<html[^>]*data-theme", to_html(bio)) is None
+    # Auto still ships both palettes and a print block.
+    auto = to_html(bio)
+    assert "prefers-color-scheme: light" in auto
+    assert "@media print" in auto
+
+
+def test_the_map_joins_files_to_regions_for_the_prose_coupling(graph):
+    mm = build_minimap(graph, COMMUNITIES)
+    assert mm.regions, "every drawn tile must be addressable from a source_file"
+    assert all(isinstance(v, int) for v in mm.regions.values())
+    assert 'id="rg0"' in mm.svg
+    assert mm.region_labels and mm.region_labels[0][0] == 0
+
+
+def test_bare_forty_hex_shas_are_shortened_in_prose():
+    sha = "cb9704bcac0c8912a54eefbf62bf4cc06d25f470"
+    assert bio_mod._shorten_shas(f"Replaced by sprawl. Since {sha}.") == (
+        "Replaced by sprawl. Since cb9704bca."
+    )
+
+
+def test_truncation_breaks_on_a_word_boundary():
+    text = "differing between macos and linux runners in the same job"
+    out = bio_mod._clean(text, 30)
+    assert out.endswith("…") and not out.endswith("mac…")
+    assert " " not in out[-3:]
+    # An already-truncated upstream string is tidied, not re-truncated.
+    assert bio_mod._clean("a specific consequence which recur across many resol…").endswith(
+        "many…"
+    )

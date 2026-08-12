@@ -229,6 +229,16 @@ def _clean(value: object, limit: int = MAX_TEXT_CHARS) -> str:
     # rendered paragraph cannot carry one into somebody else's <script>.
     text = text.replace(" ", " ").replace(" ", " ")
     text = text.strip()
+    # Upstream truncation (distill.py's MAX_SUMMARY_CHARS, the excavator's own
+    # caps) lands mid-word and the renderer only ever sees the result: 22
+    # visible "...resol…" on this repo's own page. Backing an already-truncated
+    # string up to its last word boundary adds no information and removes the
+    # "this looks like a bug" read.
+    if text.endswith("…") and len(text) > 40:
+        stem = text[:-1].rstrip()
+        space = stem.rfind(" ")
+        if space >= len(stem) - 24 and space > int(len(stem) * 0.5):
+            text = stem[:space].rstrip(" ,;:-—([") + "…"
     if len(text) > limit:
         # Break on the last word boundary rather than mid-word. "differing
         # between mac…" reads as a bug in a launch artifact; "differing
@@ -793,11 +803,32 @@ def normalise_remote(url: object) -> str:
 
 
 def detect_repo_url(repo_root: str | Path) -> str:
-    """``origin``'s URL, normalised, or ``""`` when there isn't a usable one."""
-    result = _run_git(["remote", "get-url", "origin"], Path(repo_root), max_bytes=8192)
-    if not result.ok:
-        return ""
-    return normalise_remote(result.stdout.strip().splitlines()[0] if result.stdout.strip() else "")
+    """A forge URL for this checkout, or ``""`` when there isn't a usable one.
+
+    ``origin`` first, then any other remote in git's own order. The fallback is
+    not pedantry: a fork checked out for development often has ``origin``
+    pointing at the fork and ``upstream`` at the canonical repo, and a clone
+    made by ``sprawl biography <github-url>`` names its remote ``origin`` — but
+    this very repository has only an ``upstream``, and "no citation links at
+    all" is a worse answer than "links to the one remote that exists".
+    """
+    root = Path(repo_root)
+    names = ["origin"]
+    listed = _run_git(["remote"], root, max_bytes=8192)
+    if listed.ok:
+        names += [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    seen: set[str] = set()
+    for name in names:
+        if name in seen or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            continue
+        seen.add(name)
+        result = _run_git(["remote", "get-url", name], root, max_bytes=8192)
+        if not result.ok or not result.stdout.strip():
+            continue
+        url = normalise_remote(result.stdout.strip().splitlines()[0])
+        if url:
+            return url
+    return ""
 
 
 def _forge_paths(repo_url: str) -> tuple[str, str | None]:
@@ -2657,7 +2688,13 @@ def _activity_svg(bio: Biography) -> str:
             )
         if width > 62:
             room = int(width / 5.6)
-            text = era.label if len(era.label) <= room else era.label[: max(3, room - 1)] + "…"
+            text = era.label
+            if len(text) > room:
+                cut = text[: max(3, room - 1)]
+                space = cut.rfind(" ")
+                if space >= room // 2:
+                    cut = cut[:space]
+                text = cut.rstrip(" ·-–—") + "…"
             parts.append(
                 f'<text class="eralabel" x="{round(x0 + width / 2, 2)}" '
                 f'y="{_CHART_T - 10}" text-anchor="middle">{_esc(text, 120)}</text>'
@@ -3430,11 +3467,17 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         anchor = _slug(node.source_file, "scar", seen_anchors)
         xrefs = note_appearance(node.source_file, anchor, f"the {_ordinal(position)} most scarred")
         narrated = len(node.stories)
+        # A link inside a <summary> is an interactive element inside an
+        # interactive one — Chrome reports it and the click target is
+        # ambiguous. Open cards carry the permalink in the heading; collapsed
+        # cards carry it in the body instead.
+        collapsed = position > 4
         head = (
             "<h3>"
             f"<span>{_esc(node.label, 160)}</span>"
             f"{_path_html(node.label, node.source_file)}"
-            f"{_anchor_html(anchor, 'file')}</h3>"
+            + ("" if collapsed else _anchor_html(anchor, "file"))
+            + "</h3>"
             '<div class="badges">'
             f'<span class="badge scar">{_esc(_plural(node.scar_count, "scar commit"))}</span>'
             f'<span class="badge">{_esc(_plural(narrated, "narrated incident"))}</span>'
@@ -3448,6 +3491,11 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         )
         body = (
             (
+                f'<p class="caption">{_anchor_html(anchor, "file")} permalink</p>'
+                if collapsed
+                else ""
+            )
+            + (
                 f'<p class="why">{_esc(_shorten_shas(node.why or node.summary))}</p>'
                 if (node.why or node.summary)
                 else ""
@@ -3455,7 +3503,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             + _stories_html(node.stories, repo_url)
         )
         attrs = f'id="{_esc(anchor, 90)}"' + _region_attr(bio, node.source_file)
-        if position <= 4:
+        if not collapsed:
             scarred_cards.append(f'<article class="card hot" {attrs}>{head}{body}</article>')
         else:
             teaser = _clean(node.why or node.summary or node.stories[0].desc, 150)
