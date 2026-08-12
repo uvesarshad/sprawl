@@ -2869,7 +2869,7 @@ def build_interactive_map(
         COMMUNITY_COLORS,
         EDGE_BUDGET_DEFAULT,
         _community_tiles,
-        _json_dump,
+        _js_safe,
         _node_community_map,
         _node_heat_values,
         _read_bundle,
@@ -2940,7 +2940,7 @@ def build_interactive_map(
         "labelColor": "#c9c9e2",
         "dimColor": "#2a2a3e",
     }
-    # _json_dump escapes "</" so nothing in a community label can close the
+    # _js_safe escapes "</" so nothing in a community label can close the
     # script element it rides in; the payload lands in an
     # `application/json` <script>, which is never executed and never parsed as
     # HTML, and is read back with JSON.parse.
@@ -2950,7 +2950,7 @@ def build_interactive_map(
         "after clicking into it; hover a region to isolate its neighbours. "
         "Rendered with Sigma.js and graphology, both inlined — this page still "
         "makes no network request.</figcaption></figure>"
-        f'<script type="application/json" id="sigmadata">{_json_dump(payload)}</script>'
+        f'<script type="application/json" id="sigmadata">{_js_safe(payload)}</script>'
         f"<script>{_read_bundle(GRAPHOLOGY_BUNDLE)}</script>"
         f"<script>{_read_bundle(SIGMA_BUNDLE)}</script>"
         f"<script>{_SIGMA_INIT}</script>"
