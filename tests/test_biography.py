@@ -39,6 +39,7 @@ from sprawl.exporters.biography import (
     Citation,
     Commit,
     Era,
+    GraveEntry,
     LoadBearing,
     MiniMap,
     OldestEntry,
@@ -297,6 +298,94 @@ def test_oldest_is_empty_without_history_but_does_not_raise(graph):
 
 
 # --------------------------------------------------------------------------
+# A14: filler / no-narrative oldest entries
+# --------------------------------------------------------------------------
+
+
+def test_is_filler_summary_recognises_the_deterministic_fallback():
+    assert bio_mod._is_filler_summary(
+        "No module docstring; defines 3 functions (a, b, c)."
+    )
+    assert bio_mod._is_filler_summary("No module docstring and no top-level definitions.")
+    assert not bio_mod._is_filler_summary("Runs the engine loop.")
+    assert not bio_mod._is_filler_summary("")
+
+
+def test_strip_filler_listing_keeps_the_fact_drops_the_name_dump():
+    filler = (
+        "No module docstring; defines 15 functions (make_inputs, "
+        "test_report_contains_header, test_report_contains_corpus_check, "
+        "and 12 more)."
+    )
+    assert (
+        bio_mod._strip_filler_listing(filler)
+        == "No module docstring; defines 15 functions."
+    )
+
+
+def test_rank_oldest_strips_the_name_dump_from_a_filler_summary(repo: Path, graph):
+    """A14: 'No module docstring; defines 15 functions (a, b, c, ...)' is a
+    raw name dump standing in for prose. The fact survives; the dump does
+    not."""
+    commits = read_history(repo)
+    graph.nodes["engine"]["summary"] = (
+        "No module docstring; defines 15 functions (make_inputs, "
+        "test_report_contains_header, test_report_contains_corpus_check, "
+        "and 12 more)."
+    )
+    graph.nodes["engine"]["why"] = ""
+    entries = rank_oldest(
+        graph, first_touch_index(commits),
+        {"engine.py", "util.py", "README.md"}, path_commit_counts(commits),
+    )
+    engine = next(e for e in entries if e.source_file == "engine.py")
+    assert engine.summary == "No module docstring; defines 15 functions."
+    assert "make_inputs" not in engine.summary
+
+
+def test_rank_oldest_gives_an_honest_fallback_when_there_is_nothing_to_say(
+    repo: Path, graph
+):
+    """A14: fastapi's `security/open_id_connect_url.py` rendered a heading
+    and a badge with zero prose beneath it — the only entry in its section
+    with nothing to say. An entry with no summary and no why at all gets the
+    same one-line, honest note the rest of this module already uses for
+    'we don't know'."""
+    commits = read_history(repo)
+    graph.nodes["util"]["summary"] = ""
+    graph.nodes["util"].pop("why", None)
+    entries = rank_oldest(
+        graph, first_touch_index(commits),
+        {"engine.py", "util.py", "README.md"}, path_commit_counts(commits),
+    )
+    util = next(e for e in entries if e.source_file == "util.py")
+    assert util.summary == "No narrative excavated for this file yet."
+
+
+def test_rank_oldest_prefers_real_narrative_over_a_busier_filler_only_file(
+    repo: Path, graph
+):
+    """A14: before this fix, a filler summary was truthy, so it counted as
+    'has narrative' in the same-day tie-break and could outrank a file with
+    something real to say purely by having more commits since. It must not."""
+    commits = read_history(repo)
+    graph.nodes["engine"]["summary"] = (
+        "No module docstring; defines 20 functions (a, b, c, d, e, f, g, h)."
+    )
+    graph.nodes["engine"]["why"] = ""
+    counts = path_commit_counts(commits)
+    counts["engine.py"] = 999  # busiest by far, but has nothing real to say
+    entries = rank_oldest(
+        graph, first_touch_index(commits),
+        {"engine.py", "util.py", "README.md"}, counts,
+    )
+    assert entries[0].source_file == "util.py", (
+        "a filler-only summary must not outrank real narrative just because "
+        "it has more commits since"
+    )
+
+
+# --------------------------------------------------------------------------
 # Section: most scarred
 # --------------------------------------------------------------------------
 
@@ -348,6 +437,63 @@ def test_citations_survive_into_the_story(graph):
     assert top.citation.pr == 1357
     assert top.citation.sha.startswith("aaaa")
     assert top.confidence == "EXTRACTED"
+
+
+# --------------------------------------------------------------------------
+# A12: the recognised "incidents get pinned" scaffold sentence
+# --------------------------------------------------------------------------
+
+
+def test_trim_scaffold_sentence_cuts_the_recognised_meta_sentence_but_keeps_the_rest():
+    text = (
+        "detect.py decides what ever reaches the graph, so every filter bug "
+        "is silent data loss. This file is where each such incident is "
+        "pinned by issue number so the heuristics can keep being tightened "
+        "without re-losing files."
+    )
+    assert bio_mod._trim_scaffold_sentence(text) == (
+        "detect.py decides what ever reaches the graph, so every filter bug "
+        "is silent data loss."
+    )
+
+
+def test_trim_scaffold_sentence_leaves_a_different_shape_alone():
+    """Only the narrow 'this file is where ... is pinned' shape is cut — the
+    module's *other* repeated shapes ('became the place ... gets pinned',
+    'the pin board for ...') each name a specific kind of bug and carry real
+    information, so they are left alone."""
+    text = (
+        "Added alongside the watch helpers; it then became the pin board "
+        "for every silent-data-loss bug in the update/hook rebuild path."
+    )
+    assert bio_mod._trim_scaffold_sentence(text) == text
+
+
+def test_trim_scaffold_sentence_never_empties_a_blurb_that_is_only_the_scaffold():
+    text = "This file is where each such incident is pinned by issue number."
+    assert bio_mod._trim_scaffold_sentence(text) == text
+
+
+def test_rank_scarred_trims_the_pin_scaffold_sentence_from_why():
+    G = nx.Graph()
+    G.add_node(
+        "a", label="a.py", source_file="a.py", source_location="L1",
+        scar_count=3, churn_score=0.5,
+        why=(
+            "a.py decides what gets through, so every filter bug is a real "
+            "bug. This file is where each such incident is pinned by issue "
+            "number so the heuristics can keep improving."
+        ),
+        scars=[
+            {
+                "desc": "a real production regression that broke every caller.",
+                "commit": "a" * 40,
+            }
+        ],
+    )
+    node = rank_scarred(G)[0]
+    assert "pinned by issue number" not in node.why
+    assert "a.py decides what gets through" in node.why
 
 
 def test_is_test_path_recognises_common_shapes():
@@ -856,6 +1002,176 @@ def test_build_biography_load_bearing_test_skew_note_reaches_the_page(tmp_path: 
     assert needle in html
     md = to_markdown(bio)
     assert needle in md
+
+
+# --------------------------------------------------------------------------
+# A12: cross-section deduplication
+# --------------------------------------------------------------------------
+
+
+def test_dedupe_cross_section_narrative_prunes_a_load_bearing_duplicate_of_a_scarred_card():
+    """Measured live on this repo: tests/test_languages.py is both 'the most
+    scarred' and 'the load-bearing hack', and both cards carried the same
+    `why` sentence and the same lead story citing the same commit."""
+    shared_story = ScarStory(desc="a real regression", citation=Citation(sha="a" * 40))
+    other_story = ScarStory(desc="a second, different incident", citation=Citation(sha="b" * 40))
+    scarred = [
+        ScarredNode(
+            node_id="n", label="shared.py", source_file="shared.py",
+            scar_count=5, churn_score=0.9, why="Why shared.py exists.",
+            stories=[shared_story, other_story],
+        )
+    ]
+    load_bearing = LoadBearing(
+        node_id="n", label="shared.py", source_file="shared.py",
+        score=1.0, churn_score=0.9, centrality=0.5, degree=10,
+        why="Why shared.py exists.",
+        stories=[shared_story, other_story],
+    )
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred, load_bearing=load_bearing)
+    bio_mod._dedupe_cross_section_narrative(bio)
+    # Markdown has no cross-reference chip the way HTML's note_appearance
+    # does, so the duplicate paragraph is replaced with a plain-text pointer
+    # rather than just vanishing — correct in both renderers with no
+    # format-specific logic.
+    assert bio.load_bearing.why == (
+        "See the most scarred code section above for why this file exists."
+    )
+    assert bio.load_bearing.stories == [], (
+        "both stories were already cited in the most-scarred card above"
+    )
+    # The card the duplicate was pruned from is untouched.
+    assert bio.scarred[0].why == "Why shared.py exists."
+    assert bio.scarred[0].stories == [shared_story, other_story]
+
+
+def test_dedupe_cross_section_narrative_prunes_a_graveyard_duplicate_of_a_scarred_citation():
+    citation = Citation(sha="c" * 40)
+    story = ScarStory(desc="an approach was tried and reverted", citation=citation)
+    scarred = [
+        ScarredNode(
+            node_id="n", label="x.py", source_file="x.py",
+            scar_count=1, churn_score=0.3, stories=[story],
+        )
+    ]
+    graveyard = [
+        GraveEntry(
+            kind="abandoned", title="x.py",
+            detail="an approach was tried and reverted", citation=citation,
+        ),
+        GraveEntry(
+            kind="deleted", title="y.py, z.py",
+            detail="2 files removed together", citation=Citation(sha="d" * 40),
+        ),
+    ]
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred, graveyard=graveyard)
+    bio_mod._dedupe_cross_section_narrative(bio)
+    assert [e.kind for e in bio.graveyard] == ["deleted"], (
+        "the abandoned entry duplicated the most-scarred card's own citation"
+    )
+
+
+def test_dedupe_cross_section_narrative_clears_a_repeated_oldest_blurb_in_a_later_card():
+    oldest = [
+        OldestEntry(
+            source_file="x.py", label="x.py", first_sha="a" * 40,
+            first_date="2024-01-01T00:00:00+00:00", first_subject="feat: x",
+            age_days=500.0, commits_since=10,
+            why="x.py exists to do the one thing nothing else does.",
+        )
+    ]
+    scarred = [
+        ScarredNode(
+            node_id="n", label="x.py", source_file="x.py",
+            scar_count=2, churn_score=0.4,
+            why="x.py exists to do the one thing nothing else does.",
+            stories=[ScarStory(desc="a real incident", citation=Citation(sha="b" * 40))],
+        )
+    ]
+    bio = Biography(stats=RepoStats(name="x"), oldest=oldest, scarred=scarred)
+    bio_mod._dedupe_cross_section_narrative(bio)
+    assert bio.oldest[0].why == "x.py exists to do the one thing nothing else does."
+    assert bio.scarred[0].why == (
+        "See the oldest surviving code section above for why this file exists."
+    ), "the oldest section above already showed this exact text"
+
+
+def test_dedupe_cross_section_narrative_leaves_distinct_content_alone():
+    scarred = [
+        ScarredNode(
+            node_id="n", label="x.py", source_file="x.py",
+            scar_count=1, churn_score=0.2, why="one story",
+            stories=[ScarStory(desc="incident", citation=Citation(sha="a" * 40))],
+        )
+    ]
+    load_bearing = LoadBearing(
+        node_id="n2", label="y.py", source_file="y.py",
+        score=1.0, churn_score=0.5, centrality=0.5, degree=5,
+        why="a completely different file's story",
+        stories=[ScarStory(desc="unrelated", citation=Citation(sha="b" * 40))],
+    )
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred, load_bearing=load_bearing)
+    bio_mod._dedupe_cross_section_narrative(bio)
+    assert bio.scarred[0].why == "one story"
+    assert bio.load_bearing.why == "a completely different file's story"
+    assert len(bio.load_bearing.stories) == 1
+
+
+def test_build_biography_dedupes_cross_section_narrative_end_to_end(tmp_path: Path):
+    """The wiring in build_biography, not just the helper in isolation: a
+    node that wins both 'most scarred' and 'the load-bearing hack' must not
+    show the same why-text and the same lead citation twice."""
+    root = tmp_path / "demo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "a.py").write_text("value = 0\n", encoding="utf-8")
+    _git(root, "add", "-A", date="2024-01-01T00:00:00+00:00")
+    _git(root, "commit", "-q", "-m", "feat: a", date="2024-01-01T00:00:00+00:00")
+    for day in range(1, 4):
+        (root / "a.py").write_text(f"value = {day}\n", encoding="utf-8")
+        stamp = f"2024-01-0{day + 1}T00:00:00+00:00"
+        _git(root, "add", "-A", date=stamp)
+        _git(root, "commit", "-q", "-m", f"fix: a bug {day}", date=stamp)
+    sha = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    G = nx.Graph()
+    G.add_node(
+        "a", label="a.py", source_file="a.py", source_location="L1", community=0,
+        why="a.py is the one place every load-bearing bug lands.",
+        churn_score=0.9, scar_count=3, gotchas=["it is easy to get this wrong."],
+        scars=[
+            {
+                "desc": "a.py silently corrupted every downstream read for a week.",
+                "commit": sha, "date": "2024-01-04T00:00:00+00:00",
+            }
+        ],
+    )
+    # find_load_bearing weighs centrality (summed degree over the file's own
+    # nodes) — a single isolated node scores zero regardless of churn, so a
+    # neighbour is needed for "a" to be eligible to win the section at all.
+    G.add_node("b", label="b.py", source_file="b.py", source_location="L1", community=0)
+    G.add_edge("a", "b")
+    bio = build_biography(G, {0: ["a", "b"]}, root, llm=False, verbose=False)
+    assert bio.scarred and bio.load_bearing
+    assert bio.load_bearing.source_file == "a.py"
+    # "a.py" is old enough to also lead the oldest-code section (page order:
+    # oldest, scarred, load-bearing), so that is the appearance every later
+    # section's cross-reference points back to.
+    assert bio.oldest and bio.oldest[0].source_file == "a.py"
+    assert bio.load_bearing.why == (
+        "See the oldest surviving code section above for why this file exists."
+    ), "duplicated an earlier card's own why text instead of pointing back to it"
+    assert bio.load_bearing.stories == [], "duplicated the most-scarred card's own citation"
+    # The page still cross-references the sections (note_appearance) — and,
+    # since markdown has no equivalent chip, so does the plain-text note in
+    # `why` above, which both renderers print without any special-casing.
+    html = to_html(bio)
+    assert 'class="badge xref"' in html
+    md = to_markdown(bio)
+    assert "See the oldest surviving code section above" in md
 
 
 # --------------------------------------------------------------------------
@@ -1565,6 +1881,58 @@ def test_markdown_code_spans_carry_no_backslashes(repo: Path, graph):
     assert "test\\_" not in "".join(spans)
 
 
+def test_commit_subject_backticks_render_as_code_not_literal_marks():
+    """A13: a gitmoji-style subject's backtick-fenced code must not leak as
+
+    literal backtick characters into HTML, and must not be corrupted by
+    `_md_esc`'s blanket backslash-escaping in Markdown either. Real example
+    from fastapi's own history: 'Add `description` parameter to all the
+    security scheme classes, e.g. `APIKeyQuery(name="key", ...)`'.
+    """
+    subject = 'Add `description` parameter to `APIKeyQuery(name="key")`'
+    bio = Biography(
+        stats=RepoStats(name="x"),
+        graveyard=[
+            GraveEntry(
+                kind="revert",
+                title="src/security.py",
+                detail="Reverted: something else entirely",
+                citation=Citation(sha="a" * 40, date="2024-01-01T00:00:00+00:00"),
+                subject=subject,
+            )
+        ],
+    )
+    html = to_html(bio)
+    assert "`description`" not in html, "literal backticks must not reach HTML"
+    assert "<code>description</code>" in html
+    assert '<code>APIKeyQuery(name=&quot;key&quot;)</code>' in html
+
+    md = to_markdown(bio)
+    assert "\\`description\\`" not in md, "backslash-escaped backticks are wrong too"
+    assert "`description`" in md
+    assert "`APIKeyQuery(name=\"key\")`" in md
+
+
+def test_era_sample_subject_backticks_render_as_code():
+    """A13: the era 'what was actually being committed' list is also raw
+    ``commit.subject`` text, not mined prose — same defect, same fix."""
+    era = Era(
+        start="2024-01-01T00:00:00+00:00",
+        end="2024-02-01T00:00:00+00:00",
+        commit_count=1,
+        author_count=1,
+        label="Early days",
+        sample_subjects=["fix: correct the boundary handling in `_md_code`"],
+    )
+    bio = Biography(stats=RepoStats(name="x"), eras=[era])
+    html = to_html(bio)
+    assert "`_md_code`" not in html
+    assert "<code>_md_code</code>" in html
+    md = to_markdown(bio)
+    assert "\\`_md_code\\`" not in md
+    assert "`_md_code`" in md
+
+
 def test_the_heading_outline_is_navigable(repo: Path, graph):
     """A3: every h2 was the string "Section one".."Section five"."""
     html = to_html(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
@@ -1857,11 +2225,15 @@ def test_story_overflow_is_collapsed_not_discarded():
     ranked = rank_scarred(G)
     assert len(ranked[0].stories) == 9, "narratives past the fourth must survive"
     html = to_html(Biography(stats=RepoStats(name="x"), scarred=ranked))
-    assert "42 scar commits" in html and "9 narrated incidents" in html
+    assert "42 scar commits" in html
+    # A15: the badge must not present the shown count as the true total when
+    # the excavation's scar_count (42) exceeds what got narrated (9).
+    assert "9 of 42 narrated incidents" in html
     assert "5 more recorded incidents" in html
     for story in ranked[0].stories:
         assert _html.escape(story.desc) in html
     md = to_markdown(Biography(stats=RepoStats(name="x"), scarred=ranked))
+    assert "9 of 42 narrated incidents" in md
     assert "<details><summary>5 more recorded incidents</summary>" in md
 
 
@@ -1905,6 +2277,29 @@ def test_no_cross_reference_link_lives_inside_a_details_summary():
     # ...but never inside a <summary>.
     for summary in re.findall(r"<summary>.*?</summary>", html, re.DOTALL):
         assert "<a " not in summary, summary
+
+
+def test_collapsed_scarred_card_does_not_repeat_its_sumline_in_the_body():
+    """A12: every collapsed card on the real page repeated its own `.sumline`
+    teaser verbatim as the first line of its expanded body — the same
+    sentence, read once collapsed and once again on open. The teaser stays
+    (it is what lets a reader scan without opening); the body's own copy of
+    the identical text does not."""
+    story = ScarStory(desc="a regression that broke every caller", citation=Citation(sha="a" * 40))
+    scarred = [
+        ScarredNode(
+            node_id=f"n{i}", label=f"f{i}.py", source_file=f"f{i}.py",
+            scar_count=3, churn_score=0.4, why=f"why f{i}.py exists and matters",
+            stories=[story],
+        )
+        for i in range(5)  # position 5 (index 4) is past MAX_STORIES_PER_NODE-style cutoff: collapsed
+    ]
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred)
+    html = to_html(bio)
+    assert html.count("why f4.py exists and matters") == 1
+    # An *open* card (position <= 4) has no teaser, so its why paragraph is
+    # the only place the text appears — and must still render.
+    assert html.count("why f0.py exists and matters") == 1
 
 
 def test_era_band_label_truncates_at_a_word_boundary():
@@ -2158,6 +2553,135 @@ def test_regions_are_named_after_the_file_or_directory_that_dominates_them():
     assert explicit[1] == "vendor", "a blank explicit label must not win"
 
 
+def test_colliding_region_labels_are_disambiguated_deterministically():
+    """A16: three genuinely distinct communities can each independently earn
+    the exact same name — a large file's own function-symbol nodes landing
+    in different Leiden communities than its file-hub node is the real case
+    this was found on (``sprawl/extract.py`` named three separate regions on
+    this repo's own biography). Each name is individually correct; a reader
+    just cannot tell the three circles apart. The fix is a suffix, not a
+    dedup, and it has to survive the same determinism guarantee every other
+    region name gets.
+    """
+    derive = bio_mod.derive_community_labels
+    G = nx.Graph()
+
+    # cid 5 (lowest -> processed first -> keeps the bare name).
+    for i in range(3):
+        G.add_node(f"e5_{i}", label=f"x{i}", source_file="sprawl/extract.py", community=5)
+    G.add_node("e5_stray", label="s", source_file="sprawl/misc.py", community=5)
+
+    # cid 37: also majority-named "sprawl/extract.py", but its *other* two
+    # members recur on one specific file ("sprawl/build.py") -> a file-based
+    # distinguisher is available and preferred.
+    for i in range(3):
+        G.add_node(f"e37_{i}", label=f"x{i}", source_file="sprawl/extract.py", community=37)
+    for i in range(2):
+        G.add_node(f"e37_b{i}", label=f"b{i}", source_file="sprawl/build.py", community=37)
+
+    # cid 107: same majority name again, but its other three members recur on
+    # one *directory* ("tests/fixtures/") rather than any single file -> a
+    # directory-based distinguisher is available instead.
+    for i in range(3):
+        G.add_node(f"e107_{i}", label=f"x{i}", source_file="sprawl/extract.py", community=107)
+    for name in ("a", "b", "c"):
+        G.add_node(
+            f"e107_f{name}", label=name,
+            source_file=f"tests/fixtures/{name}.py", community=107,
+        )
+
+    # cid 200: same majority name again, but nothing else recurs at all (three
+    # unrelated single-occurrence files/dirs) -> no meaningful distinguisher
+    # exists, so this one falls back to a plain ordinal.
+    for i in range(3):
+        G.add_node(f"e200_{i}", label=f"x{i}", source_file="sprawl/extract.py", community=200)
+    for name, path in (("a", "a/one.py"), ("b", "b/two.py"), ("c", "c/three.py")):
+        G.add_node(f"e200_{name}", label=name, source_file=path, community=200)
+
+    communities = {
+        5: [f"e5_{i}" for i in range(3)] + ["e5_stray"],
+        37: [f"e37_{i}" for i in range(3)] + [f"e37_b{i}" for i in range(2)],
+        107: [f"e107_{i}" for i in range(3)] + ["e107_fa", "e107_fb", "e107_fc"],
+        200: [f"e200_{i}" for i in range(3)] + ["e200_a", "e200_b", "e200_c"],
+    }
+    labels = derive(G, communities)
+
+    # The lowest cid keeps the bare, undecorated name.
+    assert labels[5] == "sprawl/extract.py"
+    # The others are disambiguated, meaningfully when the data allows it...
+    assert labels[37] == "sprawl/extract.py (with build.py)"
+    assert labels[107] == "sprawl/extract.py (near tests/fixtures/)"
+    # ...and with a plain, still-unique ordinal when it does not.
+    assert re.fullmatch(r"sprawl/extract\.py \(\d+\)", labels[200])
+    # No two communities ever end up reading as the same region.
+    assert len({labels[5], labels[37], labels[107], labels[200]}) == 4
+    # Determinism: repeated calls over the same graph must be byte-identical,
+    # not just internally consistent — this is what lets two runs (and the
+    # HTML/Markdown twins of one run) print the same names.
+    assert derive(G, communities) == labels
+    assert derive(G, communities) == derive(G, communities)
+
+
+def test_a_derived_label_colliding_with_an_explicit_one_is_suffixed_not_the_explicit_one():
+    """An explicit label — hand-written or from an LLM naming pass — is a
+    deliberate act and must never be edited, even to disambiguate it. Only a
+    *derived* name that collides with it is the one that gets suffixed.
+    """
+    derive = bio_mod.derive_community_labels
+    G = nx.Graph()
+    for i in range(3):
+        G.add_node(f"n{i}", label=f"n{i}", source_file="sprawl/extract.py", community=2)
+    communities = {1: ["ghost"], 2: ["n0", "n1", "n2"]}
+    labels = derive(G, communities, {1: "sprawl/extract.py"})
+    assert labels[1] == "sprawl/extract.py", "the explicit label must be untouched"
+    assert labels[2] != "sprawl/extract.py"
+    assert labels[2].startswith("sprawl/extract.py (")
+
+
+def test_vendored_regions_stay_on_the_map_but_drop_out_of_the_largest_regions_ranking():
+    """A16's second half: `sprawl/exporters/vendor/sigma.min.js` is real graph
+    structure and used to rank as high as #10 among "the largest regions" —
+    presented as if it were part of the codebase the biography narrates. It
+    should stay on the map (a reader can still see and hover it) but not be
+    counted among the ranked "largest regions" any more than a lockfile is
+    counted among rank_scarred's candidates elsewhere in this module.
+    """
+    G = nx.Graph()
+    for i in range(5):
+        G.add_node(f"a{i}", label=f"f{i}", source_file="pkg/core.py", community=0)
+    for i in range(3):
+        G.add_node(f"b{i}", label=f"g{i}", source_file="pkg/other.py", community=1)
+    for i in range(4):
+        G.add_node(
+            f"c{i}", label=f"h{i}",
+            source_file="sprawl/exporters/vendor/sigma.min.js", community=2,
+        )
+    communities = {
+        0: [f"a{i}" for i in range(5)],
+        1: [f"b{i}" for i in range(3)],
+        2: [f"c{i}" for i in range(4)],
+    }
+    labels = {
+        0: "pkg/core.py",
+        1: "pkg/other.py",
+        2: "sprawl/exporters/vendor/sigma.min.js",
+    }
+    minimap = build_minimap(G, communities, labels, verbose=False)
+    # Still real, still drawn: one disc per community, vendored or not.
+    assert minimap.svg.count("<circle") == 3
+    assert minimap.tile_count == 3
+    # But it is bigger than pkg/other.py's region (4 members vs 3) and must
+    # still not appear in the ranked list the legend/markdown "top" reads.
+    ranked_labels = [label for _o, label, _n in minimap.region_labels]
+    assert ranked_labels and "sprawl/exporters/vendor/sigma.min.js" not in ranked_labels
+    assert set(ranked_labels) == {"pkg/core.py", "pkg/other.py"}
+    # Not named on the map's own top-tile labels either.
+    on_map_labels = re.findall(r'class="mm-label"[^>]*>([^<]+)</text>', minimap.svg)
+    assert not any("sigma" in t or "vendor" in t for t in on_map_labels)
+    # The exclusion is disclosed, not silent.
+    assert "vendor" in minimap.note.lower() or "generated" in minimap.note.lower()
+
+
 def test_the_map_is_the_hero_and_the_activity_chart_leads_the_eras(repo: Path, graph):
     """The owner's report: "the graphs should be hero not the git chart"."""
     html = to_html(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
@@ -2406,6 +2930,24 @@ def test_the_precis_reads_as_a_sentence_not_a_formula(repo: Path, graph):
     assert "how central this file is in the dependency graph" in html
 
 
+def test_load_bearing_score_tooltip_states_the_real_formula(repo: Path, graph):
+    """A15: find_load_bearing computes churn * centrality * (1 + len(gotchas))
+    but the score badge's tooltip used to say "churn x centrality x
+    documented traps" — dropping the +1. On a page whose pitch is "you can
+    check the work", the tooltip must match the code exactly."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    bio.load_bearing = LoadBearing(
+        node_id="n", label="extract.py", source_file="src/extract.py",
+        churn_score=0.93, degree=1658, centrality=0.5, gotchas=[], score=0.4,
+    )
+    html = to_html(bio)
+    assert "churn x centrality x documented traps" not in html
+    assert "churn x centrality x (1 + documented traps)" in html
+    md = to_markdown(bio)
+    assert "churn × centrality × gotcha count" not in md
+    assert "churn × centrality × (1 + documented traps)" in md
+
+
 def test_a_long_author_tail_is_measured_and_explained(repo: Path, graph):
     """d): "199 authors" on a four-month-old repo, with no explanation."""
     bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
@@ -2464,3 +3006,64 @@ def test_same_commit_siblings_collapse_into_one_entry():
     md = to_markdown(bio)
     assert md.count("That first commit: *feat: the big bang*") == 1
     assert "Arrived in the same commit as `src/f0.py`" in md
+
+
+# --------------------------------------------------------------------------
+# The comparison table: scale and synthetic-corpus labelling (A17)
+# --------------------------------------------------------------------------
+
+
+def test_comparison_table_shows_scale_and_labels_synthetic_corpora():
+    """A17: the table used to show only two density ratios, so an
+    11,167-node real repository and a 22-node toy corpus read as peers with
+    nothing to signal the difference, and the `httpx (benchmark)` row read
+    as if it were the real httpx library — it is a synthetic 6-file model of
+    it, per `worked/httpx/README.md`.
+    """
+    stats = RepoStats(name="my-repo", node_count=500, edge_count=900, tracked_files=50)
+    bio = Biography(stats=stats)
+    rows = bio_mod._comparison_rows(bio)
+    assert rows, "the fixture repo must produce comparable rows"
+    # Every row now carries its own scale, not just the two density ratios.
+    for _name, nodes, files, _per_file, _per_node, _is_self in rows:
+        assert nodes > 0 and files > 0
+    names = [r[0] for r in rows]
+    # No row claims to be the real httpx library any more.
+    assert not any(name == "httpx (benchmark)" for name in names)
+    assert any("httpx" in name and "synthetic" in name for name in names)
+
+    html = bio_mod._comparison_html(bio)
+    assert '<th class="num">Nodes</th>' in html
+    assert '<th class="num">Files</th>' in html
+    assert "synthetic benchmark" in html
+    assert "httpx (benchmark)</td>" not in html  # the old, unqualified label
+
+    md = to_markdown(bio)
+    assert "| Repository | Nodes | Files | Nodes / file | Edges / node |" in md
+    assert "synthetic benchmark" in md
+    assert "httpx (benchmark) |" not in md
+
+
+def test_comparison_table_is_computed_live_from_the_worked_corpora():
+    """The reference-corpus numbers must be read from the actual `worked/`
+    graph.json files at render time rather than staying pinned to whatever
+    constants were true when this module was last edited (A17) — otherwise
+    the table silently goes stale the next time those corpora change.
+    """
+    repo_root = Path(__file__).resolve().parents[1]
+    for slug, _label, _nodes, _edges, _files in bio_mod.REFERENCE_GRAPHS:
+        graph_path = repo_root / "worked" / slug / "graph.json"
+        if not graph_path.exists():
+            pytest.skip(f"worked/{slug}/graph.json not present in this checkout")
+        data = json.loads(graph_path.read_text())
+        real_nodes = len(data["nodes"])
+        real_edges = len(data["links"])
+        real_files = len(
+            {n["source_file"] for n in data["nodes"] if n.get("source_file")}
+        )
+        assert bio_mod._live_reference_stats(slug) == (real_nodes, real_edges, real_files)
+
+    # A slug with nothing on disk (an installed package has no `worked/` at
+    # all — it is excluded from the built distribution) falls back cleanly
+    # instead of raising or silently dropping the row.
+    assert bio_mod._live_reference_stats("does-not-exist") is None

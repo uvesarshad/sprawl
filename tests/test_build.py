@@ -1169,6 +1169,118 @@ def test_merge_raw_extraction_tier_scoped(tmp_path):
     )
 
 
+def test_build_merge_carries_forward_excavated_fields_on_reextract(tmp_path):
+    """A19: re-extracting a file's AST tier must not silently drop the
+    why/scars/gotchas/etc. `sprawl excavate`/`sprawl distill` previously wrote
+    onto that file's node. Before this fix, build_merge's tier-scoped replace
+    dropped the old node (excavated fields and all) and let the fresh,
+    excavation-blind node from the new chunk take its place — the exact
+    mechanism behind commit 3b62713 ("kept scar_count and dropped every
+    narrative")."""
+    graph_path = tmp_path / "graph.json"
+    data = {
+        "directed": False,
+        "nodes": [
+            {
+                "id": "app_py", "label": "app.py", "file_type": "code",
+                "source_file": "app.py", "source_location": "L1", "_origin": "ast",
+                "why": "handles auth because sessions leaked across users",
+                "scars": [{"desc": "fixed a session-fixation bug", "commit": "abc1234",
+                            "pr": None, "date": "2026-01-01", "confidence": "EXTRACTED"}],
+                "gotchas": ["the cookie flag must stay Secure in prod"],
+                "churn_score": 4.2,
+                "scar_count": 1,
+                "generated_by": "excavation-llm",
+                "summary_version": 1,
+                "source_confidence": "EXTRACTED",
+                "excavated_at_commit": "abc1234",
+            },
+        ],
+        "links": [],
+    }
+    graph_path.write_text(json.dumps(data), encoding="utf-8")
+
+    # app.py re-extracted this run (content changed, id unchanged since the
+    # file-level id is derived from the path, not the content).
+    chunk = {"nodes": [
+        {"id": "app_py", "label": "app.py", "file_type": "code",
+         "source_file": "app.py", "source_location": "L1", "_origin": "ast"},
+    ], "edges": []}
+    G = build_merge([chunk], graph_path, dedup=False)
+
+    node = G.nodes["app_py"]
+    assert node.get("why") == "handles auth because sessions leaked across users", (
+        "excavated `why` lost across a re-extraction of its file"
+    )
+    assert node.get("scars") and node["scars"][0]["desc"] == "fixed a session-fixation bug", (
+        "excavated `scars` lost across a re-extraction of its file"
+    )
+    assert node.get("gotchas") == ["the cookie flag must stay Secure in prod"], (
+        "excavated `gotchas` lost across a re-extraction of its file"
+    )
+    assert node.get("churn_score") == 4.2 and node.get("scar_count") == 1, (
+        "deterministic enrichment fields lost across a re-extraction of its file"
+    )
+    assert node.get("generated_by") == "excavation-llm"
+    assert node.get("excavated_at_commit") == "abc1234"
+
+
+def test_merge_raw_extraction_carries_forward_excavated_fields_on_reextract(tmp_path):
+    """A19 raw-path mirror: merge_raw_extraction (extract --no-cluster
+    incremental) must carry excavated fields forward the same way build_merge
+    does."""
+    from sprawl.build import merge_raw_extraction
+
+    graph_path = tmp_path / "graph.json"
+    data = {
+        "directed": False,
+        "nodes": [
+            {
+                "id": "app_py", "label": "app.py", "file_type": "code",
+                "source_file": "app.py", "source_location": "L1", "_origin": "ast",
+                "why": "handles auth because sessions leaked across users",
+                "scar_count": 1,
+            },
+        ],
+        "links": [],
+    }
+    graph_path.write_text(json.dumps(data), encoding="utf-8")
+
+    new = {"nodes": [
+        {"id": "app_py", "label": "app.py", "file_type": "code",
+         "source_file": "app.py", "source_location": "L1", "_origin": "ast"},
+    ], "edges": [], "input_tokens": 0, "output_tokens": 0}
+    out = merge_raw_extraction(new, graph_path)
+
+    merged = {n["id"]: n for n in out["nodes"]}
+    assert merged["app_py"].get("why") == "handles auth because sessions leaked across users", (
+        "excavated `why` lost across a raw re-extraction of its file"
+    )
+    assert merged["app_py"].get("scar_count") == 1, (
+        "deterministic enrichment field lost across a raw re-extraction of its file"
+    )
+
+
+def test_build_merge_deleted_file_does_not_carry_forward_excavated_fields(tmp_path):
+    """A19 boundary: a genuinely deleted file (via prune_sources) must NOT
+    have its excavated fields resurrected onto anything — carry-forward only
+    applies when the SAME source_file produced a fresh node this run."""
+    graph_path = tmp_path / "graph.json"
+    data = {
+        "directed": False,
+        "nodes": [
+            {"id": "old_py", "label": "old.py", "file_type": "code",
+             "source_file": "old.py", "source_location": "L1", "_origin": "ast",
+             "why": "some narrative", "scar_count": 3},
+        ],
+        "links": [],
+    }
+    graph_path.write_text(json.dumps(data), encoding="utf-8")
+
+    G = build_merge([], graph_path, prune_sources=["old.py"], dedup=False)
+    assert "old_py" not in G, "deleted file's node must actually be pruned"
+
+
 def test_is_ast_tier_legacy_fallback():
     """#2334: _origin wins when present; unstamped legacy items fall back to
     the source_location shape (AST emits 'L<line>', semantic emits null)."""

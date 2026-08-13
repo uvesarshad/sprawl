@@ -872,7 +872,7 @@ _STOPWORDS = frozenset(
 )
 
 #: Fraction of a claim's content words that must also appear in the commit
-#: message(s) it cites before the claim may keep an ``EXTRACTED`` label.
+#: message(s) it cites before the claim earns the ``EXTRACTED`` label.
 #:
 #: 0.30 rather than something stricter because the claim is a *paraphrase*, not
 #: a quotation: an honest EXTRACTED claim rewrites "fix: guard against empty
@@ -880,9 +880,19 @@ _STOPWORDS = frozenset(
 #: empty on the first paint", which shares the nouns and verbs but not the
 #: function words. Requiring most of the claim to appear verbatim would
 #: reclassify nearly every truthful EXTRACTED claim as INFERRED, which is a
-#: worse error than the reverse: INFERRED is the humbler label, and this check
-#: only ever *downgrades* — the model's own EXTRACTED self-report is a necessary
-#: condition, never a sufficient one.
+#: worse error than the reverse: INFERRED is the humbler label.
+#:
+#: A18: this check is the sole source of truth for the stored label, in both
+#: directions — it downgrades a self-reported EXTRACTED the evidence doesn't
+#: back up, and it upgrades a self-reported INFERRED when the cited commit's
+#: own text turns out to state the claim (a model being modest, or simply
+#: wrong about its own confidence, is not grounds to under-report what the
+#: evidence actually supports). What keeps this from over-crediting a vague
+#: INFERRED deduction is that the match is still against the EVIDENCE TEXT
+#: ITSELF — a real commit message/body/diff, not the model's paraphrase of it —
+#: and citing a real commit is necessary but not sufficient on its own: a
+#: citation only proves relevance, this overlap is what proves the message
+#: actually said it.
 EXTRACTED_OVERLAP_THRESHOLD = 0.30
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{2,}")
@@ -1093,17 +1103,31 @@ def _clean(text: object, limit: int) -> str:
 
 
 def _claim_confidence(claim: object, self_reported: object, commits: list) -> str:
-    """Verified confidence for one claim.
+    """Verified confidence for one claim — independent of what the model said.
 
-    The model self-reports, and this function can only ever *lower* that. A
-    claim is ``EXTRACTED`` when the model said so **and** the claim's own
-    wording measurably tracks the commit message(s) it cites — the machine-side
-    check that stops "EXTRACTED" from meaning "I felt sure". A claim supported
-    only by a diff, which is the normal case for a true deduction, comes out
-    ``INFERRED``, which is exactly what the PRD asks for.
+    A18: the model's self-report used to be a *necessary* condition (this
+    function could only ever lower a self-reported EXTRACTED, never raise a
+    self-reported INFERRED), which meant a model that played it safe and
+    said INFERRED for a claim its cited commit actually stated verbatim was
+    taken at its word — under-confidence was never caught, only
+    over-confidence was. That is the same "trust but don't verify" gap
+    :func:`_apply_citation_filter` already closes for citations and version
+    tokens: a claim being modestly labelled is not evidence the underlying
+    commit stays silent, so the label should not depend on which way the
+    model was wrong.
+
+    The check itself is unchanged: whether the claim's own wording measurably
+    tracks the commit message(s) it cites (:data:`EXTRACTED_OVERLAP_THRESHOLD`).
+    What changed is that it is now the sole authority — evaluated regardless
+    of *self_reported*, in both directions. A claim whose cited commit message
+    genuinely states it earns EXTRACTED even if the model called it INFERRED;
+    a claim the message does not support is INFERRED even if the model called
+    it EXTRACTED. This still cannot be fooled by a citation alone: a claim
+    supported only by a diff (the normal case for a true deduction, with
+    nothing in the message to overlap) comes out INFERRED, exactly as the PRD
+    asks — this function only ever upgrades on a genuine textual match against
+    the evidence itself, never merely because a citation resolved.
     """
-    if str(self_reported or "").strip().upper() != CONFIDENCE_EXTRACTED:
-        return CONFIDENCE_INFERRED
     evidence = " ".join(str(getattr(c, "message", "") or "") for c in commits)
     return CONFIDENCE_EXTRACTED if _overlap(claim, evidence) >= EXTRACTED_OVERLAP_THRESHOLD else CONFIDENCE_INFERRED
 

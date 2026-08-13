@@ -708,6 +708,42 @@ def _display_label(data: dict, source_file: str) -> str:
     return label
 
 
+#: excavate._structural_python_summary's own fixed sentinel for "no docstring,
+#: here is what the module defines instead" — real narrative (a human
+#: docstring's first paragraph, or an LLM-written summary) never begins this
+#: way, which makes it a precise, dependency-free way to tell "nothing to
+#: say" apart from "something to say" without re-parsing the source (A14).
+_FILLER_SUMMARY_RE = re.compile(r"^no module docstring\b", re.IGNORECASE)
+
+#: A14: the one honest line for an oldest-code entry with nothing else to
+#: say — the same "we don't know, so we say so" pattern this module already
+#: uses everywhere else (`find_load_bearing`'s `reason`, every `bio.gaps`
+#: entry), rather than a bare heading and badges next to entries that do have
+#: something to say.
+_NO_NARRATIVE_FALLBACK = "No narrative excavated for this file yet."
+
+
+def _is_filler_summary(text: str) -> bool:
+    """True for the deterministic "no docstring" fallback description."""
+    return bool(text) and bool(_FILLER_SUMMARY_RE.match(text.strip()))
+
+
+def _strip_filler_listing(filler_summary: str) -> str:
+    """Keep the fact, drop the name dump (A14).
+
+    ``excavate._structural_python_summary`` writes e.g. "No module
+    docstring; defines 15 functions (make_inputs,
+    test_report_contains_header, test_report_contains_corpus_check, ...)."
+    — true, and the first clause is a real, useful fact. The parenthetical
+    name list is not prose; it is what makes the sentence read as a broken
+    export standing in for one, especially as the first line of a card built
+    everywhere else from narrative sentences. Stripping just the listing
+    keeps the honest structural fact ("defines 15 functions") and drops the
+    part that reads as a bug.
+    """
+    return re.sub(r"\s*\([^)]*\)", "", filler_summary).strip()
+
+
 def _as_float(value: object) -> float | None:
     try:
         parsed = float(value)  # type: ignore[arg-type]
@@ -1353,6 +1389,41 @@ def dedupe_nodes_by_source(G: nx.Graph) -> dict[str, tuple[str, dict]]:
     return {source: (nid, data) for source, (_r, nid, data) in best.items()}
 
 
+#: A12: a recognised no-new-information sentence shape found live in this
+#: repo's own excavated `why` text — "This file is where each such incident
+#: is pinned by issue number..." / "...where each report gets pinned: a
+#: fixture line plus a test naming the grammar node...". It is LLM-authored
+#: free text (mined by sprawl/distill.py, not generated here), so this is not
+#: a template to fix at the source — it is a specific, repeated way of saying
+#: "the stories below cite an issue number", which every story already shows
+#: structurally by citing one. Deliberately narrow: the *other* repeated
+#: shapes seen on this page ("became the place ... gets pinned", "the pin
+#: board for ...", "the regression net for ...") each name a specific kind of
+#: bug or a specific place and are left alone — cutting those would remove
+#: real information, not just restate it.
+_SCAR_META_SENTENCE_RE = re.compile(
+    r"(?:^|(?<=[.!?])\s+)"
+    r"this (?:file|module) is where (?:each|every|such)[^.!?]*?"
+    r"(?:is|are|gets?|get) pinned[^.!?]*[.!?]",
+    re.IGNORECASE,
+)
+
+
+def _trim_scaffold_sentence(text: str) -> str:
+    """Cut the recognised no-new-information sentence in :data:`_SCAR_META_SENTENCE_RE`.
+
+    Only ever removes a *full* sentence, and only when something else in the
+    text survives — a blurb that is nothing but this sentence keeps it rather
+    than being reduced to nothing (that failure mode is A14's, not this
+    one's).
+    """
+    if not text:
+        return text
+    trimmed = _SCAR_META_SENTENCE_RE.sub(" ", text)
+    trimmed = re.sub(r"\s+", " ", trimmed).strip()
+    return trimmed if trimmed else text
+
+
 def _story_interest(desc: str) -> float:
     """How much a maintainer would want to read this scar. Higher is better.
 
@@ -1458,8 +1529,11 @@ def rank_scarred(G: nx.Graph, *, limit: int = MAX_SCARRED_NODES) -> list[Scarred
                 source_file=source,
                 scar_count=count,
                 churn_score=_as_float(data.get("churn_score")),
-                summary=_clean(data.get("summary")),
-                why=_clean(data.get("why")),
+                # A12: cut the recognised "this file is where incidents get
+                # pinned" restatement — every story below it already shows
+                # that structurally, by citing an issue number.
+                summary=_trim_scaffold_sentence(_clean(data.get("summary"))),
+                why=_trim_scaffold_sentence(_clean(data.get("why"))),
                 stories=stories,
                 rank_score=math.log1p(max(0, count)) * (1.0 + best),
             )
@@ -1684,6 +1758,30 @@ def rank_oldest(
         age = (reference - when).total_seconds() / 86400.0
         node = by_source.get(path)
         data = node[1] if node else {}
+        raw_summary = _clean(data.get("summary")) if data else ""
+        raw_why = _trim_scaffold_sentence(_clean(data.get("why")) if data else "")
+        # A14: `raw_summary` can be excavate._structural_python_summary's own
+        # "no docstring" fallback — a real fact ("defines 15 functions")
+        # followed by a raw name-dump in parentheses that is not prose and
+        # reads as a broken export standing in for one. And a candidate can
+        # have neither field at all (no summary, no why — fastapi's
+        # `security/open_id_connect_url.py`: a heading and a badge with
+        # nothing beneath, the only entry in its section with nothing to
+        # say). Both get the same treatment this module already uses
+        # everywhere else for "we don't know": say so, honestly and briefly,
+        # rather than printing a name dump or leaving the card silently bare.
+        # `has_narrative` feeds the tie-break below and is deliberately
+        # ``False`` for the filler case too — a name dump must not outrank a
+        # file the excavation actually wrote something about.
+        if raw_summary and _is_filler_summary(raw_summary):
+            display_summary = _strip_filler_listing(raw_summary)
+            has_narrative = bool(raw_why)
+        elif raw_summary or raw_why:
+            display_summary = _trim_scaffold_sentence(raw_summary)
+            has_narrative = True
+        else:
+            display_summary = _NO_NARRATIVE_FALLBACK
+            has_narrative = False
         entry = OldestEntry(
             source_file=path,
             label=_display_label(data, path),
@@ -1692,8 +1790,8 @@ def rank_oldest(
             first_subject=commit.subject,
             age_days=age,
             commits_since=touches,
-            summary=_clean(data.get("summary")) if data else "",
-            why=_clean(data.get("why")) if data else "",
+            summary=display_summary,
+            why=raw_why,
         )
         rows.append(
             (
@@ -1702,7 +1800,7 @@ def rank_oldest(
                     # equally old, so the ordering inside a day is ours to make
                     # useful rather than arbitrary.
                     -int(age),
-                    0 if data.get("summary") or data.get("why") else 1,
+                    0 if has_narrative else 1,
                     -touches,
                     path,
                 ),
@@ -2387,13 +2485,32 @@ def build_minimap(
         )
     parts.append("</g>")
 
+    # A16: a region whose derived label is a vendored/generated/metadata path
+    # (e.g. `sprawl/exporters/vendor/sigma.min.js`, majority-naming its own
+    # single-file community) is real graph structure, not a bug — but it is
+    # not "the codebase" in the sense a reader parses "the largest regions"
+    # to mean, and used to rank as high as #10 among them with nothing to
+    # say otherwise. It stays on the map (every disc below still renders,
+    # still gets a hover `<title>`, still keeps its ordinal for prose
+    # coupling) but is excluded from both ranked-by-size views: the on-map
+    # named top `MINIMAP_LABELLED_TILES` and the legend's `region_labels`
+    # list — the same exclude-don't-delete treatment `_is_noise_path` gets
+    # everywhere else in this module (rank_scarred, rank_oldest,
+    # build_graveyard, _dir_counts).
+    ranked_tiles = [
+        t
+        for t in tiles
+        if not (_is_noise_path(t["label"]) or _is_metadata_path(t["label"]))
+    ]
+    excluded_noise = len(tiles) - len(ranked_tiles)
+
     # Name the biggest regions on the map itself (work item 2). Until
     # `derive_community_labels` landed there was nothing worth writing here —
     # "Community 217" is not a caption — but a real path is, and a map whose
     # six largest discs are named is a map a stranger can decode without a
     # legend lookup. Every label crosses `_esc`; see the AGENT NOTE on this
     # function in docs/modules/biography.md.
-    biggest = sorted(tiles, key=lambda t: (-t["member_count"], t["id"]))[
+    biggest = sorted(ranked_tiles, key=lambda t: (-t["member_count"], t["id"]))[
         :MINIMAP_LABELLED_TILES
     ]
     if biggest:
@@ -2436,13 +2553,19 @@ def build_minimap(
         notes.append("No scar/churn data on this graph, so nothing is shaded by heat.")
     if total_tiles > len(tiles):
         notes.append(f"Showing the {len(tiles)} largest of {total_tiles} regions.")
+    if excluded_noise:
+        notes.append(
+            f"{excluded_noise} vendored/generated "
+            f"{'region is' if excluded_noise == 1 else 'regions are'} on the map "
+            "but excluded from the largest-regions ranking below."
+        )
     region_labels = [
         (
             tile_ordinals[tile["id"]],
             _clean(tile["label"], 120),
             int(tile["member_count"]),
         )
-        for tile in sorted(tiles, key=lambda t: (-t["member_count"], t["id"]))
+        for tile in sorted(ranked_tiles, key=lambda t: (-t["member_count"], t["id"]))
     ]
     return MiniMap(
         svg="".join(parts),
@@ -2474,6 +2597,40 @@ def _majority_share(counts: Counter, total: int) -> str:
     return name if count >= COMMUNITY_LABEL_MAJORITY * total else ""
 
 
+def _distinguishing_suffix(base: str, files: Counter, dirs: Counter) -> str:
+    """A human distinguisher for a community whose derived name collided with
+    another community's, drawn from what *else* dominates this specific
+    community's membership beyond the majority that produced ``base``.
+
+    Tried in order: a second directory that recurs at least twice among the
+    community's members (excluding ``base`` itself and, when ``base`` is a
+    file, the directory that already contains it — naming a region after its
+    own neighbourhood distinguishes nothing); else a second file that recurs
+    at least twice. Returns ``""`` when neither signal exists, so the caller
+    falls back to a plain ordinal instead of inventing a distinguisher out of
+    a single stray node. Deterministic: ties break on the name itself
+    ascending, the same rule :func:`_majority_share` uses, so two runs over
+    the same graph pick the same distinguisher.
+    """
+    own_dir = base.rsplit("/", 1)[0] if "/" in base else None
+    dir_candidates = [
+        (name, count)
+        for name, count in dirs.items()
+        if count >= 2 and name not in (base, own_dir)
+    ]
+    if dir_candidates:
+        name, _count = min(dir_candidates, key=lambda kv: (-kv[1], kv[0]))
+        return f"near {name}/"
+    file_candidates = [
+        (name, count) for name, count in files.items() if count >= 2 and name != base
+    ]
+    if file_candidates:
+        name, _count = min(file_candidates, key=lambda kv: (-kv[1], kv[0]))
+        short = name.rsplit("/", 1)[-1]
+        return f"with {short}"
+    return ""
+
+
 def derive_community_labels(
     G: nx.Graph,
     communities: dict[int, list[str]],
@@ -2501,6 +2658,24 @@ def derive_community_labels(
     ``existing`` always wins: an explicit label — from an LLM naming pass, or
     hand-written into ``.sprawl_labels.json`` — is a deliberate act and this
     function never overrides one. It only fills the blanks.
+
+    **Disambiguation (A16):** the four steps above are evaluated per
+    community, with no cross-community awareness — so two, or three,
+    structurally distinct communities can legitimately each earn the exact
+    same name (a large file's file-hub node and two of its function-symbol
+    nodes are a common real example: three genuine Leiden communities, one
+    dominant ``source_file`` majority-naming all three identically). Left
+    alone, a reader sees several identically-captioned circles on the map
+    with no way to tell them apart, even though every one of them is a real,
+    correctly-named region. Every *derived* name (never an explicit one,
+    which is never touched) that collides with a name already claimed — by
+    another derived name or by an explicit ``existing`` one — gets a
+    parenthesised suffix: :func:`_distinguishing_suffix`'s read on what else
+    dominates that specific community when one is available, else a plain
+    ordinal (``"… (2)"``, ``"… (3)"``, …). Communities are processed in
+    ascending ``cid`` order — the first claimant of a name keeps it bare —
+    so the outcome depends only on the graph and never on dict/set iteration
+    order, preserving the byte-identical-across-runs guarantee above.
     """
     labels: dict[int, str] = {
         cid: str(value) for cid, value in (existing or {}).items() if str(value or "").strip()
@@ -2510,11 +2685,14 @@ def derive_community_labels(
         return labels
 
     hub_labels: dict[int, str] | None = None
+    derived: dict[int, str] = {}
+    files_by_cid: dict[int, Counter] = {}
+    dirs_by_cid: dict[int, Counter] = {}
     for cid in missing:
         members = communities.get(cid) or []
         total = len(members)
         if not total:
-            labels[cid] = f"Community {cid}"
+            derived[cid] = f"Community {cid}"
             continue
         files: Counter = Counter()
         dirs: Counter = Counter()
@@ -2529,16 +2707,144 @@ def derive_community_labels(
                 # A root-level file has no directory worth naming a region
                 # after ("." is not a name), so it only ever votes as a file.
                 dirs[source.rsplit("/", 1)[0]] += 1
+        files_by_cid[cid] = files
+        dirs_by_cid[cid] = dirs
         chosen = _majority_share(files, total) or _majority_share(dirs, total)
         if chosen:
-            labels[cid] = chosen
+            derived[cid] = chosen
             continue
         if hub_labels is None:
             from sprawl.cluster import label_communities_by_hub
 
             hub_labels = label_communities_by_hub(G, communities)
-        labels[cid] = str(hub_labels.get(cid) or "").strip() or f"Community {cid}"
+        derived[cid] = str(hub_labels.get(cid) or "").strip() or f"Community {cid}"
+
+    # A16: a derived name that is already claimed — by an explicit label or
+    # by another derived one — gets disambiguated rather than shipped as a
+    # silent duplicate. `used` tracks every name spent so far (`base` counts
+    # feed the ordinal fallback; exact `candidate` strings guard against a
+    # freak repeat of the same suffix).
+    used: Counter = Counter(labels.values())
+    for cid in sorted(missing):
+        base = derived[cid]
+        if used[base] == 0:
+            candidate = base
+        else:
+            suffix = _distinguishing_suffix(
+                base, files_by_cid.get(cid) or Counter(), dirs_by_cid.get(cid) or Counter()
+            )
+            candidate = f"{base} ({suffix})" if suffix else ""
+            if not candidate or used[candidate] > 0:
+                bump = used[base] + 1
+                candidate = f"{base} ({bump})"
+                while used[candidate] > 0:
+                    bump += 1
+                    candidate = f"{base} ({bump})"
+        labels[cid] = candidate
+        used[candidate] += 1
+        if candidate != base:
+            used[base] += 1
     return labels
+
+
+def _prose_key(text: str) -> str:
+    """Loose equality key for cross-section duplicate detection.
+
+    Whitespace and case only — this only needs to catch the same text pulled
+    off the same graph node twice by two independently-written sections, not
+    near-paraphrases.
+    """
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _dedupe_cross_section_narrative(bio: Biography) -> None:
+    """A12: don't reprint what an earlier section on the page already showed.
+
+    ``summary``/``why`` and cited scar narratives are read straight off the
+    graph by four independent sections — oldest, most scarred, the
+    graveyard's "abandoned" bucket, and the load-bearing hack — with no
+    coordination between them. A file that qualifies for more than one is
+    common (age, scars and load-bearing-ness are all correlated with churn),
+    and each section then repeats the identical blurb or the identical cited
+    incident verbatim under a second heading. Measured live on this
+    module's own output: ``tests/test_languages.py`` is both "the most
+    scarred" and "the load-bearing hack", and both cards carried the same
+    ``why`` sentence and the same lead story citing the same commit.
+
+    HTML draws a "also shown in <section> ↑" cross-reference chip
+    (``note_appearance``) whenever a ``source_file`` reappears in a later
+    section's card header — but that chip is an HTML-only affordance
+    (built inside :func:`to_html`; :func:`to_markdown` has no equivalent), so
+    simply blanking the duplicate would leave a markdown reader looking at a
+    card with no explanation and no pointer to where one already appeared.
+    Both formats get the same fix instead: the duplicate paragraph is
+    replaced with a one-line, section-named cross-reference ("See the oldest
+    surviving code section above...") — plain text, so it renders correctly
+    in both without either renderer needing to know this happened. The
+    *first* section to show a file's prose or cite a commit (page order:
+    oldest, scarred, graveyard, load-bearing) keeps the real text; a later
+    section showing the exact same text or citing the exact same commit for
+    the exact same file gets the cross-reference instead. This never removes
+    a file from a section — only a duplicate sentence or a duplicate
+    citation within a section it is still shown in.
+    """
+    prose_shown: dict[str, tuple[str, str]] = {}  # source_file -> (key, section name)
+    sha_shown: dict[str, set[str]] = defaultdict(set)
+
+    def dedupe_prose(source_file: str, why: str, summary: str, section: str) -> tuple[str, str]:
+        text = why or summary
+        key = _prose_key(text)
+        if not key:
+            return why, summary
+        prior = prose_shown.get(source_file)
+        if prior is not None and prior[0] == key:
+            return f"See {prior[1]} above for why this file exists.", ""
+        prose_shown.setdefault(source_file, (key, section))
+        return why, summary
+
+    for entry in bio.oldest:
+        entry.why, entry.summary = dedupe_prose(
+            entry.source_file, entry.why, entry.summary, "the oldest surviving code section"
+        )
+
+    for node in bio.scarred:
+        node.why, node.summary = dedupe_prose(
+            node.source_file, node.why, node.summary, "the most scarred code section"
+        )
+        for story in node.stories:
+            if story.citation.sha:
+                sha_shown[node.source_file].add(story.citation.sha)
+
+    bio.graveyard = [
+        entry
+        for entry in bio.graveyard
+        # Only the "abandoned" kind is keyed to one file's own scar citation
+        # the way "most scarred" is — "deleted"/"revert" entries can group
+        # several paths or key off a commit with no single owning file, so
+        # their titles are not directly comparable to a source_file.
+        if not (
+            entry.kind == "abandoned"
+            and entry.citation.sha
+            and entry.citation.sha in sha_shown.get(entry.title, ())
+        )
+    ]
+
+    if bio.load_bearing:
+        lb = bio.load_bearing
+        # Trim *before* comparing: oldest/scarred already trimmed their own
+        # `why`/`summary` at construction (rank_oldest, rank_scarred), and
+        # find_load_bearing (owned elsewhere) does not — comparing against an
+        # untrimmed copy would miss a real duplicate purely because of the
+        # scaffold clause still attached to this section's version of it.
+        lb.why = _trim_scaffold_sentence(lb.why)
+        lb.summary = _trim_scaffold_sentence(lb.summary)
+        lb.why, lb.summary = dedupe_prose(
+            lb.source_file, lb.why, lb.summary, "the load-bearing hack section"
+        )
+        already = sha_shown.get(lb.source_file, ())
+        lb.stories = [
+            s for s in lb.stories if not (s.citation.sha and s.citation.sha in already)
+        ]
 
 
 # --------------------------------------------------------------------------
@@ -2702,6 +3008,11 @@ def build_biography(
     bio.load_bearing, reason = find_load_bearing(G)
     if bio.load_bearing is None:
         bio.gaps["load_bearing"] = reason
+
+    # A12: a file that qualifies for more than one section (oldest, most
+    # scarred, the graveyard, load-bearing) had its blurb or its cited
+    # incident read independently by each — see _dedupe_cross_section_narrative.
+    _dedupe_cross_section_narrative(bio)
 
     bio.eras = _era_records(commits)
     if bio.eras and llm:
@@ -3179,11 +3490,49 @@ def _esc_with_code(value: object, limit: int = 600) -> str:
     the only thing the regex can capture is inert text. Used for the section
     notes and the "this section is empty because…" copy, which need to name a
     command (``sprawl excavate <path> --github``) in a document whose Markdown
-    twin has always been able to.
+    twin has always been able to — and for every ``commit.subject`` render
+    site (graveyard revert/deleted entries' ``.subject``, an oldest-code
+    entry's ``.first_subject``, an era's ``.sample_subjects``). A commit
+    subject is not mined prose from the same author who wrote a docstring —
+    it is a git commit message, and gitmoji-style conventions in particular
+    fence inline code in the subject line itself, so it needs the same
+    code-span promotion rather than ``_esc`` alone (A13: 48 literal backtick
+    pairs leaking into rendered HTML) or ``_prose``/``_strip_md`` (which
+    deletes the backticks rather than converting them).
     """
     return _INLINE_CODE_RE.sub(
         lambda match: f"<code>{match.group(1)}</code>", _esc(value, limit)
     )
+
+
+def _md_esc_with_code(value: object, limit: int = 300) -> str:
+    """``_md_esc`` for running text, but a backticked run becomes a real code span.
+
+    A commit ``.subject`` is not mined prose written by the same author who
+    wrote a docstring or a README (the case ``_prose``/``_strip_md`` exist
+    for) — it is a git commit message, and gitmoji-style commit conventions in
+    particular use backtick-fenced inline code in the subject line itself
+    (``Add \\`description\\` parameter to ...``). Running that through
+    ``_md_esc`` alone backslash-escapes the backticks (CommonMark then shows
+    the backslash *and* the backtick literally, per the same bug ``_md_code``
+    documents for whole-value code spans); running it through ``_prose``
+    instead would delete the backticks rather than convert them, which throws
+    the code formatting away rather than fixing it. This walks the text,
+    escapes the non-code stretches with ``_md_esc`` and fences each backticked
+    stretch with ``_md_code``, so ``` `description` ``` survives as a real
+    code span instead of either corruption.
+    """
+    text = _clean(value, limit)
+    if not text:
+        return ""
+    parts: list[str] = []
+    last = 0
+    for match in _INLINE_CODE_RE.finditer(text):
+        parts.append(_MD_SPECIAL.sub(r"\\\1", text[last : match.start()]))
+        parts.append(_md_code(match.group(1)))
+        last = match.end()
+    parts.append(_MD_SPECIAL.sub(r"\\\1", text[last:]))
+    return " ".join("".join(parts).split())
 
 
 def _plural(count: int, singular: str, plural: str | None = None) -> str:
@@ -3782,9 +4131,27 @@ def build_interactive_map(
 # Comparative framing (F6)
 # --------------------------------------------------------------------------
 
-#: Structural measurements of the four reference graphs shipped in ``worked/``,
-#: computed once from those ``graph.json`` files and baked in so the exporter
-#: needs no corpus at run time.
+#: Last-measured structural counts for the four reference corpora shipped in
+#: ``worked/``: ``(slug, label, nodes, edges, files)``. ``slug`` names the
+#: ``worked/<slug>/graph.json`` this row is measured from; the trailing three
+#: numbers are a fallback only — :func:`_reference_graphs` re-reads the real
+#: file and recomputes them at render time whenever it can reach one, so a
+#: maintained checkout can never silently go stale (A17). The fallback still
+#: has to exist because ``worked/`` is a dev-only corpus directory the built
+#: package deliberately excludes (see pyproject.toml's ``[tool.setuptools]``
+#: exclude list) — an installed ``pip``/``uv`` sprawl has no ``worked/`` on
+#: disk at all, and the table must not go blank just because of that.
+#:
+#: The label names any corpus that is not real, existing software —
+#: ``httpx`` is, per its own ``worked/httpx/README.md``, "a synthetic 6-file
+#: Python codebase modeled after httpx's architecture", not the httpx
+#: library; ``mixed-corpus`` is likewise hand-built for its own
+#: ``worked/mixed-corpus/README.md`` ("Tests sprawl on different file types
+#: in a single run") rather than lifted from a real external project, unlike
+#: ``karpathy-repos`` (real, cloned nanoGPT/minGPT/micrograd) and
+#: ``rsl-siege-manager`` (a real GitHub project, dry-run captured as-is) —
+#: see those two READMEs. Displaying "httpx (benchmark)" unqualified used to
+#: read as the real httpx library; it no longer does.
 #:
 #: **Only graph-shape numbers are here, and that is deliberate.** F6 asked for
 #: a scar-density comparison; every one of those four corpora has
@@ -3792,34 +4159,93 @@ def build_interactive_map(
 #: never excavated), so a scar-density column would have been invented. Scar
 #: density is instead framed against *this repo's own distribution*, which is
 #: real. See :func:`_comparison_rows`.
-REFERENCE_GRAPHS: tuple[tuple[str, int, int, int], ...] = (
-    # (name, nodes, edges, files)
-    ("httpx (benchmark)", 144, 330, 6),
-    ("karpathy-repos", 177, 246, 26),
-    ("mixed-corpus", 22, 38, 3),
-    ("rsl-siege-manager", 1886, 3876, 221),
+REFERENCE_GRAPHS: tuple[tuple[str, str, int, int, int], ...] = (
+    # (slug, label, nodes, edges, files)
+    ("httpx", "httpx (synthetic benchmark)", 144, 330, 6),
+    ("karpathy-repos", "karpathy-repos", 177, 246, 26),
+    ("mixed-corpus", "mixed-corpus (synthetic benchmark)", 22, 38, 3),
+    ("rsl-siege-manager", "rsl-siege-manager", 1886, 3876, 221),
 )
 
 
-def _comparison_rows(bio: Biography) -> list[tuple[str, float, float, bool]]:
-    """``[(name, nodes-per-file, edges-per-node, is_this_repo)]``, ranked."""
+def _reference_graph_path(slug: str) -> Path:
+    """``worked/<slug>/graph.json`` relative to this checkout of sprawl."""
+    # sprawl/exporters/biography.py -> sprawl/exporters -> sprawl -> repo root
+    return Path(__file__).resolve().parents[2] / "worked" / slug / "graph.json"
+
+
+def _live_reference_stats(slug: str) -> tuple[int, int, int] | None:
+    """``(nodes, edges, files)`` read straight from ``worked/<slug>/graph.json``.
+
+    Returns ``None`` when that file cannot be read or parsed — the normal
+    case for an installed package, where ``worked/`` was never shipped — so
+    the caller can fall back to :data:`REFERENCE_GRAPHS`' last-known values
+    instead of breaking the table.
+    """
+    try:
+        data = json.loads(_reference_graph_path(slug).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    nodes = data.get("nodes")
+    links = data.get("links")
+    if not isinstance(nodes, list) or not isinstance(links, list) or not nodes:
+        return None
+    files = {
+        str(n.get("source_file"))
+        for n in nodes
+        if isinstance(n, dict) and n.get("source_file")
+    }
+    if not files:
+        return None
+    return (len(nodes), len(links), len(files))
+
+
+def _reference_graphs() -> list[tuple[str, int, int, int]]:
+    """``[(label, nodes, edges, files)]`` for the four shipped reference corpora.
+
+    Live-measured from ``worked/<slug>/graph.json`` whenever that file is on
+    disk (this repo's own checkout); falls back to :data:`REFERENCE_GRAPHS`'
+    baked-in constants otherwise, row by row, so one missing corpus cannot
+    blank the rest.
+    """
+    rows = []
+    for slug, label, nodes, edges, files in REFERENCE_GRAPHS:
+        live = _live_reference_stats(slug)
+        if live is not None:
+            nodes, edges, files = live
+        rows.append((label, nodes, edges, files))
+    return rows
+
+
+def _comparison_rows(
+    bio: Biography,
+) -> list[tuple[str, int, int, float, float, bool]]:
+    """``[(name, nodes, files, nodes-per-file, edges-per-node, is_this_repo)]``.
+
+    Ranked by nodes/file. The node/file counts make each reference corpus'
+    *scale* visible next to this repo's own — previously the table showed
+    only the two density ratios, so an 11,167-node repository and a 22-node
+    toy corpus read as peers (A17).
+    """
     stats = bio.stats
     files = stats.tracked_files or 0
     if not stats.node_count or not files:
         return []
     rows = [
-        (name, nodes / max(1, fs), edges / max(1, nodes), False)
-        for name, nodes, edges, fs in REFERENCE_GRAPHS
+        (label, nodes, fs, nodes / max(1, fs), edges / max(1, nodes), False)
+        for label, nodes, edges, fs in _reference_graphs()
     ]
     rows.append(
         (
             stats.name,
+            stats.node_count,
+            files,
             stats.node_count / files,
             stats.edge_count / max(1, stats.node_count),
             True,
         )
     )
-    rows.sort(key=lambda row: -row[1])
+    rows.sort(key=lambda row: -row[3])
     return rows
 
 
@@ -3863,18 +4289,25 @@ def _comparison_html(bio: Biography) -> str:
     body = "".join(
         ('<tr class="self">' if is_self else "<tr>")
         + f"<td>{_esc(name, 80)}</td>"
+        + f'<td class="num">{nodes:,}</td>'
+        + f'<td class="num">{files:,}</td>'
         + f'<td class="num">{per_file:.1f}</td>'
         + f'<td class="num">{per_node:.2f}</td></tr>'
-        for name, per_file, per_node, is_self in rows
+        for name, nodes, files, per_file, per_node, is_self in rows
     )
     scar_line = _scar_distribution(bio)
     return (
         '<table class="compare">'
         "<caption>Graph shape against the four reference corpora shipped with "
-        "sprawl. Those corpora were never excavated, so there is no scar column "
-        "to compare against — the scar numbers below are this repo measured "
-        "against itself.</caption>"
-        "<thead><tr><th>Repository</th><th class=\"num\">Nodes / file</th>"
+        "sprawl — Nodes/Files show each corpus's actual scale, so a repository "
+        "is never read as a peer of a toy corpus a hundred times smaller. Rows "
+        "marked (synthetic benchmark) are small corpora hand-built to model a "
+        "real project's architecture, not the project itself. Those corpora "
+        "were never excavated, so there is no scar column to compare against "
+        "— the scar numbers below are this repo measured against "
+        "itself.</caption>"
+        '<thead><tr><th>Repository</th><th class="num">Nodes</th>'
+        '<th class="num">Files</th><th class="num">Nodes / file</th>'
         "<th class=\"num\">Edges / node</th></tr></thead>"
         f"<tbody>{body}</tbody></table>"
         + (f'<p class="caption">{_esc(scar_line, 400)}</p>' if scar_line else "")
@@ -4002,8 +4435,9 @@ _CENTRALITY_ABBR = (
     'high means most paths through the codebase run near it">centrality</abbr>'
 )
 _SCORE_ABBR = (
-    '<abbr title="churn x centrality x documented traps, the ranking this '
-    'section sorts on">score</abbr>'
+    '<abbr title="churn x centrality x (1 + documented traps), the ranking '
+    'this section sorts on — the +1 keeps a trap-free file eligible instead '
+    'of scoring exactly zero">score</abbr>'
 )
 
 #: EXTRACTED/INFERRED are every citation's confidence tag and, before this,
@@ -4065,6 +4499,23 @@ def _narrated_phrase(count: int) -> str:
     if count == 1:
         return "one of them is written up below"
     return f"{count:,} of them are written up below"
+
+
+def _narrated_incidents_label(shown: int, total: int) -> str:
+    """"8 narrated incidents" — or "8 of 42" once the cap actually cuts something.
+
+    ``shown`` is ``len(node.stories)``/``len(lb.stories)``, itself bounded at
+    build time by :data:`MAX_STORIES_COLLAPSED`; the excavation's true scar
+    count (``node.scar_count``) can run well past that cap (A15: a card badged
+    "8 narrated incidents" sat on a file with 42 actual scar commits, and nine
+    other cards showing the identical "8" made it read as a coincidence rather
+    than the cap it was). The "of N" only appears when the cap actually
+    cut something — a file whose every scar was narrated keeps the plain
+    phrasing rather than gaining a redundant "of 8".
+    """
+    if total > shown:
+        return f"{shown:,} of {total:,} narrated incidents"
+    return _plural(shown, "narrated incident")
 
 
 def _load_bearing_sentence(lb: LoadBearing) -> str:
@@ -4767,7 +5218,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             )
             + f"{xrefs}</div>"
             + _oldest_body(entry)
-            + f'<p class="why"><em>{_esc(entry.first_subject, 300)}</em>'
+            + f'<p class="why"><em>{_esc_with_code(entry.first_subject, 300)}</em>'
             + _cite_html(
                 Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url, reachable
             )
@@ -4785,6 +5236,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         anchor = _slug(node.source_file, "scar", seen_anchors)
         xrefs = note_appearance(node.source_file, anchor, f"the {_ordinal(position)} most scarred")
         narrated = len(node.stories)
+        narrated_label = _narrated_incidents_label(narrated, node.scar_count)
         # A link inside a <summary> is an interactive element inside an
         # interactive one — Chrome reports it and the click target is
         # ambiguous. Open cards carry the permalink and the cross-reference
@@ -4801,7 +5253,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             + "</h3>"
             '<div class="badges">'
             f'<span class="badge scar">{_esc(_plural(node.scar_count, "scar commit"))}</span>'
-            f'<span class="badge">{_esc(_plural(narrated, "narrated incident"))}</span>'
+            f'<span class="badge">{_esc(narrated_label)}</span>'
             + (
                 f'<span class="badge churn">{_CHURN_ABBR} '
                 f"{node.churn_score:.2f}</span>"
@@ -4818,8 +5270,13 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
                 else ""
             )
             + (
+                # A12: a collapsed card's <summary> already carries this same
+                # text as its `.sumline` teaser (below) — printing it again as
+                # the first line of the body a reader only sees after opening
+                # the details, hands them the sentence they just read. Only
+                # an *open* card (no teaser exists) shows it here.
                 f'<p class="why">{_esc(_prose(node.why or node.summary))}</p>'
-                if (node.why or node.summary)
+                if (node.why or node.summary) and not collapsed
                 else ""
             )
             + _stories_html(node.stories, repo_url, reachable)
@@ -4874,7 +5331,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
                         else ""
                     )
                     + (
-                        f'<p class="caption"><em>{_esc(entry.subject, 300)}</em></p>'
+                        f'<p class="caption"><em>{_esc_with_code(entry.subject, 300)}</em></p>'
                         if entry.subject and entry.subject not in detail
                         else ""
                     )
@@ -4938,7 +5395,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
     for position, era in enumerate(bio.eras):
         anchor = _slug(f"{era.start}-{position}", "era", seen_anchors)
         subjects = "".join(
-            f"<li>{_esc(subject, 300)}</li>"
+            f"<li>{_esc_with_code(subject, 300)}</li>"
             for subject in era.sample_subjects[:MAX_ERA_SUBJECTS]
         )
         areas = ", ".join(
@@ -5489,7 +5946,7 @@ def to_markdown(bio: Biography) -> str:
                 add(f"- Arrived in the same commit as {_md_code(previous_path)} — {cite}")
             else:
                 add(
-                    f"- That first commit: *{_md_esc(entry.first_subject, 300)}* — {cite}"
+                    f"- That first commit: *{_md_esc_with_code(entry.first_subject, 300)}* — {cite}"
                 )
                 previous_path = entry.source_file
             previous_sha = entry.first_sha
@@ -5524,7 +5981,7 @@ def to_markdown(bio: Biography) -> str:
             add("")
             add(
                 f"{_md_code(node.source_file)} — **{_plural(node.scar_count, 'scar commit')}**"
-                f" · {_plural(len(node.stories), 'narrated incident')}{churn}"
+                f" · {_narrated_incidents_label(len(node.stories), node.scar_count)}{churn}"
             )
             add("")
             if node.why or node.summary:
@@ -5575,7 +6032,7 @@ def to_markdown(bio: Biography) -> str:
                         "file itself.*"
                     )
                 if entry.subject and entry.subject not in entry.detail:
-                    add(f"  *{_md_esc(entry.subject, 300)}*")
+                    add(f"  *{_md_esc_with_code(entry.subject, 300)}*")
             add("")
     else:
         gap(
@@ -5588,8 +6045,10 @@ def to_markdown(bio: Biography) -> str:
     add("## 4. The load-bearing hack")
     add("")
     add(
-        "The one file scoring highest on churn × centrality × gotcha count — changed "
-        "constantly, connected to everything, and carrying the most documented traps."
+        "The one file scoring highest on churn × centrality × (1 + documented traps) "
+        "— changed constantly, connected to everything, and carrying the most "
+        "documented traps. The +1 keeps a trap-free file eligible instead of "
+        "scoring exactly zero."
     )
     add("")
     if bio.load_bearing:
@@ -5663,7 +6122,7 @@ def to_markdown(bio: Biography) -> str:
                 add("<details><summary>What was actually being committed</summary>")
                 add("")
                 for subject in subjects:
-                    add(f"- {_md_esc(subject, 300)}")
+                    add(f"- {_md_esc_with_code(subject, 300)}")
                 add("")
                 add("</details>")
                 add("")
@@ -5679,17 +6138,21 @@ def to_markdown(bio: Biography) -> str:
         add("## 6. How this repo compares")
         add("")
         add(
-            "sprawl ships four reference graphs. This is where the numbers above sit "
-            "against them. Those corpora were never excavated, so there is no scar "
-            "column to compare against — the scar line below is this repository "
-            "measured against itself."
+            "sprawl ships four reference graphs. Nodes/Files show each corpus's "
+            "actual scale, so a repository is never read as a peer of a toy corpus "
+            "a hundred times smaller — this is where the numbers above sit against "
+            "them. Rows marked (synthetic benchmark) are small corpora hand-built "
+            "to model a real project's architecture, not the project itself. Those "
+            "corpora were never excavated, so there is no scar column to compare "
+            "against — the scar line below is this repository measured against "
+            "itself."
         )
         add("")
-        add("| Repository | Nodes / file | Edges / node |")
-        add("| --- | ---: | ---: |")
-        for name, per_file, per_node, is_self in rows:
+        add("| Repository | Nodes | Files | Nodes / file | Edges / node |")
+        add("| --- | ---: | ---: | ---: | ---: |")
+        for name, nodes, files, per_file, per_node, is_self in rows:
             label = f"**{_md_esc(name, 80)}**" if is_self else _md_esc(name, 80)
-            add(f"| {label} | {per_file:.1f} | {per_node:.2f} |")
+            add(f"| {label} | {nodes:,} | {files:,} | {per_file:.1f} | {per_node:.2f} |")
         add("")
         scar_line = _scar_distribution(bio)
         if scar_line:

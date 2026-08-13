@@ -397,13 +397,36 @@ def test_extracted_is_downgraded_when_the_claim_shares_nothing_with_its_evidence
     assert record.source_confidence == distill.CONFIDENCE_INFERRED
 
 
-def test_inferred_is_never_upgraded_to_extracted():
+def test_inferred_is_upgraded_to_extracted_when_the_evidence_states_it():
+    """A18: a model that plays it modest ("INFERRED") on a claim its cited
+    commit message genuinely states, close to verbatim, must not have that
+    modesty taken at face value — the label is decided by the evidence text,
+    not by the model's own self-report. SHA_A's message literally contains
+    "The camera ratio of exactly 1 stalled the renderer.", which this claim
+    paraphrases almost word for word."""
     payload = full_payload(why={
         "text": "The camera ratio of exactly 1 stalled the renderer on the first paint.",
         "commits": [SHA_A],
         "confidence": "INFERRED",
     })
     record = distil(make_node(), make_bundle(), payload)
+    assert record.source_confidence == distill.CONFIDENCE_EXTRACTED
+
+
+def test_inferred_self_report_is_not_upgraded_without_a_genuine_textual_match():
+    """A18's guardrail against over-correction: an existing citation alone must
+    never be enough to earn EXTRACTED. This claim cites a real commit (SHA_A)
+    but shares no wording with its message, so a self-reported INFERRED stays
+    INFERRED — exactly as a self-reported EXTRACTED would be downgraded for
+    the same reason (test_extracted_is_downgraded_when_the_claim_shares_
+    nothing_with_its_evidence)."""
+    payload = full_payload(why={
+        "text": "Implements distributed consensus over a gossip protocol.",
+        "commits": [SHA_A],
+        "confidence": "INFERRED",
+    })
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.why is not None
     assert record.source_confidence == distill.CONFIDENCE_INFERRED
 
 

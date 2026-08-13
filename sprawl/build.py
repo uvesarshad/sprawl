@@ -1262,6 +1262,79 @@ def _load_existing_graph(graph_path: Path) -> "tuple[list, list, list, bool] | N
     )
 
 
+def _excavated_field_names() -> tuple[str, ...]:
+    """Node attribute names ``sprawl excavate``/``sprawl distill`` own.
+
+    Lazy-imported (function-local, not module-level) to avoid a load-order
+    cycle: ``excavate.py`` already imports this module's
+    ``_is_file_node_label`` the same way, function-local, for the same reason.
+    Read from the owning modules' own constants rather than duplicated here,
+    so this list can never silently drift out of sync with
+    ``excavate.ENRICHMENT_FIELDS`` / ``distill.INTENT_FIELDS``.
+    """
+    from sprawl.excavate import ENRICHMENT_FIELDS
+    from sprawl.distill import INTENT_FIELDS
+    return tuple(ENRICHMENT_FIELDS) + tuple(INTENT_FIELDS)
+
+
+def _carry_forward_excavated_fields(
+    replaced_nodes: "list[dict]", new_nodes: "list[dict]", field_names: "tuple[str, ...]"
+) -> int:
+    """Transplant excavated/distilled attrs from *replaced_nodes* onto the
+    same-``id`` node in *new_nodes*, in place. Returns how many nodes got
+    something carried onto them.
+
+    A19: a fresh AST/semantic extraction of a file produces a clean node dict
+    that, by construction, has never heard of git history — it does not carry
+    ``why``/``scars``/``gotchas``/``deprecated``/``churn_score``/etc. Before
+    this function existed, ``build_merge``'s "re-extracted files replace their
+    prior contribution" rule (needed so stale nodes/edges don't accumulate
+    across incremental updates) would silently drop those fields the moment
+    the file's node was re-extracted for ANY reason — a real content change,
+    a ``--force`` full rescan, or simply a missing ``manifest.json`` forcing
+    "everything is new". A later ``sprawl excavate --no-llm`` pass would then
+    backfill only what it can compute without an LLM (``churn_score``,
+    ``scar_count``), which looks exactly like "excavation ran but every
+    narrative is gone" even though no single step ever deleted anything on
+    purpose — see the incident this fixes, recorded in commit 3b62713.
+
+    Matching is by node ``id`` alone, which is sufficient and correct here: a
+    file-level node's id is a deterministic function of its relative path
+    (``extract._file_node_id``), not of its content, so the same file
+    re-extracted at the same path always produces a node with the same id,
+    whatever changed inside the file. That also means this never needs to
+    ask "did the file change too much to trust the old narrative" — that
+    judgment call already belongs to ``sprawl drift``, whose entire job is
+    flagging recorded intent that may no longer match the code. This function
+    only stops intent from being lost with no re-derivation path at all (a
+    fresh extraction never calls an LLM, so once dropped, it is gone until
+    someone remembers to re-run ``sprawl excavate`` with a backend, on a
+    graph that no longer has a scar count to even hint one is missing).
+    """
+    old_by_id = {
+        n.get("id"): n
+        for n in replaced_nodes
+        if isinstance(n, dict) and n.get("id") and any(f in n for f in field_names)
+    }
+    if not old_by_id:
+        return 0
+    carried = 0
+    for n in new_nodes:
+        if not isinstance(n, dict):
+            continue
+        old = old_by_id.get(n.get("id"))
+        if old is None:
+            continue
+        touched = False
+        for f in field_names:
+            if f in old and f not in n:
+                n[f] = old[f]
+                touched = True
+        if touched:
+            carried += 1
+    return carried
+
+
 def merge_raw_extraction(
     new: dict,
     graph_path: str | Path,
@@ -1364,6 +1437,26 @@ def merge_raw_extraction(
         a = _abs_identity(sf, _eff_root)
         return bool(a) and a in prune_abs
 
+    # A19: before the tier-replaced existing nodes are dropped, transplant any
+    # excavated/distilled intent they carry onto the corresponding fresh node
+    # (same id) in `new` — otherwise a file being re-extracted this run loses
+    # its narrative the instant it's touched. Deletions (prune_set) are not
+    # included in this source set: a genuinely deleted file has no new node to
+    # carry onto, and shouldn't have one.
+    replaced_nodes = [
+        n for n in existing_nodes
+        if isinstance(n, dict)
+        and (
+            n.get("source_file") in (new_ast_sources if _is_ast_tier(n) else new_sem_sources)
+            or _norm_source_file(n.get("source_file"), _eff_root)
+                in (new_ast_sources if _is_ast_tier(n) else new_sem_sources)
+        )
+    ]
+    if replaced_nodes:
+        _carry_forward_excavated_fields(
+            replaced_nodes, new.get("nodes", []), _excavated_field_names()
+        )
+
     new["nodes"] = [n for n in existing_nodes if not _dropped(n)] + list(new.get("nodes", []))
     new["edges"] = [e for e in existing_edges if not _dropped(e)] + list(new.get("edges", []))
     carried_hyper = [he for he in existing_hyperedges if not _dropped(he)]
@@ -1459,6 +1552,21 @@ def build_merge(
             sf = item.get("source_file")
             own = new_ast_sources if _is_ast_tier(item) else new_sem_sources
             return sf not in own and _norm_source_file(sf, _replace_root) not in own
+        # A19: capture the excavated/distilled intent on the nodes about to be
+        # replaced (their source's tier was just re-extracted this run) BEFORE
+        # dropping them, and transplant it onto the same-id node in
+        # new_chunks. Without this, any node whose file gets re-extracted —
+        # which is every file on a --force run or a run with no manifest.json
+        # — silently loses why/scars/gotchas/deprecated/churn_score/etc. the
+        # moment it's touched, even though nothing here "deletes" anything on
+        # purpose. See _carry_forward_excavated_fields for the full incident
+        # (commit 3b62713) this closes.
+        replaced_nodes = [n for n in existing_nodes if isinstance(n, dict) and not _kept(n)]
+        if replaced_nodes:
+            _new_chunk_nodes = [n for ch in new_chunks for n in ch.get("nodes", [])]
+            _carry_forward_excavated_fields(
+                replaced_nodes, _new_chunk_nodes, _excavated_field_names()
+            )
         existing_nodes = [n for n in existing_nodes if _kept(n)]
         existing_edges = [e for e in existing_edges if _kept(e)]
 
