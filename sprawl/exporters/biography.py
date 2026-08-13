@@ -2515,7 +2515,16 @@ _STYLES = (
                width: 12px; height: 12px; margin-top: 5px; }
   .kline { width: 14px; height: 3px; border-radius: 2px; background: var(--map-edge);
            margin-top: 9px; }
+  /* Grid items default to min-width:auto too, the same trap the ul.keylist
+     comment above already names for flex — a repo with one long enough
+     un-broken path (fastapi's tests/test_response_model_as_return_annotation.py
+     at 390px, not reproducible on a repo whose longest region name is
+     shorter) sizes this grid's single implicit column to that path's full
+     nowrap width instead of the rail's actual 358px, so .rname's own
+     ellipsis truncation never gets a narrower box to truncate into and the
+     whole page gains a horizontal scrollbar. */
   ol.regionlist { list-style: none; display: grid; gap: 1px; }
+  ol.regionlist li { min-width: 0; }
   .rrow { display: flex; width: 100%; gap: 9px; align-items: center; text-align: left;
           padding: 5px 8px; border-radius: 7px; min-height: 26px; color: var(--dim);
           font: inherit; background: none; border: 0; }
