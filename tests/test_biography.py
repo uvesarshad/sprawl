@@ -1430,3 +1430,220 @@ def test_markdown_syntax_in_mined_text_does_not_leak_into_the_rendered_page(tmp_
     assert "knowledge graph" in md
     assert "\\*\\*knowledge graph\\*\\*" not in md
     assert "\\`/graphify\\`" not in md
+
+
+# --------------------------------------------------------------------------
+# Region naming, the hero swap, and the stranger-facing copy
+# --------------------------------------------------------------------------
+
+
+def test_regions_are_named_after_the_file_or_directory_that_dominates_them():
+    """A map captioned "Community 0".."Community 467" tells a reader nothing.
+
+    `.sprawl_labels.json` only exists after a naming pass has run, so on a
+    merely-extracted repo every region used to fall back to its ordinal. The
+    fallback has to be deterministic and offline — no LLM, no network.
+    """
+    derive = bio_mod.derive_community_labels
+    G = nx.Graph()
+    # c0: one file is 3 of 4 members -> named after the file.
+    for i in range(3):
+        G.add_node(f"a{i}", label=f"f{i}", source_file="pkg/core.py", community=0)
+    G.add_node("a9", label="other", source_file="pkg/other.py", community=0)
+    # c1: no single file reaches half, but one directory does (4 of 5).
+    for i, name in enumerate(("one", "two", "three", "four")):
+        G.add_node(f"b{i}", label=name, source_file=f"vendor/{name}.js", community=1)
+    G.add_node("b9", label="stray", source_file="elsewhere.py", community=1)
+    # c2: neither a file nor a directory has a majority -> structural hub.
+    G.add_node("hub", label="hub_fn()", source_file="x/1.py", community=2)
+    G.add_node("c1", label="c1", source_file="y/2.py", community=2)
+    G.add_node("c2", label="c2", source_file="z/3.py", community=2)
+    G.add_edge("hub", "c1")
+    G.add_edge("hub", "c2")
+    # c3: members that are not in the graph at all.
+    communities = {
+        0: ["a0", "a1", "a2", "a9"],
+        1: ["b0", "b1", "b2", "b3", "b9"],
+        2: ["hub", "c1", "c2"],
+        3: ["ghost"],
+    }
+    labels = derive(G, communities)
+    assert labels[0] == "pkg/core.py"
+    assert labels[1] == "vendor"
+    assert labels[2] == "hub_fn"          # label_communities_by_hub, () stripped
+    assert labels[3] == "Community 3"
+    # Deterministic: the same graph must produce byte-identical names.
+    assert derive(G, communities) == labels
+    # An explicit label always wins — an LLM naming pass is a deliberate act.
+    explicit = derive(G, communities, {0: "The core", 1: ""})
+    assert explicit[0] == "The core"
+    assert explicit[1] == "vendor", "a blank explicit label must not win"
+
+
+def test_the_map_is_the_hero_and_the_activity_chart_leads_the_eras(repo: Path, graph):
+    """The owner's report: "the graphs should be hero not the git chart"."""
+    html = to_html(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    hero = html.split('<header class="hero">', 1)[1].split("</header>", 1)[0]
+    assert 'class="mapfig"' in hero, "the region map must be in the hero"
+    assert 'figure class="chart"' not in hero, "the commit chart must not be"
+    timeline = html.split('id="timeline"', 1)[1].split("</section>", 1)[0]
+    assert 'figure class="chart"' in timeline
+    # ...and it leads the section rather than trailing the era rows.
+    assert timeline.index('figure class="chart"') < timeline.index('class="era"')
+    # The rail keeps its three blocks and does not duplicate the map.
+    rail = html.split('<aside class="rail"', 1)[1].split("</aside>", 1)[0]
+    assert "minimap" not in rail and "map-wrap" not in rail
+    assert rail.count('class="rail-h"') == 3
+
+
+def test_the_hero_map_explains_itself_to_a_stranger(repo: Path, graph):
+    """A5's charge was that the SVG is decorative. A hero has to earn the slot."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio)
+    # A legend that says what a circle is, what its size means, what its
+    # colour means, and what a line means.
+    key = html.split('<ul class="keylist">', 1)[1].split("</ul>", 1)[0]
+    assert "One circle is one region" in key
+    assert "Bigger circles hold more code" in key
+    assert "A line is a dependency" in key
+    # Real names on the map itself, not ordinals.
+    labels = re.findall(r'class="mm-label"[^>]*>([^<]+)</text>', bio.minimap.svg)
+    assert labels and not any(label.startswith("Community ") for label in labels)
+    # A visible region list whose swatches can only ever be a hex literal.
+    assert 'class="regionlist"' in html
+    for style in re.findall(r'class="rdot" style="background:([^"]*)"', html):
+        assert re.fullmatch(r"#[0-9a-fA-F]{3,8}", style), style
+    # And the way out to the real thing stays prominent.
+    assert "Open the full interactive graph" in html
+
+
+def test_the_map_coupling_is_discoverable_and_addressable(repo: Path, graph):
+    """F3's coupling is worth far more now the map is always on screen."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio)
+    # Prose carries data-region; the legend carries data-regionkey. They must
+    # stay distinct, or a click on the map scrolls to the hero legend instead
+    # of to the article.
+    assert 'data-region="' in html and 'data-regionkey="' in html
+    # Only regions the prose actually mentions offer a jump.
+    jumps = set(re.findall(r'data-jump="(\d+)"', html))
+    mentioned = {
+        str(bio.minimap.regions[node.source_file])
+        for node in bio.scarred
+        if node.source_file in bio.minimap.regions
+    }
+    assert jumps and jumps <= mentioned | {
+        str(bio.minimap.regions[e.source_file])
+        for e in bio.oldest
+        if e.source_file in bio.minimap.regions
+    }
+    # Every jump target exists in the document.
+    for region in jumps:
+        assert f'data-region="{region}"' in html
+
+
+def test_scar_language_is_consistent_across_every_surface(repo: Path, graph):
+    """Three surfaces used to give three different answers to one question."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    for narrated in (0, 3):
+        bio.stats.nodes_with_scars = narrated
+        bio.stats.total_scars = 42
+        html, md = to_html(bio), to_markdown(bio)
+        for text in (html, md):
+            # The distinction is defined in words where the reader meets it.
+            assert "commits whose message reads like a fix" in text
+            # And never restated as a bare, unexplained contradiction.
+            assert "carry incident narratives" not in text
+        # The rail names what it is counting rather than calling it "scars".
+        assert "Files with a written incident" in html
+        assert "Files with scars" not in html
+    bio.stats.nodes_with_scars = 0
+    assert "None of those files carries a written incident yet" in to_html(bio)
+
+
+def test_the_page_says_what_a_repository_biography_is(repo: Path, graph):
+    """b): the only framing was a two-word kicker."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    for text in (to_html(bio), to_markdown(bio)):
+        assert "A repository biography is what a codebase" in text
+        assert "git history says about itself when someone reads all of it" in text
+        assert "no opinions, no interviews, no guesses" in text
+        assert "the commit is cited next to it" in text
+
+
+def test_the_precis_reads_as_a_sentence_not_a_formula(repo: Path, graph):
+    """c): "churn 0.93 x 1,658 connections x 0 documented traps"."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    bio.load_bearing = LoadBearing(
+        node_id="n", label="extract.py", source_file="src/extract.py",
+        churn_score=0.93, degree=1658, centrality=0.5, score=0.4,
+    )
+    for text in (to_html(bio), to_markdown(bio)):
+        assert "It changes more often than almost anything else here" in text
+        assert "1,658 other parts of the graph connect to it" in text
+        assert "no traps have been documented in it yet" in text
+        assert "churn 0.93 ×" not in text
+    # The badge words a stranger cannot infer carry a definition.
+    html = to_html(bio)
+    assert "<abbr title=\"how often this file changes" in html
+    assert "how central this file is in the dependency graph" in html
+
+
+def test_a_long_author_tail_is_measured_and_explained(repo: Path, graph):
+    """d): "199 authors" on a four-month-old repo, with no explanation."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    assert bio.stats.author_count >= 2
+    # Ada wrote most of the fixture's commits; Grace wrote several, so the
+    # fixture has no one-commit tail and the page must not invent one.
+    bio.stats.author_count = 199
+    bio.stats.single_commit_authors = 133
+    for text in (to_html(bio), to_markdown(bio)):
+        assert "199 distinct names appear as commit authors" in text
+        assert "133 of them appear on exactly one commit" in text
+        assert "imported, forked or squashed in" in text
+    bio.stats.single_commit_authors = 0
+    assert "appear on exactly one commit" not in to_html(bio)
+    bio.stats.author_count = 1
+    assert bio_mod._author_sentence(bio.stats) == ""
+
+
+def test_same_commit_siblings_collapse_into_one_entry():
+    """e): seven of eight entries said "Arrived in the same commit as the entry
+    above." — the same true fact, printed seven times."""
+    entries = [
+        OldestEntry(
+            label=f"f{i}.py", source_file=f"src/f{i}.py",
+            first_sha="a" * 40, first_date="2024-01-01T00:00:00+00:00",
+            first_subject="feat: the big bang", age_days=100.0, commits_since=i + 1,
+        )
+        for i in range(4)
+    ]
+    entries.append(
+        OldestEntry(
+            label="late.py", source_file="src/late.py",
+            first_sha="b" * 40, first_date="2024-02-01T00:00:00+00:00",
+            first_subject="feat: much later", age_days=70.0, commits_since=2,
+        )
+    )
+    bio = Biography(stats=RepoStats(name="x"), oldest=entries)
+    html = to_html(bio)
+    assert "Arrived in the same commit as the entry above" not in html
+    # One top-level entry per birth commit, the rest folded underneath.
+    oldest = html.split('id="oldest"', 1)[1].split("</section>", 1)[0]
+    assert oldest.count('<ul class="plain">') == 1
+    assert oldest.count('<li class="entry" id=') == 2
+    assert "3 more files in this list arrived in that same commit" in oldest
+    assert "+3 in the same commit" in oldest
+    # Nothing is lost: every file keeps its heading and its own permalink
+    # (`_path_html` renders the directory as a chip, so the full path only
+    # appears in the anchor), and both birth subjects still render.
+    for entry in entries:
+        assert f">{entry.label}</span>" in oldest
+        assert f'id="old-{entry.source_file.replace("/", "-").replace(".", "-")}"' in oldest
+    assert "the big bang" in oldest and "much later" in oldest
+    # The section still counts all five.
+    assert "5 entries" in html
+    # Markdown says it once too, and names what the sibling arrived with.
+    md = to_markdown(bio)
+    assert md.count("That first commit: *feat: the big bang*") == 1
+    assert "Arrived in the same commit as `src/f0.py`" in md

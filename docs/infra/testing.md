@@ -31,7 +31,7 @@ uv run pytest tests/ -q --tb=short is the standard local/CI invocation (CI addit
 
 .github/workflows/ci.yml's test job runs the full suite on every push/PR to main and the versioned v1-v8 branches. A separate skillgen-check job (not pytest-based) validates the generated sprawl/skills/ and sprawl/always_on/ artifacts are in sync with their tools/skillgen/fragments/ sources — effectively a second, generator-specific test layer alongside pytest. A security-scan job runs bandit and pip-audit (currently non-blocking, continue-on-error, pending a cleanup pass on pre-existing findings).
 
-AGENT NOTE: as of this generation the suite baseline is roughly 4927 passed, 4 skipped, 3 pre-existing (known, not newly introduced) failures — a contributor touching test-adjacent code should compare against this baseline rather than assuming 100% green is the expected steady state.
+AGENT NOTE: as of this generation the suite baseline is roughly 4953 passed, 4 skipped, 3 pre-existing (known, not newly introduced) failures — two FalkorDB cases that need a local Redis carrying the graph module, and one live-GitHub case that needs the branch pushed — a contributor touching test-adjacent code should compare against this baseline rather than assuming 100% green is the expected steady state.
 
 ## Update Triggers
 

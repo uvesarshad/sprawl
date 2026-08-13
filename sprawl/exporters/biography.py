@@ -118,6 +118,13 @@ MINIMAP_MAX_TILES = 140
 #: breakpoint hides everything ranked past this via ``data-thin``, because a
 #: 358 px map holding 140 discs and 667 edges is unreadable (A5).
 MINIMAP_MOBILE_TILES = 44
+#: Regions named directly on the map, and listed in the hero legend beside it.
+#: Small enough that the labels do not collide on a 560 px viewBox.
+MINIMAP_LABELLED_TILES = 6
+MINIMAP_LEGEND_TILES = 12
+#: Share of a community's members one file (or one directory) has to account for
+#: before the region is named after it — see :func:`derive_community_labels`.
+COMMUNITY_LABEL_MAJORITY = 0.5
 #: Longest single scar/gotcha/why string rendered. Excavated text is already
 #: capped by distill.py; this is the second belt.
 MAX_TEXT_CHARS = 1200
@@ -443,9 +450,18 @@ class RepoStats:
     last_commit: str = ""
     age_days: float = 0.0
     excavated_nodes: int = 0
+    #: Files carrying at least one *written* incident narrative. Not the same
+    #: number as ``total_scars`` (which counts commits) and the page must never
+    #: present them as if they were — see the hero sub-line in :func:`to_html`.
     nodes_with_scars: int = 0
     total_scars: int = 0
     tracked_files: int = 0
+    #: Authors who appear on exactly one commit. ``author_count`` on its own is
+    #: the most misleading number the hero prints — "199 authors" on a
+    #: four-month-old repository is true and reads as false — and this is the
+    #: measurement that explains it without knowing anything about the
+    #: repository. (On this one: 133 of the 199 are one-commit names.)
+    single_commit_authors: int = 0
 
     @property
     def age_phrase(self) -> str:
@@ -464,9 +480,14 @@ class MiniMap:
     #: an ordinal cannot smuggle anything into a DOM id.
     regions: dict[str, int] = field(default_factory=dict)
     #: ``[(ordinal, label, member_count)]`` for the largest tiles, in the same
-    #: order the SVG draws them. Feeds the visually-hidden region list that
-    #: gives assistive tech the 140 ``<title>``s ``role="img"`` prunes away.
+    #: order the SVG draws them. Feeds the hero's visible region legend and the
+    #: visually-hidden tail that gives assistive tech the 140 ``<title>``s
+    #: ``role="img"`` prunes away.
     region_labels: list[tuple[int, str, int]] = field(default_factory=list)
+    #: ``{ordinal: "#rrggbb"}`` — the exact fill each tile was drawn with, so
+    #: the legend's swatch is the same colour as the disc it names rather than
+    #: a decorative approximation of it.
+    region_colors: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -1923,6 +1944,7 @@ def build_minimap(
             f'stroke-width="{width}" stroke-opacity="{opacity}"{thin}/>'
         )
     parts.append('</g><g class="mm-tiles">')
+    region_colors: dict[int, str] = {}
     # Largest first so the small regions land on top and stay visible.
     for tile in sorted(tiles, key=lambda t: -t["size"]):
         cx, cy = points[tile["id"]]
@@ -1938,6 +1960,7 @@ def build_minimap(
         # `id` is what the prose->map coupling addresses. Both are integers this
         # function generated, so neither can carry anything into the DOM.
         ordinal = tile_ordinals[tile["id"]]
+        region_colors[ordinal] = str(color)
         thin = ' data-thin="1"' if ordinal >= MINIMAP_MOBILE_TILES else ""
         parts.append(
             f'<circle id="rg{ordinal}" data-r="{ordinal}"{thin} '
@@ -1945,7 +1968,51 @@ def build_minimap(
             f'fill-opacity="0.82" stroke="#0f0f1a" stroke-width="0.6">'
             f"<title>{title}</title></circle>"
         )
-    parts.append("</g></svg>")
+    parts.append("</g>")
+
+    # Name the biggest regions on the map itself (work item 2). Until
+    # `derive_community_labels` landed there was nothing worth writing here —
+    # "Community 217" is not a caption — but a real path is, and a map whose
+    # six largest discs are named is a map a stranger can decode without a
+    # legend lookup. Every label crosses `_esc`; see the AGENT NOTE on this
+    # function in docs/modules/biography.md.
+    biggest = sorted(tiles, key=lambda t: (-t["member_count"], t["id"]))[
+        :MINIMAP_LABELLED_TILES
+    ]
+    if biggest:
+        parts.append('<g class="mm-labels" aria-hidden="true">')
+        placed: dict[str, list[float]] = {"start": [], "end": []}
+        for rank, tile in enumerate(biggest):
+            cx, cy = points[tile["id"]]
+            radius = round(1.6 + 8.5 * math.sqrt(tile["size"] / max_size), 2)
+            anchor = "end" if cx > MINIMAP_SIZE * 0.62 else "start"
+            tx = cx - radius - 6 if anchor == "end" else cx + radius + 6
+            ty = min(max(cy + 4.5, 16.0), MINIMAP_SIZE - 8.0)
+            # Cheap greedy dodge so two neighbouring hubs do not print on top
+            # of each other; six labels never need more than a few nudges.
+            for _ in range(12):
+                if all(abs(ty - other) >= 17.0 for other in placed[anchor]):
+                    break
+                ty += 17.0
+                if ty > MINIMAP_SIZE - 8.0:
+                    ty = 16.0
+            placed[anchor].append(ty)
+            text = _clean(tile["label"], 90)
+            short = text.rsplit("/", 1)[-1] if "/" in text else text
+            if len(short) > 24:
+                short = short[:23] + "…"
+            parts.append(
+                f'<text x="{round(tx, 2)}" y="{round(ty, 2)}" '
+                f'text-anchor="{anchor}" class="mm-label"'
+                # Same `data-thin` contract the tiles use: a 358 px phone map
+                # fits three names, not six.
+                + (' data-thin="1"' if rank >= 3 else "")
+                + f' paint-order="stroke" stroke-width="3.5" stroke-linejoin="round">'
+                f"{_esc(short, 90)}</text>"
+            )
+        parts.append("</g>")
+
+    parts.append("</svg>")
 
     notes = []
     if not heat_enabled:
@@ -1967,7 +2034,94 @@ def build_minimap(
         note=" ".join(notes),
         regions=regions,
         region_labels=region_labels,
+        region_colors=region_colors,
     )
+
+
+# --------------------------------------------------------------------------
+# Region naming
+# --------------------------------------------------------------------------
+
+
+def _majority_share(counts: Counter, total: int) -> str:
+    """The one key holding at least :data:`COMMUNITY_LABEL_MAJORITY` of ``total``.
+
+    Ties break on the key itself (ascending) so two runs over the same graph
+    produce byte-identical labels — the map's region names end up in the page,
+    in the accessible region list and in the Markdown twin, and a label that
+    reshuffles per run would make every one of those diff noisily.
+    """
+    if not counts or total <= 0:
+        return ""
+    name, count = min(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return name if count >= COMMUNITY_LABEL_MAJORITY * total else ""
+
+
+def derive_community_labels(
+    G: nx.Graph,
+    communities: dict[int, list[str]],
+    existing: dict[int, str] | None = None,
+) -> dict[int, str]:
+    """Give every region a name a stranger can read, without an LLM.
+
+    ``sprawl cluster`` writes ``.sprawl_labels.json`` only when a naming pass
+    has run; on a repo that was merely extracted the file does not exist, so
+    every tile on the map used to render as ``Community 0``, ``Community 1``,
+    … for as many regions as the graph had. That is 468 meaningless captions on
+    this repository's own biography and it is the reason the map could not
+    carry the page.
+
+    The fallback is deterministic and offline by construction — no network, no
+    backend, no key — because a biography must render identically on a laptop
+    with no API access (see the module's "deterministic-first" contract):
+
+    1. one ``source_file`` holding >= 50% of the community's members names it;
+    2. else one directory holding >= 50% of them names it;
+    3. else :func:`sprawl.cluster.label_communities_by_hub` (the structural
+       hub's own label);
+    4. else ``Community {cid}``, which is where we started.
+
+    ``existing`` always wins: an explicit label — from an LLM naming pass, or
+    hand-written into ``.sprawl_labels.json`` — is a deliberate act and this
+    function never overrides one. It only fills the blanks.
+    """
+    labels: dict[int, str] = {
+        cid: str(value) for cid, value in (existing or {}).items() if str(value or "").strip()
+    }
+    missing = [cid for cid in communities if cid not in labels]
+    if not missing:
+        return labels
+
+    hub_labels: dict[int, str] | None = None
+    for cid in missing:
+        members = communities.get(cid) or []
+        total = len(members)
+        if not total:
+            labels[cid] = f"Community {cid}"
+            continue
+        files: Counter = Counter()
+        dirs: Counter = Counter()
+        for node_id in members:
+            if node_id not in G:
+                continue
+            source = str((G.nodes[node_id] or {}).get("source_file") or "").strip()
+            if not source:
+                continue
+            files[source] += 1
+            if "/" in source:
+                # A root-level file has no directory worth naming a region
+                # after ("." is not a name), so it only ever votes as a file.
+                dirs[source.rsplit("/", 1)[0]] += 1
+        chosen = _majority_share(files, total) or _majority_share(dirs, total)
+        if chosen:
+            labels[cid] = chosen
+            continue
+        if hub_labels is None:
+            from sprawl.cluster import label_communities_by_hub
+
+            hub_labels = label_communities_by_hub(G, communities)
+        labels[cid] = str(hub_labels.get(cid) or "").strip() or f"Community {cid}"
+    return labels
 
 
 # --------------------------------------------------------------------------
@@ -2024,6 +2178,10 @@ def build_biography(
         end = commits[-1].when
         if start and end:
             stats.age_days = max(0.0, (end - start).total_seconds() / 86400.0)
+        # How much of the author list is a one-commit tail — the honest,
+        # repo-agnostic counterweight to a headline author count.
+        by_author = Counter(c.author for c in commits if c.author)
+        stats.single_commit_authors = sum(1 for n in by_author.values() if n == 1)
 
     deduped = dedupe_nodes_by_source(G)
     stats.excavated_nodes = sum(
@@ -2056,7 +2214,15 @@ def build_biography(
 
     if verbose:
         print("[biography] rendering the community mini-map...")
-    bio.minimap = build_minimap(G, communities, community_labels, verbose=verbose)
+    # Fill in a real name for every region the clustering pass did not label
+    # (see :func:`derive_community_labels`) — the map is the hero of this page
+    # and "Community 217" is not a caption anyone can read.
+    bio.minimap = build_minimap(
+        G,
+        communities,
+        derive_community_labels(G, communities, community_labels),
+        verbose=verbose,
+    )
 
     bio.oldest = rank_oldest(G, first_touch, present, counts, now=reference)
     if not bio.oldest and commits:
@@ -2145,6 +2311,9 @@ _STYLES = (
   html { -webkit-text-size-adjust: 100%; }
   @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
   body {
+    /* Mined prose is full of `test_js_import_resolution.py`-shaped tokens;
+       one of them longer than the line pushed the phone layout 2 px wide. */
+    overflow-wrap: break-word;
     background: var(--bg); color: var(--ink); line-height: 1.65;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 16px; padding: 0 24px 96px;
@@ -2181,6 +2350,8 @@ _STYLES = (
             color: var(--faint); margin-bottom: 14px; }
   h1 { font-size: 46px; line-height: 1.12; letter-spacing: -0.02em; font-weight: 700; }
   p.sub { font-size: 17px; color: var(--dim); margin-top: 14px; max-width: var(--measure); }
+  p.orient { font-size: 15px; color: var(--faint); margin-top: 12px;
+             max-width: var(--measure); }
   ul.precis { list-style: none; margin: 26px 0 4px; display: grid; gap: 8px;
               max-width: 80ch; }
   ul.precis li { position: relative; padding-left: 20px; color: var(--dim);
@@ -2251,8 +2422,9 @@ _STYLES = (
        "two scrollbars" bug this file used to ship. The rail simply sticks
        to the top and un-sticks near the end of the (much taller) prose
        column like any other sticky sidebar; nothing on it ever scrolls but
-       the page. See .map-wrap below for how it stays short enough that
-       this rarely matters even on a short laptop viewport. */
+       the page. The region map — by far the tallest thing the rail ever held
+       — is in the hero now, so what is left (TOC + at-a-glance + provenance)
+       fits a short laptop viewport with room to spare. */
     .rail { position: sticky; top: 20px; align-self: start; padding-top: 52px; }
   }
   .rail-h { text-transform: uppercase; letter-spacing: 0.14em; font-size: 10.5px;
@@ -2277,22 +2449,77 @@ _STYLES = (
   .rail .prov { color: var(--dim); font-size: 12.5px; }
   .rail .prov p { margin-bottom: 6px; }
   .rail .prov code { font-size: 11.5px; }
-  details.map-wrap > summary { list-style: none; cursor: pointer; padding: 6px 0;
-                               color: var(--dim); font-size: 13.5px; }
-  details.map-wrap > summary::-webkit-details-marker { display: none; }
-  details.map-wrap > summary::before { content: "▸ "; color: var(--faint); }
-  details.map-wrap[open] > summary::before { content: "▾ "; }
+
+  /* ---- the region map: the hero's primary visual ---------------------- */
+  figure.mapfig { margin: 28px 0 6px; display: grid; gap: 24px;
+                  grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 860px) {
+    figure.mapfig { grid-template-columns: minmax(0, 1fr) minmax(280px, 0.85fr);
+                    align-items: start; }
+  }
+  .mapcol { display: grid; gap: 12px; align-content: start; min-width: 0; }
+  .map { max-width: 620px; }
   .map svg { width: 100%; height: auto; display: block; border: 1px solid var(--line);
              border-radius: var(--radius); }
   .mm-bg { fill: var(--map-bg); }
   .mm-edges { stroke: var(--map-edge); }
+  .mm-label { fill: var(--ink); stroke: var(--map-bg); font-size: 15px;
+              font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo,
+              Consolas, monospace; }
   .mm-tiles circle { transition: stroke .12s ease, stroke-width .12s ease; }
-  .mm-tiles circle.on { stroke: var(--warm); stroke-width: 3.5; fill-opacity: 1; }
+  /* `.has` is added by the script to the regions the prose can jump to — it
+     is the visible half of the coupling, and it is why the cursor only turns
+     into a pointer over a disc that actually leads somewhere. */
+  .js .mm-tiles circle.has { stroke: var(--warm); stroke-opacity: 0.6;
+                             stroke-width: 1.8; cursor: pointer; }
+  .js .mm-tiles circle.has:hover { stroke-opacity: 1; stroke-width: 3;
+                                   fill-opacity: 1; }
+  .mm-tiles circle.on { stroke: var(--warm); stroke-opacity: 1; stroke-width: 3.5;
+                        fill-opacity: 1; }
   @media (prefers-reduced-motion: no-preference) {
     .mm-tiles circle.on { animation: pulse 1.1s ease-out infinite; }
   }
   @keyframes pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: 0.25; } }
-  .js .mm-tiles circle { cursor: pointer; }
+  .mapkey { display: grid; gap: 12px; align-content: start; color: var(--dim);
+            font-size: 14px; }
+  .mapkey .rail-h { margin-bottom: 0; }
+  ul.keylist { list-style: none; display: grid; gap: 10px; }
+  ul.keylist li { display: flex; gap: 11px; align-items: flex-start;
+                  max-width: var(--measure); line-height: 1.5; font-size: 13.5px; }
+  /* Flex items default to min-width:auto, which lets a long bold run push the
+     whole page 2 px wider than the viewport on a phone. */
+  ul.keylist li > span + span, .rname { min-width: 0; }
+  ul.keylist b { color: var(--ink); font-weight: 600; }
+  .kdot, .kdot.big, .kdot.hot, .kline { flex: none; margin-top: 6px; }
+  .kdot { width: 10px; height: 10px; border-radius: 50%; background: var(--chart-a);
+          opacity: 0.85; }
+  .kdot.big { width: 16px; height: 16px; margin-top: 3px; margin-left: -3px;
+              margin-right: -3px; }
+  .kdot.hot { background: var(--hot); }
+  .kdot.ring { background: transparent; box-shadow: inset 0 0 0 2px var(--warm);
+               width: 12px; height: 12px; margin-top: 5px; }
+  .kline { width: 14px; height: 3px; border-radius: 2px; background: var(--map-edge);
+           margin-top: 9px; }
+  ol.regionlist { list-style: none; display: grid; gap: 1px; }
+  .rrow { display: flex; width: 100%; gap: 9px; align-items: center; text-align: left;
+          padding: 5px 8px; border-radius: 7px; min-height: 26px; color: var(--dim);
+          font: inherit; background: none; border: 0; }
+  button.rrow { cursor: pointer; }
+  button.rrow::after { content: "→"; color: var(--faint); font-size: 12px;
+                       margin-left: 2px; }
+  button.rrow:hover, li.on > .rrow { background: var(--panel2); color: var(--ink); }
+  li.on > .rrow { box-shadow: inset 2px 0 0 var(--warm); }
+  .rdot { width: 11px; height: 11px; border-radius: 50%; background: var(--faint); }
+  .rname { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+           font-size: 12.5px; overflow: hidden; text-overflow: ellipsis;
+           white-space: nowrap; }
+  .rrow .n { margin-left: auto; color: var(--faint); font-size: 11.5px;
+             font-variant-numeric: tabular-nums; }
+  .maphint { color: var(--faint); font-size: 12.5px; max-width: var(--measure);
+             border-left: 2px solid var(--warm-line); padding-left: 10px; }
+  html:not(.js) .js-only { display: none; }
+  .maplink a { font-size: 14px; font-weight: 600; }
+  .mapkey .caption { margin-top: 0; }
 
   /* ---- sections & collapsibles (A3, A13) ------------------------------ */
   section { padding: 44px 0 28px; border-bottom: 1px solid var(--line);
@@ -2364,6 +2591,11 @@ _STYLES = (
   ul.plain > li { padding: 12px 0; border-bottom: 1px solid var(--line2);
                   scroll-margin-top: 16px; }
   ul.plain > li:last-child { border-bottom: 0; }
+  ul.siblings { list-style: none; margin: 6px 0 4px; border-left: 2px solid var(--line);
+                padding-left: 16px; }
+  li.entry.sib { padding: 9px 0; scroll-margin-top: 16px; }
+  li.entry.sib h3 { font-size: 15.5px; }
+  li.entry.sib .badges { margin: 5px 0 0; }
   ol.gotchas { margin: 14px 0 0 20px; }
   ol.gotchas li { margin-bottom: 10px; color: var(--dim); max-width: var(--measure); }
   ol.gotchas li b { color: var(--ink); font-weight: 400; }
@@ -2436,6 +2668,12 @@ _STYLES = (
     .stat { padding: 9px 12px; }
     .stat b { font-size: 18px; }
     .minimap [data-thin] { display: none; }
+    /* The map is ~358 px wide here, so a 15 px label in a 560 px viewBox
+       renders at under 10 px. Three names at a readable size beat six at an
+       unreadable one — the rest are in the legend list right underneath. */
+    .mm-label { font-size: 21px; }
+    figure.mapfig { gap: 16px; }
+    ul.keylist li { font-size: 13px; }
     .card { padding: 16px 15px; }
     details.card > summary { margin: -16px -15px; padding: 16px 15px; }
     figure.chart svg { min-height: 200px; }
@@ -2453,9 +2691,11 @@ _STYLES = (
     details > summary { list-style: none; }
     details > *:not(summary) { display: revert; }
     details.card > summary .sumline::after { content: ""; }
-    details.map-wrap > summary { display: none; }
     section { break-inside: auto; padding: 22pt 0 10pt; }
     .card, .era, ul.stories li, figure.chart { break-inside: avoid; }
+    figure.mapfig { display: block; break-inside: avoid; }
+    .maphint, .rrow::after { display: none; }
+    ol.regionlist { columns: 2; }
     h1, h2, h3 { break-after: avoid; }
     .rail { display: block; padding: 0; }
     .map svg { max-width: 380px; }
@@ -3125,6 +3365,284 @@ def _comparison_html(bio: Biography) -> str:
 # HTML rendering
 # --------------------------------------------------------------------------
 
+#: The two or three sentences that answer "what am I looking at?". The page's
+#: only framing used to be the kicker "A repository biography", which assumes
+#: the reader already knows what one of those is. Plain text, no markup, so
+#: both renderers can print it verbatim.
+_ORIENTATION = (
+    "A repository biography is what a codebase's git history says about itself "
+    "when someone reads all of it at once. Every claim below was derived by "
+    "sprawl from two things and nothing else: the full commit log, and a graph "
+    "of the code built by parsing the source — no opinions, no interviews, no "
+    "guesses. Where a claim rests on a specific commit, the commit is cited "
+    "next to it so you can check the work."
+)
+
+
+def _scar_sentence(stats: RepoStats) -> str:
+    """One definition of "scar commit" vs "narrated incident", stated once.
+
+    Three surfaces used to disagree about the same subject: the hero said
+    ``0 carry incident narratives``, the stat grid said ``1,669 scar commits``
+    and the rail said ``Files with scars 0``. They were measuring three
+    different things and none of them said which. This is the sentence the
+    reader meets first, and it has to be true whether the excavation has
+    written any narratives yet or not.
+    """
+    scars = stats.total_scars
+    narrated = stats.nodes_with_scars
+    lead = (
+        f"sprawl read {stats.excavated_nodes:,} of its files back through git "
+        f"and found {scars:,} scar {'commit' if scars == 1 else 'commits'} — "
+        "commits whose message reads like a fix, a revert or a regression."
+    )
+    if narrated:
+        return (
+            f"{lead} {narrated:,} of those files also carry a written incident: "
+            "what actually went wrong, and the commit that proves it."
+        )
+    return (
+        f"{lead} None of those files carries a written incident yet — the count "
+        "is measured from commit messages, and the narratives come from the "
+        "excavation's LLM pass."
+    )
+
+
+def _author_sentence(stats: RepoStats) -> str:
+    """Why a four-month-old repository can honestly claim 199 authors.
+
+    Repo-agnostic by construction: it reports two measured numbers and lets the
+    gap between them do the explaining. Nothing here knows or asks which
+    repository it is describing, and it does not guess *why* the tail is long —
+    it says what both readings look like and leaves the number honest.
+    """
+    if stats.author_count <= 1 or not stats.commit_count:
+        return ""
+    tail = stats.single_commit_authors
+    line = (
+        f"{stats.author_count:,} distinct names appear as commit authors in this "
+        "history"
+    )
+    if not tail:
+        return line + "."
+    return (
+        f"{line}, but {tail:,} of them "
+        f"{'appears' if tail == 1 else 'appear'} on exactly one commit. A tail "
+        "like that is ordinary in an open-source project, and it is also what a "
+        "history imported, forked or squashed in from somewhere else looks "
+        "like — either way, the headline number counts names in the log, not "
+        "people working on this today."
+    )
+
+
+#: Three badge words a stranger cannot decode from context. Static markup, no
+#: variable sink — the numbers beside them still cross `_esc`/format.
+_CHURN_ABBR = (
+    '<abbr title="how often this file changes, weighted towards recent '
+    'commits: 1.00 is the most-changed file in the repository">churn</abbr>'
+)
+_CENTRALITY_ABBR = (
+    '<abbr title="how central this file is in the dependency graph, 0 to 1: '
+    'high means most paths through the codebase run near it">centrality</abbr>'
+)
+_SCORE_ABBR = (
+    '<abbr title="churn x centrality x documented traps, the ranking this '
+    'section sorts on">score</abbr>'
+)
+
+
+def _narrated_phrase(count: int) -> str:
+    if count == 0:
+        return "none of them has been written up yet"
+    if count == 1:
+        return "one of them is written up below"
+    return f"{count:,} of them are written up below"
+
+
+def _load_bearing_sentence(lb: LoadBearing) -> str:
+    """``churn 0.93 × 1,658 connections × 0 documented traps`` in English.
+
+    The précis is the first thing a stranger reads and it was, verbatim, a
+    formula. Every number in it is still here — the reader just gets told what
+    each one measures instead of being handed the multiplication.
+    """
+    bits = [
+        f"It changes more often than almost anything else here (a churn score "
+        f"of {lb.churn_score:.2f}, where 1.00 is the most-changed file in the "
+        f"repository)"
+    ]
+    if lb.degree:
+        bits.append(
+            f"{lb.degree:,} other parts of the graph connect to it, so a change "
+            "here reaches a long way"
+        )
+    if lb.gotchas:
+        bits.append(
+            f"and the excavation recorded "
+            f"{_plural(len(lb.gotchas), 'trap')} to watch for in it"
+        )
+    else:
+        bits.append("and no traps have been documented in it yet")
+    return ", ".join(bits) + "."
+
+
+_HEX_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+
+def _swatch(color: object) -> str:
+    """A legend dot's inline fill, or nothing at all.
+
+    The colour comes from ``webgl_html.COMMUNITY_COLORS`` via
+    :func:`_blend_to_hot`, so it is always ``#rrggbb`` — but it lands in a
+    ``style`` attribute, and this module's rule is that a value only reaches an
+    attribute if it *cannot* be anything else. Anything that is not a plain hex
+    literal is dropped rather than escaped.
+    """
+    text = str(color or "")
+    return f' style="background:{text}"' if _HEX_RE.match(text) else ""
+
+
+def _hero_map_html(bio: Biography, linked: set[int]) -> str:
+    """The region map, as the page's primary visual, with a legend that decodes it.
+
+    This used to be a collapsed ``<details>`` in the sidebar (A5's remedy: the
+    static SVG was two-thirds of the file and decorative with it). Promoting it
+    back to the hero is only defensible if it earns the slot, so three things
+    ship with it and none of them is optional:
+
+    * the six largest regions are **named on the map itself** — possible only
+      since :func:`derive_community_labels`, because "Community 217" is not a
+      name;
+    * a legend states what a circle *is*, what its size means and what its
+      colour means, in words, before the reader has to guess;
+    * ``linked`` marks the regions the prose below actually talks about, so a
+      legend row that promises a jump can deliver one. A row for a region no
+      section mentions still highlights on hover but is not a button — an
+      affordance that does nothing is worse than no affordance.
+    """
+    if not bio.minimap.svg:
+        return ""
+    rows = []
+    for ordinal, label, count in bio.minimap.region_labels[:MINIMAP_LEGEND_TILES]:
+        inner = (
+            f'<span class="rdot"{_swatch(bio.minimap.region_colors.get(ordinal))}'
+            ' aria-hidden="true"></span>'
+            f'<span class="rname">{_esc(label, 120)}</span>'
+            f'<span class="n">{count:,}</span>'
+        )
+        if ordinal in linked:
+            rows.append(
+                f'<li data-regionkey="{int(ordinal)}">'
+                f'<button type="button" class="rrow" data-jump="{int(ordinal)}">'
+                f"{inner}</button></li>"
+            )
+        else:
+            rows.append(
+                f'<li data-regionkey="{int(ordinal)}">'
+                f'<span class="rrow">{inner}</span></li>'
+            )
+    hidden = "".join(
+        f"<li>{_esc(label, 120)} — {count:,} nodes</li>"
+        for _o, label, count in bio.minimap.region_labels[MINIMAP_LEGEND_TILES:40]
+    )
+    remaining = max(0, bio.stats.community_count - MINIMAP_LEGEND_TILES)
+
+    # (swatch class, bold lead, the rest). Split in three so the emphasis is
+    # structural rather than markup smuggled through a string — every one of
+    # these still crosses `_esc` on the way out.
+    keys = [
+        (
+            "kdot",
+            "One circle is one region",
+            "— a cluster of files and symbols that reference each other far "
+            "more than they reference the rest of the codebase. sprawl found "
+            "them in the graph; nobody drew them by hand.",
+        ),
+        (
+            "kdot big",
+            "Bigger circles hold more code.",
+            "A circle's area follows the number of files and symbols in the "
+            "region.",
+        ),
+    ]
+    if bio.minimap.heat_enabled:
+        keys.append(
+            (
+                "kdot hot",
+                "Redder circles are the ones that hurt.",
+                "A region takes the churn-and-scar heat of its worst member, "
+                "so a single badly scarred file is enough to light one up — "
+                "which is the point of drawing it this way.",
+            )
+        )
+    keys.append(
+        (
+            "kline",
+            "A line is a dependency between two regions.",
+            "The thicker it is, the more references cross it. Position is "
+            "wherever the graph layout put the region, so neighbours on the "
+            "map are neighbours in the code.",
+        )
+    )
+    if linked:
+        # js-only: the ring is drawn by the script, so the key must not promise
+        # it to a reader who has JavaScript off.
+        keys.append(
+            (
+                "kdot ring js-only",
+                "A ringed circle is one this page talks about.",
+                "Click it to jump to what it says; hover anything below and "
+                "its region lights up here.",
+            )
+        )
+    key_items = []
+    for cls, lead, rest in keys:
+        li_class = ' class="js-only"' if "js-only" in cls else ""
+        key_items.append(
+            f"<li{li_class}>"
+            f'<span class="{cls}" aria-hidden="true"></span>'
+            f"<span><b>{_esc(lead, 120)}</b> {_esc(rest, 400)}</span></li>"
+        )
+    keylist = "".join(key_items)
+
+    hint = _esc(
+        "Hover any region to highlight it on the map. "
+        + (
+            "Regions marked → are ones this page talks about: click to jump "
+            "straight to what it says. "
+            if linked
+            else ""
+        )
+        + "Hovering a file anywhere in the prose below lights up its region "
+        "up here.",
+        400,
+    )
+    return (
+        '<figure class="mapfig" id="map">'
+        '<div class="mapcol">'
+        f'<div class="map">{bio.minimap.svg}</div>'
+        f'<p class="maphint js-only">{hint}</p>'
+        + (
+            f'<p class="caption">{_esc(bio.minimap.note, 200)}</p>'
+            if bio.minimap.note
+            else ""
+        )
+        + '<p class="maplink"><a href="graph.html">Open the full interactive '
+        "graph →</a></p></div>"
+        '<figcaption class="mapkey">'
+        '<p class="rail-h">What you are looking at</p>'
+        f'<ul class="keylist">{keylist}</ul>'
+        '<p class="rail-h">The biggest regions</p>'
+        f'<ol class="regionlist">{"".join(rows)}</ol>'
+        + (
+            f'<p class="caption">…and {remaining:,} smaller regions.</p>'
+            if remaining
+            else ""
+        )
+        + (f'<ul class="vh">{hidden}</ul>' if hidden else "")
+        + "</figcaption></figure>"
+    )
+
 
 def _precis_html(bio: Biography) -> str:
     """The "read this in 60 seconds" bullets (F4).
@@ -3145,16 +3663,16 @@ def _precis_html(bio: Biography) -> str:
         worst = bio.scarred[0]
         bullets.append(
             f"<b>Most scarred:</b> <code>{_esc(worst.source_file, 300)}</code> — "
-            f"{_esc(_plural(worst.scar_count, 'scar commit'))}, "
-            f"{_esc(_plural(len(worst.stories), 'recorded incident'))} below."
+            f"{worst.scar_count:,} of its commits "
+            f"{'reads' if worst.scar_count == 1 else 'read'} as a fix or a "
+            f"revert, and {_esc(_narrated_phrase(len(worst.stories)))}."
         )
     if bio.load_bearing:
         lb = bio.load_bearing
         bullets.append(
             f"<b>The file to be careful with:</b> "
-            f"<code>{_esc(lb.source_file, 300)}</code> — churn "
-            f"{lb.churn_score:.2f} × {_esc(_plural(lb.degree, 'connection'))} × "
-            f"{_esc(_plural(len(lb.gotchas), 'documented trap'))}."
+            f"<code>{_esc(lb.source_file, 300)}</code>. "
+            + _esc(_load_bearing_sentence(lb))
         )
     if bio.graveyard:
         kinds = Counter(entry.kind for entry in bio.graveyard)
@@ -3185,45 +3703,26 @@ def _rail_html(bio: Biography, toc: list[tuple[str, str, str]], command: str) ->
         + "</a></li>"
         for anchor, title, count in toc
     )
+    # Wording matters more than it looks here. "Files with scars" next to a
+    # "Scar commits" figure read as two measurements of one thing that
+    # disagreed — they are not: one counts commits, the other counts files the
+    # excavation could actually write an incident up for. The rail now says so.
     mini_rows = [
         ("Age", stats.age_phrase),
         ("Commits", f"{stats.commit_count:,}"),
-        ("Authors", f"{stats.author_count:,}"),
+        ("Author names in the log", f"{stats.author_count:,}"),
+        ("…with exactly one commit", f"{stats.single_commit_authors:,}"),
         ("Scar commits", f"{stats.total_scars:,}"),
-        ("Files with scars", f"{stats.nodes_with_scars:,}"),
+        ("Files with a written incident", f"{stats.nodes_with_scars:,}"),
     ]
     mini = "".join(
         f"<dt>{_esc(label, 40)}</dt><dd>{_esc(value, 40)}</dd>"
         for label, value in mini_rows
     )
+    # The region map used to live here, collapsed. It is the hero now
+    # (:func:`_hero_map_html`); duplicating its region list in the rail would
+    # be the same information twice with less room to explain it.
     map_block = ""
-    if bio.minimap.svg:
-        hidden = "".join(
-            f"<li>{_esc(label, 120)} — {count:,} nodes</li>"
-            for _ordinal, label, count in bio.minimap.region_labels[:24]
-        )
-        map_block = (
-            '<div class="rail-block">'
-            '<p class="rail-h">Region map</p>'
-            # Closed by default -- not open -- because the rail no longer
-            # scrolls internally (see the .rail media rule above) and the
-            # map is the single tallest thing it can hold. Closed, the rest
-            # of the rail (TOC + at-a-glance + provenance) comfortably fits
-            # a ~700px laptop viewport; a reader who wants the map opens it.
-            '<details class="map-wrap">'
-            f"<summary>{bio.minimap.tile_count:,} regions</summary>"
-            f'<div class="map">{bio.minimap.svg}</div>'
-            f'<p class="caption">Hover a file in the prose to find it here; '
-            f"click a region to jump to what mentions it."
-            + (f" {_esc(bio.minimap.note, 200)}" if bio.minimap.note else "")
-            + "</p>"
-            + (
-                f'<ul class="vh">{hidden}</ul>'
-                if hidden
-                else ""
-            )
-            + "</details></div>"
-        )
     provenance = [
         f"Generated {_esc(bio.generated_at, 20)} by <code>sprawl biography</code>.",
     ]
@@ -3290,33 +3789,74 @@ _SCRIPT = """<script>
   onScroll();
 
   /* prose <-> map coupling (F3 phase 1) ------------------------------ */
-  var byRegion = {};
-  [].slice.call(d.querySelectorAll("[data-region]")).forEach(function (el) {
+  /* byRegion holds the *scroll targets* and only ever contains prose, so a
+     click on the map lands in the article rather than on the hero legend
+     sitting six inches above it. keyRows holds the legend rows, which
+     highlight but are never jumped to. */
+  var byRegion = {}, keyRows = {};
+  [].slice.call(d.querySelectorAll("main [data-region]")).forEach(function (el) {
     var r = el.getAttribute("data-region");
     (byRegion[r] = byRegion[r] || []).push(el);
+  });
+  [].slice.call(d.querySelectorAll("[data-regionkey]")).forEach(function (el) {
+    var r = el.getAttribute("data-regionkey");
+    (keyRows[r] = keyRows[r] || []).push(el);
   });
   function light(r, on) {
     var c = d.getElementById("rg" + r);
     if (c) c.classList.toggle("on", on);
+    var rows = keyRows[r] || [];
+    for (var i = 0; i < rows.length; i++) rows[i].classList.toggle("on", on);
   }
+  function jump(r) {
+    var list = byRegion[r];
+    if (!list || !list.length) return;
+    var open = list[0].closest("details");
+    while (open) { open.open = true; open = open.parentNode.closest ? open.parentNode.closest("details") : null; }
+    /* "start", not "center": an oldest-code entry that swallowed six
+       same-commit siblings is taller than the viewport, and centring a tall
+       element puts its heading off the top of the screen. */
+    list[0].scrollIntoView({ block: "start" });
+    light(r, true);
+    setTimeout(function () { light(r, false); }, 1600);
+  }
+  function couple(el, r) {
+    el.addEventListener("mouseenter", function () { light(r, true); });
+    el.addEventListener("mouseleave", function () { light(r, false); });
+    el.addEventListener("focusin", function () { light(r, true); });
+    el.addEventListener("focusout", function () { light(r, false); });
+  }
+  /* Ring the discs the article actually talks about. Nine of a hundred and
+     forty circles have somewhere to jump to, and a pointer cursor on all
+     hundred and forty promises a click that does nothing for the other
+     hundred and thirty-one. */
   Object.keys(byRegion).forEach(function (r) {
-    byRegion[r].forEach(function (el) {
-      el.addEventListener("mouseenter", function () { light(r, true); });
-      el.addEventListener("mouseleave", function () { light(r, false); });
-      el.addEventListener("focusin", function () { light(r, true); });
-      el.addEventListener("focusout", function () { light(r, false); });
-    });
+    byRegion[r].forEach(function (el) { couple(el, r); });
+    var c = d.getElementById("rg" + r);
+    if (c) c.classList.add("has");
+    (keyRows[r] || []).forEach(function (row) { row.classList.add("has"); });
+  });
+  Object.keys(keyRows).forEach(function (r) {
+    keyRows[r].forEach(function (el) { couple(el, r); });
+  });
+  [].slice.call(d.querySelectorAll("button[data-jump]")).forEach(function (b) {
+    b.addEventListener("click", function () { jump(b.getAttribute("data-jump")); });
   });
   var tiles = d.querySelector(".mm-tiles");
   if (tiles) {
     tiles.addEventListener("click", function (e) {
       var c = e.target.closest ? e.target.closest("circle[data-r]") : null;
-      if (!c) return;
-      var list = byRegion[c.getAttribute("data-r")];
-      if (!list || !list.length) return;
-      var open = list[0].closest("details");
-      while (open) { open.open = true; open = open.parentNode.closest ? open.parentNode.closest("details") : null; }
-      list[0].scrollIntoView({ block: "center" });
+      if (c) jump(c.getAttribute("data-r"));
+    });
+    /* Hovering a disc lights its legend row, so the map answers "what is
+       this circle" without a tooltip the keyboard cannot reach. */
+    tiles.addEventListener("mouseover", function (e) {
+      var c = e.target.closest ? e.target.closest("circle[data-r]") : null;
+      if (c) light(c.getAttribute("data-r"), true);
+    });
+    tiles.addEventListener("mouseout", function (e) {
+      var c = e.target.closest ? e.target.closest("circle[data-r]") : null;
+      if (c) light(c.getAttribute("data-r"), false);
     });
   }
 
@@ -3435,14 +3975,28 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
     # four graph-structure cells carry a definition, because "region" is
     # sprawl jargon and it is the unit the whole map is denominated in (A24).
     stat_cells = [
-        (stats.age_phrase, "age", ""),
+        (stats.age_phrase, "age", "first commit to last commit"),
         (f"{stats.commit_count:,}", "commits", ""),
-        (f"{stats.author_count:,}", "authors", ""),
+        (
+            f"{stats.author_count:,}",
+            "authors",
+            "distinct names in the whole commit log — an imported or forked "
+            "history brings its own authors with it",
+        ),
         (f"{stats.tracked_files:,}", "files", "paths git currently tracks"),
         (f"{stats.node_count:,}", "nodes", "a file or a symbol inside one"),
         (f"{stats.edge_count:,}", "edges", "a dependency between two nodes"),
-        (f"{stats.community_count:,}", "regions", "a detected community of related nodes"),
-        (f"{stats.total_scars:,}", "scar commits", "commits that read as fixes or reverts"),
+        (
+            f"{stats.community_count:,}",
+            "regions",
+            "a cluster of nodes that reference each other more than the rest "
+            "of the codebase — the circles on the map above",
+        ),
+        (
+            f"{stats.total_scars:,}",
+            "scar commits",
+            "commits whose message reads like a fix, a revert or a regression",
+        ),
     ]
     stats_html = "".join(
         f'<div class="stat"><b>{_esc(value, 40)}</b><span>'
@@ -3455,10 +4009,22 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         for value, label, hint in stat_cells
     )
 
+    # Which regions the prose actually mentions — the hero map's legend only
+    # offers a click-to-jump for these, because a jump target that does not
+    # exist is worse than no affordance at all.
+    prose_files = (
+        [entry.source_file for entry in bio.oldest]
+        + [node.source_file for node in bio.scarred]
+        + [entry.title for entry in bio.graveyard]
+        + ([bio.load_bearing.source_file] if bio.load_bearing else [])
+    )
+    linked_regions = {
+        bio.minimap.regions[path] for path in prose_files if path in bio.minimap.regions
+    }
+    authors_note = stats.author_count >= 2 and stats.commit_count > 0
+
     subline = (
-        f"{_esc(stats.excavated_nodes)} of its files have had their history "
-        f"excavated and {_esc(stats.nodes_with_scars)} carry incident narratives. "
-        f"This is what that history says."
+        _esc(_scar_sentence(stats))
         if bio.excavated
         else (
             "This graph has not been excavated yet, so the intent sections below "
@@ -3472,9 +4038,11 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         '<p class="kicker">A repository biography</p>'
         f"<h1>{_esc(stats.name, 120)}</h1>"
         f'<p class="sub">{subline}</p>'
+        f'<p class="orient">{_esc(_ORIENTATION)}</p>'
+        + _hero_map_html(bio, linked_regions)
         + _precis_html(bio)
         + f'<div class="stats">{stats_html}</div>'
-        + _chart_html(bio)
+        + (f'<p class="caption">{_esc(_author_sentence(stats))}</p>' if authors_note else "")
         + interactive_map
         + "</header>"
     )
@@ -3495,22 +4063,61 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         appearances[source_file] = prior + [(anchor, what)]
         return chips
 
-    # 1. Oldest. The birth-commit line is suppressed when it repeats the entry
-    # above's — most repos open with one large commit, and printing the same
-    # subject eight times buries the one entry that arrived separately.
-    oldest_parts = []
-    previous_sha = ""
+    # 1. Oldest. Entries that arrived in the *same* commit collapse into one
+    # entry. Most repos open with a single large commit, and the old rendering
+    # printed "Arrived in the same commit as the entry above." seven times out
+    # of eight on this repository — the same true fact, restated, filling the
+    # space an informative entry could have used.
+    def _oldest_body(entry: OldestEntry) -> str:
+        return (
+            f'<p class="why">{_esc(_prose(entry.summary))}</p>' if entry.summary else ""
+        ) + (
+            f'<p class="why">{_esc(_prose(entry.why))}</p>'
+            if entry.why and entry.why != entry.summary
+            else ""
+        )
+
+    sibling_groups: list[list[tuple[int, OldestEntry]]] = []
     for position, entry in enumerate(bio.oldest, 1):
+        if (
+            sibling_groups
+            and entry.first_sha
+            and sibling_groups[-1][0][1].first_sha == entry.first_sha
+        ):
+            sibling_groups[-1].append((position, entry))
+        else:
+            sibling_groups.append([(position, entry)])
+
+    oldest_parts = []
+    for group in sibling_groups:
+        position, entry = group[0]
         anchor = _slug(entry.source_file, "old", seen_anchors)
         xrefs = note_appearance(entry.source_file, anchor, f"the {_ordinal(position)} oldest")
-        birth = (
-            f'<p class="why"><em>{_esc(entry.first_subject, 300)}</em>'
-            + _cite_html(Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url)
-            + "</p>"
-            if entry.first_sha != previous_sha
-            else '<p class="caption">Arrived in the same commit as the entry above.</p>'
+        siblings = []
+        for sib_position, sib in group[1:]:
+            sib_anchor = _slug(sib.source_file, "old", seen_anchors)
+            sib_xrefs = note_appearance(
+                sib.source_file, sib_anchor, f"the {_ordinal(sib_position)} oldest"
+            )
+            siblings.append(
+                f'<li class="entry sib" id="{_esc(sib_anchor, 90)}"'
+                + _region_attr(bio, sib.source_file)
+                + "><h3>"
+                f"<span>{_esc(sib.label, 160)}</span>"
+                f"{_path_html(sib.label, sib.source_file)}"
+                f"{_anchor_html(sib_anchor, 'entry')}</h3>"
+                '<div class="badges">'
+                f'<span class="badge">{_esc(_plural(sib.commits_since, "commit"))} since</span>'
+                f"{sib_xrefs}</div>" + _oldest_body(sib) + "</li>"
+            )
+        together = (
+            '<details class="more"><summary>'
+            f'{_esc(_plural(len(siblings), "more file"))} in this list arrived '
+            "in that same commit</summary>"
+            f'<ul class="siblings">{"".join(siblings)}</ul></details>'
+            if siblings
+            else ""
         )
-        previous_sha = entry.first_sha
         oldest_parts.append(
             f'<li class="entry" id="{_esc(anchor, 90)}"'
             + _region_attr(bio, entry.source_file)
@@ -3522,14 +4129,17 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             f'<span class="badge">first touched {_esc(_short_date(entry.first_date))}</span>'
             f'<span class="badge">{_esc(_humanise_days(entry.age_days))} ago</span>'
             f'<span class="badge">{_esc(_plural(entry.commits_since, "commit"))} since</span>'
-            f"{xrefs}</div>"
-            + (f'<p class="why">{_esc(_prose(entry.summary))}</p>' if entry.summary else "")
             + (
-                f'<p class="why">{_esc(_prose(entry.why))}</p>'
-                if entry.why and entry.why != entry.summary
+                f'<span class="badge">+{len(siblings):,} in the same commit</span>'
+                if siblings
                 else ""
             )
-            + birth
+            + f"{xrefs}</div>"
+            + _oldest_body(entry)
+            + f'<p class="why"><em>{_esc(entry.first_subject, 300)}</em>'
+            + _cite_html(Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url)
+            + "</p>"
+            + together
             + "</li>"
         )
     oldest_html = f'<ul class="plain">{"".join(oldest_parts)}</ul>' if oldest_parts else ""
@@ -3557,7 +4167,8 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             f'<span class="badge scar">{_esc(_plural(node.scar_count, "scar commit"))}</span>'
             f'<span class="badge">{_esc(_plural(narrated, "narrated incident"))}</span>'
             + (
-                f'<span class="badge churn">churn {node.churn_score:.2f}</span>'
+                f'<span class="badge churn">{_CHURN_ABBR} '
+                f"{node.churn_score:.2f}</span>"
                 if node.churn_score is not None
                 else ""
             )
@@ -3642,12 +4253,12 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             f"{_path_html(lb.label, lb.source_file)}"
             f"{_anchor_html(anchor, 'file')}</h3>"
             '<div class="badges">'
-            f'<span class="badge churn">churn {lb.churn_score:.2f}</span>'
+            f'<span class="badge churn">{_CHURN_ABBR} {lb.churn_score:.2f}</span>'
             f'<span class="badge">{_esc(_plural(lb.degree, "connection"))}</span>'
-            f'<span class="badge">centrality {lb.centrality:.3f}</span>'
+            f'<span class="badge">{_CENTRALITY_ABBR} {lb.centrality:.3f}</span>'
             f'<span class="badge scar">{_esc(_plural(len(lb.gotchas), "gotcha"))}</span>'
             f'<span class="badge scar">{_esc(_plural(lb.scar_count, "scar commit"))}</span>'
-            f'<span class="badge">score {lb.score:.4f}</span>'
+            f'<span class="badge">{_SCORE_ABBR} {lb.score:.4f}</span>'
             f"{xrefs}</div>"
             + (
                 f'<p class="why">{_esc(_prose(lb.why or lb.summary))}</p>'
@@ -3701,7 +4312,12 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             )
             + "</div></div>"
         )
-    era_html = "".join(era_parts)
+    # The commit-activity chart leads this section rather than the hero. It is
+    # a chart *of the eras*: same boundaries, same lulls, same bands, and the
+    # band<->era-row highlighting only makes sense with both on screen. In the
+    # hero it was competing with the map for the one slot that sets what the
+    # page is about.
+    era_html = (_chart_html(bio) + "".join(era_parts)) if era_parts else ""
 
     def gap_for(section_id: str, remedy: str) -> str:
         """Never the bare shrug the old default emitted — see :func:`_section`."""
@@ -3763,9 +4379,10 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             "load-bearing",
             "Single point of failure",
             "The load-bearing hack",
-            "The one file scoring highest on churn × centrality × gotcha count — "
-            "changed constantly, connected to everything, and carrying the most "
-            "documented traps. Touch it carefully.",
+            "One file, picked by multiplying three measurements together: how "
+            "often it changes, how much of the graph depends on it, and how many "
+            "traps the excavation recorded in it. Changed constantly, connected "
+            "to everything, and already known to bite. Touch it carefully.",
             load_html,
             gap_for(
                 "load_bearing",
@@ -3779,8 +4396,10 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             "History",
             "Eras",
             "The commit stream cut at its own longest lulls, so each era is a stretch "
-            "of sustained work rather than a calendar quarter. The chart at the top "
-            "of the page draws the same eras over the actual commit volume.",
+            "of sustained work rather than a calendar quarter. The chart below plots "
+            "every commit in the repository's life; the tinted bands behind it are "
+            "the eras listed underneath, and hovering either one highlights the "
+            "other.",
             era_html,
             gap_for(
                 "timeline",
@@ -3975,15 +4594,15 @@ def _precis_md(bio: Biography) -> list[str]:
         worst = bio.scarred[0]
         lines.append(
             f"- **Most scarred:** {_md_code(worst.source_file)} — "
-            f"{_plural(worst.scar_count, 'scar commit')}, "
-            f"{_plural(len(worst.stories), 'recorded incident')} below."
+            f"{worst.scar_count:,} of its commits "
+            f"{'reads' if worst.scar_count == 1 else 'read'} as a fix or a revert, "
+            f"and {_md_esc(_narrated_phrase(len(worst.stories)), 80)}."
         )
     if bio.load_bearing:
         lb = bio.load_bearing
         lines.append(
-            f"- **The file to be careful with:** {_md_code(lb.source_file)} — churn "
-            f"{lb.churn_score:.2f} × {_plural(lb.degree, 'connection')} × "
-            f"{_plural(len(lb.gotchas), 'documented trap')}."
+            f"- **The file to be careful with:** {_md_code(lb.source_file)}. "
+            + _md_esc(_load_bearing_sentence(lb), 500)
         )
     if bio.graveyard:
         kinds = Counter(entry.kind for entry in bio.graveyard)
@@ -4068,18 +4687,19 @@ def to_markdown(bio: Biography) -> str:
     if repo_url:
         add(f"> {repo_url}")
     add("")
+    add(_md_esc(_ORIENTATION, 800))
+    add("")
     if bio.excavated:
-        add(
-            f"{stats.excavated_nodes} of its files have had their history excavated "
-            f"({stats.nodes_with_scars} carry incident narratives). This is what that "
-            "history says."
-        )
+        add(_md_esc(_scar_sentence(stats), 500))
     else:
         add(
             "This graph has not been excavated yet, so the intent-derived sections "
             "below are empty. Run `sprawl excavate <path> --github` to fill them."
         )
     add("")
+    if stats.author_count >= 2 and stats.commit_count:
+        add(_md_esc(_author_sentence(stats), 500))
+        add("")
 
     precis = _precis_md(bio)
     if precis:
@@ -4093,9 +4713,17 @@ def to_markdown(bio: Biography) -> str:
         add("## The map")
         add("")
         add(
-            f"*{bio.minimap.tile_count} regions"
-            + (", shaded by scar/churn heat in the HTML" if bio.minimap.heat_enabled else "")
-            + ". The ten largest:*"
+            "A *region* is a cluster of files and symbols that reference each "
+            "other far more than they reference the rest of the codebase — "
+            "sprawl found them in the graph, nobody drew them by hand. The HTML "
+            f"biography draws {bio.minimap.tile_count:,} of them as circles "
+            "sized by how much code they hold"
+            + (
+                ", shaded red where the churn and scars are worst"
+                if bio.minimap.heat_enabled
+                else ""
+            )
+            + ". The ten largest:"
         )
         add("")
         top = bio.minimap.region_labels[:10]
@@ -4110,7 +4738,15 @@ def to_markdown(bio: Biography) -> str:
             add(f"*{_md_esc(bio.minimap.note, 200)}*")
             add("")
 
-    if bio.activity.commits:
+    def _activity_md() -> None:
+        """The commit sparkline, printed alongside the eras it was cut into.
+
+        It used to sit under the hero here, mirroring the HTML. Both formats
+        moved it next to the era list for the same reason: it is a chart *of*
+        the eras, and the eras are the only thing that explains its shape.
+        """
+        if not bio.activity.commits:
+            return
         activity = bio.activity
         add(
             f"**Commit activity**, one column per {activity.bucket_phrase}, "
@@ -4144,6 +4780,10 @@ def to_markdown(bio: Biography) -> str:
     )
     add("")
     if bio.oldest:
+        # Same de-duplication the HTML does: the birth commit's subject is
+        # printed once per commit, not once per file that arrived in it.
+        previous_sha = ""
+        previous_path = ""
         for entry in bio.oldest:
             add(f"### {_md_esc(entry.label, 160)}")
             add("")
@@ -4157,10 +4797,17 @@ def to_markdown(bio: Biography) -> str:
                 add(f"- {_md_esc(_prose(entry.summary))}")
             if entry.why and entry.why != entry.summary:
                 add(f"- *Why it exists:* {_md_esc(_prose(entry.why))}")
-            add(
-                f"- That first commit: *{_md_esc(entry.first_subject, 300)}* — "
-                f"{_cite_md(Citation(sha=entry.first_sha, date=entry.first_date), '', repo_url)}"
+            cite = _cite_md(
+                Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url
             )
+            if entry.first_sha and entry.first_sha == previous_sha:
+                add(f"- Arrived in the same commit as {_md_code(previous_path)} — {cite}")
+            else:
+                add(
+                    f"- That first commit: *{_md_esc(entry.first_subject, 300)}* — {cite}"
+                )
+                previous_path = entry.source_file
+            previous_sha = entry.first_sha
             add("")
     else:
         gap(
@@ -4289,6 +4936,7 @@ def to_markdown(bio: Biography) -> str:
         "sustained work rather than a calendar quarter."
     )
     add("")
+    _activity_md()
     if bio.eras:
         for era in bio.eras:
             add(
@@ -4394,7 +5042,14 @@ def write_biography(
         text = to_markdown(bio)
     else:
         payload = (
-            build_interactive_map(G, communities or {}, community_labels)
+            build_interactive_map(
+                G,
+                communities or {},
+                # Same derived names the static map uses, so the opt-in Sigma
+                # canvas cannot label a region differently from the SVG sitting
+                # next to it.
+                derive_community_labels(G, communities or {}, community_labels),
+            )
             if interactive_map
             else ""
         )

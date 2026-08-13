@@ -89,6 +89,7 @@ Pre-existing product/human docs (not part of this generation; left as-is):
 
 ## Recent Changes
 
+- [2026-08-14] sprawl biography: the region map replaced the commit-activity chart as the hero visual (the chart moved into the Eras section, in both output formats), and a new deterministic region-naming fallback (derive_community_labels) gives every community a real file or directory name with no LLM and no network — previously every tile on a merely-extracted repo captioned itself "Community N". Same-commit siblings in the oldest-code section collapse into one entry, and the scar-commit / narrated-incident distinction is now defined once in plain words instead of contradicting itself across three surfaces. See docs/modules/biography.md.
 - [2026-08-10] Initial AI-agent documentation set generated (TL.1): docs/overview.md, docs/maintenance.md, docs/architecture/*, docs/api/*, docs/modules/*, docs/infra/*, plus root CLAUDE.md (new) and appended sections in AGENTS.md and README.md. Seeded from a fresh sprawl extract --code-only + sprawl excavate --no-llm + sprawl export module-docs --all run against this repo, then curated by direct source review rather than shipped as a raw dump.
 
 ## Update Triggers
