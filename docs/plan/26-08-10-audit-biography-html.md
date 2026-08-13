@@ -826,3 +826,86 @@ on rendered strings. Add: (a) an all-empty render asserting no `"Nothing to show
 (`h2` text must equal the section titles, `h1` must have exactly one text child);
 (d) a reflection-driven parity test over `dataclasses.fields(Biography)` that fails when a
 populated field reaches neither renderer — which would have caught all eight rows of A9.
+
+---
+
+# Resolved in this pass — 26-08-12
+
+Rebuild of `sprawl/exporters/biography.py`'s presentation layer against this audit
+plus the owner's four requests. The ranking and selection logic named under
+"What is genuinely good" is byte-for-byte untouched: `_story_interest`,
+`_ABANDONED_RE`, `rank_scarred` (including the CHANGELOG exclusion),
+`find_load_bearing`, `build_graveyard` and `split_eras` were not edited.
+
+| ID | Status | What landed |
+|---|---|---|
+| A1 | **fixed** | `to_html()` gets `to_markdown()`'s fallback chain; `_section()`'s `gap` argument is required, so the `"Nothing to show here."` default is unreachable — it no longer exists. Hero map caption is conditional on `bio.minimap.svg`. Guarded by `test_an_all_empty_render_never_shrugs`. |
+| A2 | **fixed** | New `_md_code()` fences instead of backslash-escaping, used at all six code-span sites. Measured 0 of 168 spans corrupted (was 48 of 137). Guarded by `test_markdown_code_spans_carry_no_backslashes`. |
+| A3 | **fixed** | `<h2>` carries the section title, the ordinal moved to `<p class="kicker">`; hero sub-line is a sibling `<p class="sub">`; graveyard entries get `<h3>`; `<main>` landmark added. Guarded by `test_the_heading_outline_is_navigable`. |
+| A4 | **fixed** | `@media print` on the light token set, force-opening every `<details>`, printing link targets, capping the map at 380 px. Verified in Chrome. |
+| A5 | **fixed** | Map moved to the sticky rail; tiles past rank 44 (and their edges) carry `data-thin` and are hidden below 720 px; SVG share of the file fell from 68% to 42%. Interactivity per F3 phase 1. |
+| A6 | **fixed** | See F1. 96 commit links on this repo's own page, 0 before. |
+| A7 | **fixed** | Nav promoted to a sticky rail TOC with real titles, scroll-spy (`aria-current`), per-section counts, a reading-progress bar and ≥24 px tap targets. |
+| A8 | **fixed** | `MAX_STORIES_PER_NODE` (4) is now the *visible* cap; `MAX_STORIES_COLLAPSED` (14) is the kept cap, with the tail behind `<details>`. A "N narrated incidents" badge sits next to the scar-commit badge so the page states the gap. Truncation breaks on a word boundary and already-truncated upstream text is tidied back to one. |
+| A9 | **fixed** (one exception) | `OldestEntry.why`, `Era.sample_subjects`, `Era.labelled_by`, `GraveEntry.subject`, `LoadBearing.scar_count`, `Era.top_paths` counts, `ScarredNode.summary` (as the `why` fallback) all render in both formats. **`OldestEntry.still_present` was left in place** rather than deleted — the schema is additive-only this pass. Guarded by `test_every_populated_field_reaches_both_renderers`. |
+| A10 | **fixed** | `lb.score`, `stats.nodes_with_scars` and the remediation command ported into the HTML; the minimap ported into Markdown as a top-10 region table (F8). Parity is now asserted by reflection over `dataclasses.fields(Biography)`, not by section names. |
+| A11 | **fixed** | Every token re-picked and measured. Worst ratio is now 6.01:1 (`--faint` on `--panel`, was 3.43); `--accent` 8.43:1 (was 4.18). `.badge`/`.cite` raised to 12 px. Light palette measured too (worst 5.81:1). |
+| A12 | **fixed** | `minmax(0,1fr) 288px` at ≥1080 px with a sticky rail; single column below. |
+| A13 | **fixed** | Native `<details>` at five levels: section body, scarred cards 5+, story tails, graveyard kind groups, era commit subjects. |
+| A14 | **fixed** | `_path_html` suppresses only the exact duplicate and renders the directory prefix otherwise — `tests/` now shows on every sprawl heading. |
+| A15 | **fixed** | One `--measure: 68ch` token applied to `.why`, `ul.stories li`, `.note`, `ol.gotchas li`, `.era p`, `p.sub`, `.caption`. Section padding symmetric. |
+| A16 | **fixed** | Global `:focus-visible`, skip link, `<main>`, `aria-current` on the active TOC item. Focusable count went from 5 to 175. Verified keyboard-only in Chrome. |
+| A17 | **fixed** | A repeat appearance renders a cross-reference chip (`also the 3rd most scarred ↑`) linking to the earlier one. Ranking untouched. |
+| A18 | **superseded** | Replaced wholesale by F2. |
+| A19 | **fixed** (partial) | `description`, `og:title`/`og:description`/`og:type`, `twitter:card`/`title`/`description`, `theme-color` per scheme, `color-scheme`, `generator`. **`og:image` deferred** — it needs a hosted absolute URL, which a `file://` artifact cannot supply; the audit's own recommendation was a separate `--og-image` flag. |
+| A20 | **fixed** | Token set rebuilt; `--good`/`--panel2`/`--hot` resolved (`--good` deleted, the other two wired up); every previously hard-coded hex promoted to a token, including in the print block. Verified: zero declared-but-unused, zero used-but-undeclared. |
+| A21 | **fixed** | Full light palette under `prefers-color-scheme: light`, plus `--theme` (F7) to pin either way. Dark remains the no-preference default. |
+| A22 | **fixed** | The script no longer touches `scrollBehavior`; CSS does it inside `@media (prefers-reduced-motion: no-preference)`, and the map pulse is guarded the same way. `scroll-margin-top` on sections, cards and era rows. |
+| A23 | **fixed** | Each entry gets an `<h3>`, the `kind` is a colour-coded chip, entries group under a `<details>` per kind, and `_shorten_shas()` cuts any bare 40-hex run in prose to nine. |
+| A24 | **fixed** (adapted) | The four graph-structure labels carry `<abbr title>` definitions. The grid stays eight cells but the mobile cells are compact (9 px padding, 18 px figures) rather than four-plus-a-`<details>` — measured, the whole hero including the précis and the chart is now ~2 mobile screens and total mobile scroll fell from 27.1 to 23.2 screens *with 2.4× the content*. |
+| A25 | **fixed** (differently) | `role="img"` is **kept** — pruning 140 circles from the a11y tree is right for a thumbnail — and the information it hid is now emitted as a visually-hidden `<ul>` of the 24 largest regions with their member counts, which is the audit's own "accessible equivalent" option. |
+| A26 | **fixed** | `test_a_hostile_community_label_cannot_reach_the_page_as_markup` builds a minimap from a `</title><script>alert(1)</script>` label and asserts it never appears literally. `AGENT NOTE:` added to `docs/modules/biography.md` naming `build_minimap` as the one function allowed to emit raw markup. |
+| F1 | **done** | `Biography.repo_url`, threaded from the CLI's clone URL or from git's own remotes, normalised through an allowlist (`normalise_remote`). Every SHA and PR number links out when it is known, and renders as today's plain text when it is not. |
+| F2 | **done** | Full-width commit-activity area chart: weekly (auto-widening) volume, the fix/revert share as a second series on the same scale, tinted era bands, dashed boundary rules, hatched lulls, a crosshair readout, and band↔era-list highlighting. Static SVG; the interaction is enhancement. Palette validated for lightness band, chroma, CVD separation and contrast in both themes. |
+| F3 | **done, both phases** | Phase 1: `id="rgN"`/`data-region` on the tiles, ~2 KB of coupling JS (hover prose → region pulses, click region → scroll to what mentions it), plus an "Open the full interactive graph →" link. Phase 2: `--interactive-map` inlines Sigma + graphology behind an explicit flag, never the default. |
+| F4 | **done** | A five-bullet précis directly under the `<h1>`, built from facts already in the object, in both formats. |
+| F5 | **done** | Every card, oldest entry, headstone and era carries a stable slug anchor and a `#` permalink that copies the absolute URL. |
+| F6 | **done, with one honest deviation** | The comparison section ships. **It does not compare scar density**, because all four `worked/` corpora have `total_scars == 0` — they are extraction benchmarks that were never excavated (verified by reading their `graph.json`s). Inventing a peer scar density on a document whose thesis is verifiability was not acceptable, so the table compares graph shape (nodes/file, edges/node) against the four real corpora, the caption says exactly why there is no scar column, and the scar number is framed against this repository's own distribution instead. |
+| F7 | **done** | `--theme light\|dark\|auto`, default `auto`. |
+| F8 | **done** | Markdown gets the region table with unicode bars, a two-row unicode-block commit/scar sparkline, raw `<details>` for the story tails and era subjects, per-kind graveyard groups, the précis and the comparison table. It went from 26 KB to 53 KB and no longer points at the HTML for anything. |
+| F9 | **done** | Five rendered-output contracts added, including the reflection-driven parity sweep that would have caught all eight rows of A9. |
+
+**Measured before/after** (sprawl's own biography, same graph snapshot):
+
+| | before | after |
+|---|---|---|
+| HTML raw | 127,325 B | 198,944 B |
+| HTML gzipped | ~21.8 KB | 39.3 KB |
+| of which the minimap SVG | 68% | 42% |
+| body content (everything but SVG/CSS/JS) | 34,644 B | 82,267 B |
+| Markdown raw | 26,470 B | 52,980 B (18.4 KB gz) |
+| incident narratives rendered | 40 (cap bound 10/10 cards) | 79 (cap bound 0/10) |
+| outbound links | 0 | 137 (96 of them commit URLs) |
+| `<details>` | 0 | 32 |
+| focusable elements | 5 | 175 |
+| desktop scroll | 16.7 screens | 14.6 screens |
+| mobile scroll (390 px) | 27.1 screens | 23.2 screens |
+| worst text contrast | 3.43:1 (fails AA) | 6.01:1 |
+| `--interactive-map` variant | n/a | 615,709 B / 117.6 KB gz |
+
+---
+
+# Follow-up — 26-08-13
+
+A live-browser read of the regenerated page (desktop, ~2000 px, dark theme) by the
+owner found three regressions the automated verification above did not catch,
+all inside items this table already marked fixed. Fixed in the same pass that
+closed out T5.5's final verification.
+
+| Landed item | Gap found live | Fix |
+|---|---|---|
+| A12 | The sticky `.rail` was given `max-height: calc(100vh - 40px); overflow-y: auto` so the right rail could be browsed without scrolling the whole page to reach the provenance block. In practice that put a **second scrollbar** ~190 px inside the page's own one, running the full sticky-rail height — reproduced at any viewport height, worst on a short ~700 px laptop screen where the rail's stacked content (TOC + at-a-glance + region map + provenance) is tallest relative to the viewport. Fixed by dropping `max-height`/`overflow-y` entirely — the rail now sticks and un-sticks like an ordinary sticky sidebar, and the region map (`.map-wrap`) defaults **closed** rather than open so the rail's default height fits a ~700 px viewport without an inner scroll region regardless. Verified with chrome-devtools-mcp at 700 px and 1200 px viewport heights, at scroll-top, mid-scroll and scroll-bottom: `document.querySelectorAll('*')` filtered for an active (`overflow-y: auto\|scroll`) element whose `scrollHeight > clientHeight` returns empty at every point checked. |
+| A3 | The kicker eyebrow above each `<h2>` was a hardcoded ordinal ("Section one" … "Section six"). A3's fix made the numbering *correct* (it replaced literal `<h2>Section three</h2>` with a real title), but the owner read the surviving ordinal live and called it out as reading like leftover placeholder copy — the position is already carried by the TOC's own `counter(toc)` numbering, so the kicker was saying nothing the reader didn't already have. Replaced with a short category label per section (Provenance / Risk / Attrition / Single point of failure / History / Benchmarks) — same `<p class="kicker">` sibling of the `<h2>`, A3's actual fix (title moved to a real, unpolluted `<h2>`) untouched. |
+| A9 | A9 landed `OldestEntry.why` (and `.summary`, `ScarredNode.why/.summary`, story `.desc`, graveyard `.detail`, `LoadBearing.gotchas`, `Era.blurb`) reaching the rendered page for the first time — correctly escaped, per the audit's own "escaping discipline holds" note. What A9 didn't anticipate: several of those fields are mined from source text that is itself written in Markdown (a README paragraph, a docstring, an LLM-written blurb), so `_esc()` left literal `` `backticks` `` and `**asterisks**` visible in the rendered prose — reproduced live on this repo's own README oldest-entry `why`: `` Type `/graphify` in your AI coding assistant ... into a **knowledge graph** you can **query instead of grepping** `` rendered with every backtick and asterisk on screen. Fixed with a new `_strip_md()` pass (unwraps `` `code spans` ``, `**bold**` and `[links](url)`, deliberately *not* underscore emphasis or single-asterisk italics — this module's own text is full of `__init__`/`test_a_b.py`/`2*3*4`-shaped strings a naive unwrap would corrupt) composed with the existing SHA-shortening into one `_prose()` helper, applied at all render sites for these fields in **both** renderers. Guarded by `test_strip_md_flattens_code_spans_and_bold_but_leaves_identifiers_alone`, `test_prose_composes_sha_shortening_with_markdown_stripping` and `test_markdown_syntax_in_mined_text_does_not_leak_into_the_rendered_page` in `tests/test_biography.py`. |
+
+None of the three change what A3/A9/A12 accomplished — the headings are still real, the fields still render, the rail is still a sticky two-column layout. Each closes a gap the live page exposed that the source-read-plus-rendered-inspection method this audit used did not.

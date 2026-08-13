@@ -850,6 +850,63 @@ def _shorten_shas(text: str) -> str:
     return _BARE_SHA_RE.sub(lambda m: m.group(1)[:9], text or "")
 
 
+#: Inline Markdown that shows up in mined prose (a README paragraph, a PR
+#: body, an LLM-written "why") and needs to be flattened rather than shown as
+#: literal punctuation. Deliberately narrow:
+#:
+#: * No underscores. This module's own subject matter is full of
+#:   ``__init__``/``test_detect_helper.py``-shaped identifiers that a naive
+#:   ``_..._``/``__...__`` unwrap would silently mangle, so underscore-based
+#:   emphasis is left untouched rather than risk corrupting a real path or
+#:   symbol name for formatting that was rare to begin with.
+#: * No single-asterisk italics either. ``2*3*4`` (a batch size, a grid
+#:   dimension) is indistinguishable from ``*3*`` wrapped in italics without
+#:   knowing the author's intent, and unwrapping it would turn "2*3*4" into
+#:   "234" — corrupting the exact class of code-adjacent number the mined
+#:   text is often quoting. ``**bold**`` needs two consecutive asterisks,
+#:   which is not something arithmetic ever produces by accident.
+#:
+#: Each pattern only matches a complete, same-line, non-empty pair, so a
+#: stray unmatched backtick or asterisk (the far more common case) is left
+#: exactly as written.
+_MD_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^)\n]+)\)")
+_MD_CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_MD_BOLD_RE = re.compile(r"\*\*([^\n*]+)\*\*")
+
+
+def _strip_md(text: str) -> str:
+    """Flatten inline Markdown syntax in mined prose to plain text.
+
+    Mined ``why``/``summary``/story-``desc``/``gotchas``/``deprecated``-detail
+    text is excerpted from README paragraphs, docstrings, PR bodies and
+    LLM-written blurbs that were themselves written *in* Markdown. ``_esc()``
+    makes that safe to interpolate into HTML but has no idea a ``` `x` ``` or
+    a ``**x**`` was meant as formatting rather than literal punctuation — on
+    this repo's own biography the README entry's "why" rendered as
+    ``Type `/graphify` in your ... **knowledge graph** you can **query
+    instead of grepping**`` with every backtick and asterisk visible. This
+    runs *before* ``_esc``/``_md_esc``, never after: it only ever deletes
+    delimiter characters, so it cannot smuggle anything past the real
+    escaping boundary those two still apply on top of it.
+    """
+    if not text:
+        return text
+    text = _MD_LINK_RE.sub(lambda m: f"{m.group(1)} ({m.group(2)})", text)
+    text = _MD_CODE_SPAN_RE.sub(lambda m: m.group(1), text)
+    text = _MD_BOLD_RE.sub(lambda m: m.group(1), text)
+    return text
+
+
+def _prose(text: str) -> str:
+    """Render-time cleanup for mined free text: shorten SHAs, strip Markdown.
+
+    The single call every ``.why``/``.summary``/story-``desc``/``.detail``/
+    gotcha render site should make instead of calling :func:`_shorten_shas`
+    alone — see :func:`_strip_md` for why the second pass exists.
+    """
+    return _strip_md(_shorten_shas(text or ""))
+
+
 def tracked_files(repo_root: str | Path) -> set[str]:
     """Paths git currently tracks — the "still in the tree" test."""
     result = _run_git(["ls-files"], Path(repo_root), max_bytes=HISTORY_MAX_BYTES)
@@ -2055,7 +2112,7 @@ _LIGHT_TOKENS = """
     --line: #dcdce8; --line2: #e9e9f2; --ink: #14142a; --dim: #464660;
     --faint: #5b5b78; --accent: #1f5c99; --accent-strong: #123f6d;
     --hot: #a8262f; --hot-line: #e7c4c8; --warm: #7d5210; --warm-line: #e6d6b6;
-    --good: #2f6d33; --code-bg: #f2f2f8; --code-ink: #2b2b46;
+    --code-bg: #f2f2f8; --code-ink: #2b2b46;
     --map-bg: #f4f4fa; --map-edge: #c9c9dd; --shadow: rgba(20, 20, 42, 0.08);
 """
 
@@ -2067,7 +2124,7 @@ _STYLES = (
     --line: #2a2a4e; --line2: #22223c; --ink: #e8e8f0; --dim: #aeaec6;
     --faint: #9494b2; --accent: #8ab0da; --accent-strong: #b3cdea;
     --hot: #ff8f86; --hot-line: #59243a; --warm: #f0a04b; --warm-line: #5a4520;
-    --good: #7bbf70; --code-bg: #0b0b14; --code-ink: #cfd6e4;
+    --code-bg: #0b0b14; --code-ink: #cfd6e4;
     --map-bg: #0f0f1a; --map-edge: #2a2a4e; --shadow: rgba(0, 0, 0, 0.4);
     /* Chart hues are held outside the theme swap on purpose: both were
        validated for lightness band, chroma, CVD separation and contrast
@@ -2189,8 +2246,14 @@ _STYLES = (
   .rail { display: flex; flex-direction: column; gap: 22px; padding: 30px 0 0;
           font-size: 14px; }
   @media (min-width: 1080px) {
-    .rail { position: sticky; top: 20px; align-self: start; padding-top: 52px;
-            max-height: calc(100vh - 40px); overflow-y: auto; overscroll-behavior: contain; }
+    /* No max-height/overflow-y here on purpose: that combination gave the
+       rail its own scrollbar nested inside the page's, which is exactly the
+       "two scrollbars" bug this file used to ship. The rail simply sticks
+       to the top and un-sticks near the end of the (much taller) prose
+       column like any other sticky sidebar; nothing on it ever scrolls but
+       the page. See .map-wrap below for how it stays short enough that
+       this rarely matters even on a short laptop viewport. */
+    .rail { position: sticky; top: 20px; align-self: start; padding-top: 52px; }
   }
   .rail-h { text-transform: uppercase; letter-spacing: 0.14em; font-size: 10.5px;
             color: var(--faint); margin-bottom: 10px; }
@@ -2383,7 +2446,7 @@ _STYLES = (
     :root {"""
     + _LIGHT_TOKENS
     + """}
-    body { background: #fff; color: #111; font-size: 11pt; padding: 0; }
+    body { background: var(--panel); color: var(--ink); font-size: 11pt; padding: 0; }
     #progress, .skip, .rail nav.toc, .tip, .chev { display: none !important; }
     .shell { display: block; max-width: none; }
     details { display: block; }
@@ -2396,9 +2459,9 @@ _STYLES = (
     h1, h2, h3 { break-after: avoid; }
     .rail { display: block; padding: 0; }
     .map svg { max-width: 380px; }
-    a { color: #14306b; }
+    a { color: var(--accent-strong); }
     a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 8pt;
-                             color: #444; word-break: break-all; }
+                             color: var(--faint); word-break: break-all; }
     nav.toc a[href^="#"]::after, .cite a::after, h3 a.anchor::after { content: ""; }
     .card h3 a.anchor { display: none; }
   }
@@ -2501,7 +2564,7 @@ def _cite_html(citation: Citation, confidence: str = "", repo_url: str = "") -> 
 
 def _story_li(story: ScarStory, repo_url: str) -> str:
     return (
-        f"<li>{_esc(_shorten_shas(story.desc))}"
+        f"<li>{_esc(_prose(story.desc))}"
         f"{_cite_html(story.citation, story.confidence, repo_url)}</li>"
     )
 
@@ -2565,7 +2628,7 @@ def _region_attr(bio: Biography, source_file: str) -> str:
 
 def _section(
     section_id: str,
-    ordinal: str,
+    eyebrow: str,
     title: str,
     note: str,
     body: str,
@@ -2583,12 +2646,19 @@ def _section(
     they have finished, which is the mechanism that makes raising the content
     caps affordable (A13).
 
+    ``eyebrow`` used to be a hardcoded ordinal ("Section one", "Section
+    two", …) sitting above the real ``<h2>`` title. The numbering was never
+    wrong, but it read as leftover placeholder copy once the owner saw it
+    live, so it is now a short category label per section (see
+    ``section_specs`` below) — still a kicker-styled eyebrow, just one that
+    says what the section *is* rather than where it sits in a list.
+
     ``gap`` is required, not defaulted: the old signature defaulted to
     "Nothing to show here.", and a small repo's first-ever biography printed
     that sentence four times (A1). There is no longer a way to reach it.
     """
     inner = body or f'<div class="empty">{_esc_with_code(gap, 600)}</div>'
-    kicker = ordinal + (f" · {_esc(count_label, 60)}" if count_label else "")
+    kicker = eyebrow + (f" · {_esc(count_label, 60)}" if count_label else "")
     return (
         f'<section id="{_esc(section_id, 60)}">'
         f'<details class="sec" open>'
@@ -3135,7 +3205,12 @@ def _rail_html(bio: Biography, toc: list[tuple[str, str, str]], command: str) ->
         map_block = (
             '<div class="rail-block">'
             '<p class="rail-h">Region map</p>'
-            '<details class="map-wrap" open>'
+            # Closed by default -- not open -- because the rail no longer
+            # scrolls internally (see the .rail media rule above) and the
+            # map is the single tallest thing it can hold. Closed, the rest
+            # of the rail (TOC + at-a-glance + provenance) comfortably fits
+            # a ~700px laptop viewport; a reader who wants the map opens it.
+            '<details class="map-wrap">'
             f"<summary>{bio.minimap.tile_count:,} regions</summary>"
             f'<div class="map">{bio.minimap.svg}</div>'
             f'<p class="caption">Hover a file in the prose to find it here; '
@@ -3448,9 +3523,9 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             f'<span class="badge">{_esc(_humanise_days(entry.age_days))} ago</span>'
             f'<span class="badge">{_esc(_plural(entry.commits_since, "commit"))} since</span>'
             f"{xrefs}</div>"
-            + (f'<p class="why">{_esc(entry.summary)}</p>' if entry.summary else "")
+            + (f'<p class="why">{_esc(_prose(entry.summary))}</p>' if entry.summary else "")
             + (
-                f'<p class="why">{_esc(_shorten_shas(entry.why))}</p>'
+                f'<p class="why">{_esc(_prose(entry.why))}</p>'
                 if entry.why and entry.why != entry.summary
                 else ""
             )
@@ -3496,7 +3571,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
                 else ""
             )
             + (
-                f'<p class="why">{_esc(_shorten_shas(node.why or node.summary))}</p>'
+                f'<p class="why">{_esc(_prose(node.why or node.summary))}</p>'
                 if (node.why or node.summary)
                 else ""
             )
@@ -3506,7 +3581,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         if not collapsed:
             scarred_cards.append(f'<article class="card hot" {attrs}>{head}{body}</article>')
         else:
-            teaser = _clean(node.why or node.summary or node.stories[0].desc, 150)
+            teaser = _clean(_prose(node.why or node.summary or node.stories[0].desc), 150)
             scarred_cards.append(
                 f'<details class="card hot" {attrs}><summary>{head}'
                 f'<p class="sumline">{_esc(teaser)}</p></summary>{body}</details>'
@@ -3528,7 +3603,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             items = []
             for entry in entries:
                 anchor = _slug(f"{kind}-{entry.title}", "grave", seen_anchors)
-                detail = _shorten_shas(entry.detail)
+                detail = _prose(entry.detail)
                 items.append(
                     f'<li class="entry" id="{_esc(anchor, 90)}"'
                     + _region_attr(bio, entry.title)
@@ -3558,7 +3633,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         lb = bio.load_bearing
         anchor = _slug(lb.source_file, "load", seen_anchors)
         xrefs = note_appearance(lb.source_file, anchor, "the load-bearing hack")
-        gotchas = "".join(f"<li><b>{_esc(_shorten_shas(g))}</b></li>" for g in lb.gotchas)
+        gotchas = "".join(f"<li><b>{_esc(_prose(g))}</b></li>" for g in lb.gotchas)
         load_html = (
             f'<article class="card" id="{_esc(anchor, 90)}"'
             + _region_attr(bio, lb.source_file)
@@ -3575,7 +3650,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             f'<span class="badge">score {lb.score:.4f}</span>'
             f"{xrefs}</div>"
             + (
-                f'<p class="why">{_esc(_shorten_shas(lb.why or lb.summary))}</p>'
+                f'<p class="why">{_esc(_prose(lb.why or lb.summary))}</p>'
                 if (lb.why or lb.summary)
                 else ""
             )
@@ -3613,7 +3688,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             f'<div class="when">{_esc(_short_date(era.start))}<br>'
             f"{_esc(_short_date(era.end))}</div>"
             f"<div><h3>{_esc(era.label, 120)}{provenance}</h3>"
-            + (f"<p>{_esc(era.blurb)}</p>" if era.blurb else "")
+            + (f"<p>{_esc(_prose(era.blurb))}</p>" if era.blurb else "")
             + f'<p class="areas">{_esc(_plural(era.commit_count, "commit"))} · '
             + _esc(_plural(era.author_count, "author"))
             + (f" · {_esc(areas, 240)}" if areas else "")
@@ -3635,7 +3710,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
     section_specs = [
         (
             "oldest",
-            "Section one",
+            "Provenance",
             "The oldest code still standing",
             "Paths whose first commit is the furthest back and that are still in the "
             "tree today. Git records a rename as a touch on the new path, so a file "
@@ -3651,7 +3726,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         ),
         (
             "scarred",
-            "Section two",
+            "Risk",
             "The most scarred code in the repo",
             "Ranked by how many of a file's commits were fixes, reverts or "
             "regressions — then by whether its recorded incidents are actually worth "
@@ -3670,7 +3745,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         ),
         (
             "graveyard",
-            "Section three",
+            "Attrition",
             "The graveyard",
             "Approaches that were tried and are gone: reverted commits, files that "
             "lived a real life before being deleted, and the abandonments the "
@@ -3686,7 +3761,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         ),
         (
             "load-bearing",
-            "Section four",
+            "Single point of failure",
             "The load-bearing hack",
             "The one file scoring highest on churn × centrality × gotcha count — "
             "changed constantly, connected to everything, and carrying the most "
@@ -3701,7 +3776,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         ),
         (
             "timeline",
-            "Section five",
+            "History",
             "Eras",
             "The commit stream cut at its own longest lulls, so each era is a stretch "
             "of sustained work rather than a calendar quarter. The chart at the top "
@@ -3716,14 +3791,14 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         ),
     ]
     sections = "".join(
-        _section(sid, ordinal, heading, note, body, gap, count_label=count)
-        for sid, ordinal, heading, note, body, gap, count in section_specs
+        _section(sid, eyebrow, heading, note, body, gap, count_label=count)
+        for sid, eyebrow, heading, note, body, gap, count in section_specs
     )
     comparison = _comparison_html(bio)
     if comparison:
         sections += _section(
             "context",
-            "Section six",
+            "Benchmarks",
             "How this repo compares",
             "sprawl ships four reference graphs. This is where the numbers above sit "
             "against them — and, for the scar numbers those corpora cannot supply, "
@@ -3942,7 +4017,7 @@ def _stories_md(
     silently dropping ten.
     """
     for story in stories[:visible]:
-        add(f"- {_md_esc(_shorten_shas(story.desc))}  ")
+        add(f"- {_md_esc(_prose(story.desc))}  ")
         add(f"  {_cite_md(story.citation, story.confidence, repo_url)}")
     rest = stories[visible:]
     if not rest:
@@ -3954,7 +4029,7 @@ def _stories_md(
     )
     add("")
     for story in rest:
-        add(f"- {_md_esc(_shorten_shas(story.desc))}  ")
+        add(f"- {_md_esc(_prose(story.desc))}  ")
         add(f"  {_cite_md(story.citation, story.confidence, repo_url)}")
     add("")
     add("</details>")
@@ -4079,9 +4154,9 @@ def to_markdown(bio: Biography) -> str:
                 f"({_humanise_days(entry.age_days)} ago), {_plural(entry.commits_since, 'commit')} since"
             )
             if entry.summary:
-                add(f"- {_md_esc(entry.summary)}")
+                add(f"- {_md_esc(_prose(entry.summary))}")
             if entry.why and entry.why != entry.summary:
-                add(f"- *Why it exists:* {_md_esc(_shorten_shas(entry.why))}")
+                add(f"- *Why it exists:* {_md_esc(_prose(entry.why))}")
             add(
                 f"- That first commit: *{_md_esc(entry.first_subject, 300)}* — "
                 f"{_cite_md(Citation(sha=entry.first_sha, date=entry.first_date), '', repo_url)}"
@@ -4116,7 +4191,7 @@ def to_markdown(bio: Biography) -> str:
             )
             add("")
             if node.why or node.summary:
-                add(f"{_md_esc(_shorten_shas(node.why or node.summary))}")
+                add(f"{_md_esc(_prose(node.why or node.summary))}")
                 add("")
             _stories_md(node.stories, repo_url, add)
             add("")
@@ -4151,7 +4226,7 @@ def to_markdown(bio: Biography) -> str:
                 suffix = f" — {citation}" if citation else ""
                 add(
                     f"- {_md_code(entry.title)} — "
-                    f"{_md_esc(_shorten_shas(entry.detail))}{suffix}"
+                    f"{_md_esc(_prose(entry.detail))}{suffix}"
                 )
                 if entry.subject and entry.subject not in entry.detail:
                     add(f"  *{_md_esc(entry.subject, 300)}*")
@@ -4183,13 +4258,13 @@ def to_markdown(bio: Biography) -> str:
             f"· {_plural(lb.scar_count, 'scar commit')} · score **{lb.score:.4f}**"
         )
         if lb.why or lb.summary:
-            add(f"- {_md_esc(_shorten_shas(lb.why or lb.summary))}")
+            add(f"- {_md_esc(_prose(lb.why or lb.summary))}")
         add("")
         if lb.gotchas:
             add("**The traps it carries:**")
             add("")
             for gotcha in lb.gotchas:
-                add(f"1. {_md_esc(_shorten_shas(gotcha))}")
+                add(f"1. {_md_esc(_prose(gotcha))}")
             add("")
         _stories_md(lb.stories, repo_url, add, visible=2)
         if lb.runners_up:
@@ -4222,7 +4297,7 @@ def to_markdown(bio: Biography) -> str:
             )
             add("")
             if era.blurb:
-                add(_md_esc(era.blurb))
+                add(_md_esc(_prose(era.blurb)))
                 add("")
             areas = ", ".join(
                 f"{_md_code(path, 120)} ({count:,})" for path, count in era.top_paths

@@ -1315,3 +1315,118 @@ def test_truncation_breaks_on_a_word_boundary():
     assert bio_mod._clean("a specific consequence which recur across many resol…").endswith(
         "many…"
     )
+
+
+def test_strip_md_flattens_code_spans_and_bold_but_leaves_identifiers_alone():
+    """Mined prose is often README/docstring text written *in* Markdown, and
+    `_esc()` only makes backticks and asterisks HTML-safe -- it does not know
+    they were meant as formatting. Found live: the README oldest-entry `why`
+    rendered as literal "Type `/graphify` ... **knowledge graph** you can
+    **query instead of grepping**"."""
+    text = (
+        "Type `/graphify` in your AI coding assistant and it maps your entire "
+        "project into a **knowledge graph** you can **query instead of "
+        "grepping** through files."
+    )
+    out = bio_mod._strip_md(text)
+    assert "`" not in out and "**" not in out
+    assert "/graphify" in out
+    assert "knowledge graph" in out
+    assert "query instead of grepping" in out
+
+    # Markdown links unwrap to "text (url)" rather than vanishing.
+    assert bio_mod._strip_md("see [the docs](https://example.com/x) for more") == (
+        "see the docs (https://example.com/x) for more"
+    )
+
+    # Deliberately NOT touched: underscore emphasis and single-asterisk runs
+    # would corrupt exactly the identifiers and expressions this module's own
+    # mined text is full of.
+    assert bio_mod._strip_md("call `__init__` then `test_detect_helper.py`") == (
+        "call __init__ then test_detect_helper.py"
+    )
+    assert bio_mod._strip_md("the __init__ method needs test_a_b_c.py") == (
+        "the __init__ method needs test_a_b_c.py"
+    )
+    assert bio_mod._strip_md("batch size 2*3*4 is exact") == "batch size 2*3*4 is exact"
+
+    # A stray, unmatched delimiter is left as written rather than eaten.
+    assert bio_mod._strip_md("the config uses a * wildcard") == "the config uses a * wildcard"
+    assert bio_mod._strip_md("an unterminated `code span") == "an unterminated `code span"
+
+    # Empty/falsy input passes through unchanged.
+    assert bio_mod._strip_md("") == ""
+
+
+def test_prose_composes_sha_shortening_with_markdown_stripping():
+    sha = "cb9704bcac0c8912a54eefbf62bf4cc06d25f470"
+    out = bio_mod._prose(f"Replaced by `sprawl`. Since {sha}. It is **gone**.")
+    assert out == "Replaced by sprawl. Since cb9704bca. It is gone."
+
+
+def _markdown_prose_graph() -> nx.Graph:
+    """A node whose every mined-text field is itself written in Markdown --
+    the shape of a README excerpt or an LLM-written blurb reaching the page
+    verbatim."""
+    G = nx.Graph()
+    G.add_node(
+        "a",
+        label="a.py",
+        source_file="a.py",
+        source_location="L1",
+        community=0,
+        churn_score=0.9,
+        scar_count=4,
+        summary="Uses `flag` to toggle the **new engine**.",
+        why=(
+            "Type `/graphify` in your AI coding assistant and it maps your "
+            "project into a **knowledge graph** you can **query instead of "
+            "grepping**."
+        ),
+        gotchas=["Set `retries=3` for the **default** backoff."],
+        scars=[
+            {
+                "desc": "The `parser` silently dropped **all** queued events.",
+                "commit": "a" * 40,
+                "confidence": "EXTRACTED",
+            }
+        ],
+        deprecated={
+            "is": True,
+            "replacement": "Use `new.py` instead -- it is the **preferred** module.",
+            "since": "v2",
+            "commits": ["b" * 40],
+        },
+    )
+    G.add_node("b", label="b.py", source_file="b.py", source_location="L1", community=0)
+    G.add_edge("a", "b")
+    return G
+
+
+def test_markdown_syntax_in_mined_text_does_not_leak_into_the_rendered_page(tmp_path: Path):
+    """The bug as the owner saw it live: a mined `why`/`summary`/scar-`desc`/
+    gotcha/`deprecated` string that is itself Markdown must read as prose in
+    both renderers, not show its backtick and asterisk punctuation."""
+    plain = tmp_path / "x"
+    plain.mkdir()
+    bio = build_biography(
+        _markdown_prose_graph(), {0: ["a", "b"]}, plain, llm=False, verbose=False
+    )
+    html = to_html(bio)
+    md = to_markdown(bio)
+
+    # The facts survive as readable prose in the HTML...
+    assert "knowledge graph" in html
+    assert "query instead of grepping" in html
+    assert "default" in html and "retries=3" in html
+    assert "preferred" in html and "new.py" in html
+    # ...with no leftover Markdown delimiters anywhere in the rendered body.
+    body = html.split("<body>", 1)[1]
+    assert "`" not in body
+    assert "**" not in body
+
+    # Markdown output: the same content, unwrapped rather than backslashed
+    # into `\*\*knowledge graph\*\*`.
+    assert "knowledge graph" in md
+    assert "\\*\\*knowledge graph\\*\\*" not in md
+    assert "\\`/graphify\\`" not in md
