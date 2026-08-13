@@ -18,6 +18,17 @@ Type `/sprawl` in your AI coding assistant and it maps your entire project (code
 - **Every edge is explained.** Each connection is tagged `EXTRACTED` (explicit in the source) or `INFERRED` (resolved by sprawl), so you can tell what was read directly from what was inferred.
 - **Not a vector index.** No embeddings, no vector store: a real graph you traverse. Ask a question, trace the path between two things, or explain one concept.
 
+> 🤖 **Using an AI coding assistant?** Copy this into its chat to get started — see [For AI agents](#for-ai-agents) for details:
+>
+> ```text
+> Install and set up "sprawl" (a code-to-knowledge-graph tool) for this project: run
+> `uv tool install sprawl` (or `pipx install sprawl`), then `sprawl install` to
+> register its skill with yourself, then `/sprawl .` to map this project into
+> sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and summarize what you find. From now
+> on, prefer `sprawl query "<question>"` or `sprawl ask "<question>"` over grepping
+> raw files when I ask about this codebase.
+> ```
+
 ---
 
 **Credits.** sprawl is built on [graphify](https://github.com/uvesarshad/graphify), an open-source codebase-to-knowledge-graph tool, which remains the underlying extraction and knowledge-graph engine. graphify is dual-licensed under Apache-2.0 and MIT; sprawl complies with those terms and preserves upstream attribution as documented in [NOTICE](./NOTICE), [LICENSE](./LICENSE), and [LICENSE-MIT](./LICENSE-MIT). sprawl is an independent fork and is not affiliated with or endorsed by the graphify project or Graphify Labs.
@@ -54,6 +65,53 @@ sprawl-out/
 ```
 
 **Works in** Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, and 15+ more — [pick your platform](#install).
+
+---
+
+## For AI agents
+
+If a user has pointed you (an AI coding assistant) at this repository, or pasted the
+block from the top of this file, and asked you to set sprawl up or use it, do this:
+
+1. **Install the CLI.** `uv tool install sprawl` (or `pipx install sprawl`) — see
+   [Install](#install) for platform-specific notes and troubleshooting.
+2. **Register the skill with yourself.** `sprawl install` — this makes `/sprawl`
+   available as a slash command in Claude Code, Cursor, Codex, and the [15+ other
+   assistants sprawl supports](#install).
+3. **Build the graph.** Run `/sprawl .` in the user's project (or
+   `sprawl extract <path>` if you don't support slash commands). This writes
+   `sprawl-out/graph.html`, `sprawl-out/GRAPH_REPORT.md`, and `sprawl-out/graph.json`,
+   plus bookkeeping files sprawl uses internally (`manifest.json`,
+   `.sprawl_analysis.json`, `sprawl-out/cache/`) — nothing outside `sprawl-out/` is
+   touched. See [Team setup](#team-setup) for what's safe to `.gitignore`.
+4. **Prefer the graph over grepping.** For codebase questions, use
+   `sprawl query "<question>"` (raw subgraph) or `sprawl ask "<question>"` (a cited,
+   ≤250-word answer) instead of reading files one by one — see [Using the graph
+   directly](#using-the-graph-directly) and [`ask` vs `query`](#ask-vs-query).
+5. **Re-run after changes.** `/sprawl . --update` re-extracts only changed files —
+   code re-extraction needs no LLM call.
+
+Copy-paste prompt a human can hand you, which works even if you cannot fetch this
+repository yourself:
+
+```text
+Install and set up "sprawl" (a code-to-knowledge-graph tool) for this project: run
+`uv tool install sprawl` (or `pipx install sprawl`), then `sprawl install` to
+register its skill with yourself, then `/sprawl .` to map this project into
+sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and summarize what you find. From now
+on, prefer `sprawl query "<question>"` or `sprawl ask "<question>"` over grepping
+raw files when I ask about this codebase.
+```
+
+This is an open-source tool you run locally, not a hosted service: installing it and
+reading `sprawl-out/graph.json` never sends the user's code anywhere unless they
+configure an API key for the optional semantic pass over docs/PDFs/images — see
+[Privacy](#privacy).
+
+> **Contributing to sprawl's own source instead?** This section is for agents *using*
+> sprawl on someone else's project. If you're an agent working on sprawl's own
+> codebase, read [docs/overview.md](docs/overview.md) instead — that's a separate
+> audience with separate instructions.
 
 ---
 
@@ -519,6 +577,33 @@ docker run -p 8080:8080 -v "$(pwd)/sprawl-out:/data" sprawl \
 
 ---
 
+## Codebase biography
+
+`sprawl biography` writes a long-form, narrative account of a codebase from its own
+git history and code graph: the oldest surviving code, the most-scarred files and the
+real incidents behind them (each cited to a commit or PR), the graveyard of abandoned
+approaches, the single load-bearing hack, and the eras the project has moved through.
+Output is one self-contained HTML file (or Markdown) — open it in a browser or paste
+it into a blog post, no server and no build step.
+
+```bash
+sprawl biography .                              # this project, self-contained HTML
+sprawl biography . --md                         # Markdown instead
+sprawl biography https://github.com/org/repo    # clone + build a biography for any public repo
+sprawl biography . --name "My Project"          # display name (default: directory name)
+sprawl biography . --no-github                  # skip GitHub PR/issue enrichment (faster)
+sprawl biography . --limit 80                   # excavation budget in files (default 40)
+sprawl biography . --render-only                # re-render from an existing graph.json, no re-excavation
+sprawl biography . --theme light                # light | dark | auto (default: auto)
+```
+
+First run does extract → excavate → render in one shot. The narrated incidents need
+an LLM backend (an installed `claude` or `codex` CLI works with no API key — see
+[Environment variables](#environment-variables) for the rest); `--no-llm` produces a
+deterministic-only page with churn/scar counts but no written incidents.
+
+---
+
 ## Environment variables
 
 These are only needed for **headless / CI extraction** (`sprawl extract`). When running via the `/sprawl` skill inside your IDE, the model API is provided by your IDE session — no extra keys needed.
@@ -831,6 +916,27 @@ sprawl cluster-only ./my-project --backend=gemini            # backend for commu
 sprawl cluster-only ./my-project --backend=gemini --model gemini-2.5-pro  # specific model
 sprawl label ./my-project                                    # (re)name communities with the configured backend
 sprawl label ./my-project --backend=openai --model gpt-4o   # force a specific backend and model
+
+sprawl affected "UserService"                   # reverse traversal: what breaks if this changes
+sprawl affected "UserService" --depth 3 --relation calls   # deeper, scoped to one edge type
+sprawl god-nodes                                # the most-connected nodes (architectural hubs)
+sprawl god-nodes --top 20 --json                # more results, machine-readable
+sprawl diagnose multigraph                      # report same-endpoint edge collapse risk in graph.json
+sprawl check-update ./src                       # check whether a semantic re-extraction is pending (cron-safe)
+sprawl tree                                     # D3 collapsible-tree HTML for graph.json (sprawl-out/GRAPH_TREE.html)
+
+sprawl drift                                    # which excavated intent no longer matches its code (git-verified)
+sprawl drift --fix                              # re-excavate only the flagged nodes (needs an LLM backend)
+sprawl drift --json --no-write                  # report only, machine-readable, leaves graph.json untouched
+
+sprawl biography .                              # long-form narrative biography of a codebase; see above
+sprawl biography . --md --out docs/BIOGRAPHY.md
+sprawl biography https://github.com/org/repo --branch main
+sprawl biography . --full-extract               # semantic (LLM) extraction too, not just AST/code
+
+sprawl capture --note "why we chose X over Y"   # file this session's context into sprawl-out/memory/
+sprawl capture --asked "..." --decided "..." --constraint "..."
+sprawl capture --dry-run                        # print the note that would be written, without writing it
 ```
 
 > **Community names:** inside an agent (Claude Code, Gemini CLI) the agent names communities itself. When you run the bare CLI, `cluster-only` auto-names them with the configured backend (built-in or custom OpenAI-compatible provider) — pass `--no-label` to keep `Community N`, or run `sprawl label` to (re)generate names on demand.
