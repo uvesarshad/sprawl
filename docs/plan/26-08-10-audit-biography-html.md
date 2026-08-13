@@ -912,7 +912,7 @@ None of the three change what A3/A9/A12 accomplished — the headings are still 
 
 ---
 
-# Follow-up — 26-08-14
+# Follow-up — 26-08-13 · the hero swap
 
 Two sentences of owner feedback on the regenerated page, and the work they
 turned into. The ranking and selection logic named under "What is genuinely
@@ -945,3 +945,81 @@ good" is still byte-for-byte untouched.
 | suite | 4,944 passed / 4 skipped / 3 known-environmental | 4,953 passed / 4 skipped / same 3 |
 
 **Deviation of record.** The task named `sprawl/exporters/vendor` (the directory) as the expected label for C10. On the current graph that region is 100% one file, `sprawl/exporters/vendor/sigma.min.js`, so the file branch fires first and names it after the file — which is the rule as specified, and strictly more precise. The directory branch is exercised by C8 (`sprawl/extractors`, 81%), where no single file reaches half.
+
+# Follow-up — 26-08-13 · restoring the excavation, and fastapi
+
+The hero swap above fixed the layout. It did not fix the third piece of owner
+feedback — *"as a stranger I can understand what's going on but still a bit
+unclear"* — because the largest cause of that was not presentation at all.
+
+**The flagship section was rendering empty.** "The most scarred code in the
+repo" is the section that carries the document's whole argument, and on
+26-08-13 it said *"no node carries an incident narrative yet."* The page had
+been regenerated from `sprawl-out/graph.json`, which by then held **0 scar
+narratives** — an earlier `--no-llm` pass had overwritten the excavated graph,
+keeping `scar_count` (a deterministic measure) and dropping every `scars[]`
+story (the LLM-distilled ones). The exporter handled it honestly and named the
+command that fixes it, which is why no test caught it: the empty state is a
+supported state. Nothing was broken. The artifact was just hollow.
+
+`fastapi-biography.html` was worse: dated 26-08-09, generated before every
+rebuild in this audit, and its source clone had been in a temp directory that
+no longer existed. There was nothing left to re-render *from*.
+
+| Item | Gap | Fix |
+|---|---|---|
+| data (sprawl) | `sprawl-out/graph.json` held 451 nodes with `scar_count > 0` and **0** narratives. | Re-excavated via `excavate . --limit 40 --smart-limit --github --backend claude-cli`: **265 narratives across 39 files**, 39 carrying `why`. Richest snapshot to date (the previous best, 26-08-05, held 142). The scarred section went from 875 chars to ~55,700, with 106 clickable commit/PR citations. |
+| data (fastapi) | No clone, no graph, no way to re-render. | Re-cloned with full history, `extract --code-only`, then the same excavation: **278 narratives across 39 files**, 8,338 nodes. `detect_repo_url()` picks the clone's `origin` up unaided, so all 123 citations resolve to real `github.com/fastapi/fastapi/commit/...` URLs. This is now the honest test of the artifact — a repository the tool did not write. |
+| A3 / F4 (copy) | The `<h1>` was a bare `sprawl` followed straight by *"sprawl read 384 of its files…"*. Nothing said whether "sprawl" named the tool or the subject. It is both, on purpose, and that was never stated. | `_ORIENTATION` became `_orientation(name)` and moved above the scar subline in HTML (Markdown already had that order): *"sprawl is a tool that mines a codebase's git history and a graph of its code, then writes up what it finds. This is sprawl's biography of `<name>`."* Name-driven, no special-casing — it renders "of fastapi" on the fastapi page. |
+| A9 (copy) | `EXTRACTED` / `INFERRED` sat beside ~82 citations with no definition anywhere on the page, while `churn` / `centrality` / `score` all carried `<abbr>`. | Definitions traced to `sprawl/distill.py:471-475` (EXTRACTED = the commit message or diff says it; INFERRED = deduced from what the diffs do, nobody wrote it down) and surfaced as `<abbr>` on every tag plus one plain-language sentence in the scarred section's intro. Both renderers. |
+| A9 (copy) | Every era `<h3>` carried a bare uppercase `CLAUDE-CLI` pill with no `title` and no context. Markdown's equivalent already read *"labelled by claude-cli"*. | `_prov_chip_html()` defines it in place. Written as a function, not a lookup table: `Era.labelled_by` can be any `llm.BACKENDS` key, either `distill.CLI_AGENT_BACKENDS` entry, or a custom name from `~/.sprawl/providers.json` — and defaults to `"deterministic"`, which now renders as "date range" with its own explanation, so a no-LLM run reads correctly too. |
+
+**Defects found by review, not by the brief.** An independent pass over the
+hero-swap commit turned up three things worth recording:
+
+- **`_dir_counts` was nondeterministic.** `for path in set(commit.paths)` —
+  Python randomises `set` iteration order for strings per process, so a
+  `Counter`'s insertion order varied and `_top_areas`' sort had an unstable
+  tie-break. Two renders of the same unchanged graph produced different Era
+  `top_paths` (`tests/fixtures/crate_a` vs `crate_b`, tied at 1). Pre-existing,
+  not introduced by the hero swap, and a direct violation of the property
+  `derive_community_labels` was written to guarantee. Fixed with an explicit
+  final tiebreak and pinned by a byte-identical double-render test.
+- **The field-parity test could not see numbers.** `probes()` in
+  `tests/test_biography.py` emitted a probe only for `str` values longer than
+  6 chars; `int`/`float` fell through every branch to `return []`. So
+  `test_every_populated_field_reaches_both_renderers` — the module's only
+  parity guard — was blind to `single_commit_authors`, `total_scars`,
+  `commit_count` and every other numeric field, and would have stayed green if
+  one were dropped from a renderer. Ints >= 100 now probe via `f"{v:,}"`
+  (matching how they are actually rendered); floats are excluded by name with
+  the reason recorded.
+- **`_scar_sentence` had no singular branch**, so exactly one narrated incident
+  rendered *"1 of those files also carry a written incident"*. Every sibling
+  clause in the same commit got this right. Now covered at `narrated == 1`.
+
+**Found only by rendering an external repo.** `ol.regionlist`'s grid column had
+no `min-width: 0`, so a single long unbroken path
+(`tests/test_response_model_as_return_annotation.py`) sized the column past the
+rail and produced real horizontal scroll at 390 px — `scrollWidth` 444 against
+a 390 viewport. Invisible on sprawl's own page and on every test fixture. The
+same class of bug the file already guards against for `ul.keylist`; the grid
+case was simply missed.
+
+**Measured**
+
+| | before | after |
+|---|---|---|
+| sprawl — narratives in `graph.json` | 0 | **265** across 39 files |
+| sprawl — scarred section | 875 chars ("no node carries…") | ~55,700 chars |
+| sprawl — clickable citations | 96 | 106 |
+| fastapi — artifact date | 26-08-09, pre-rebuild | regenerated, **278** narratives |
+| fastapi — citations resolving to GitHub | n/a | 123 |
+| "Community N" placeholders (both pages) | 468 / 468 | **0** |
+| horizontal scroll at 390 px (fastapi) | 444 px vs 390 | none |
+| suite | 4,953 passed / 4 skipped / 3 known-environmental | 4,960 passed / 4 skipped / same 3 |
+
+**Policy note.** An agent force-added the rendered artifacts into git. That was
+reverted: `sprawl-out/` is gitignored deliberately (`.gitignore:16`) and the
+biographies live on disk as deliverables. Tracking them is an owner decision,
+not one to make silently in passing.
