@@ -22,6 +22,7 @@ really testing:
 
 from __future__ import annotations
 
+import dataclasses
 import html as _html
 import json
 import re
@@ -457,6 +458,40 @@ def test_split_eras_degrades_on_a_trivial_history():
     assert split_eras([]) == []
     one = [Commit(sha="a" * 40, date="2024-01-01T00:00:00+00:00", author="A", subject="x")]
     assert split_eras(one) == [one]
+
+
+def test_top_areas_orders_ties_deterministically_without_global_counts():
+    """Item 5: equal-count directories used to tie-break on `set(commit.paths)`
+    iteration order, which Python randomizes per process (hash randomization)
+    — two renders of the same unchanged history could disagree on which
+    directory led an era. `_top_areas` must return one fixed order regardless
+    of what order the paths were inserted in.
+    """
+    commits = [
+        Commit(sha=f"{i:040x}", date="2024-01-01T00:00:00+00:00", author="a",
+               subject="chore", paths=(f"{d}/file.py",))
+        for i, d in enumerate(["dir_c", "dir_a", "dir_b", "dir_d"])
+    ]
+    assert bio_mod._top_areas(commits, limit=4) == [
+        ("dir_a", 1), ("dir_b", 1), ("dir_c", 1), ("dir_d", 1),
+    ]
+
+
+def test_top_areas_orders_lift_ties_deterministically():
+    """Item 5, the lift-ranked branch used for real era labelling: two
+    directories with identical lift (same count, same global baseline) must
+    resolve to one fixed order — `path` is the explicit final tiebreak, the
+    same technique `derive_community_labels` already uses for region names.
+    """
+    commits = [
+        Commit(sha=f"{i:040x}", date="2024-01-01T00:00:00+00:00", author="a",
+               subject="chore", paths=(f"{d}/file.py",))
+        for i, d in enumerate(["dir_z", "dir_y"])
+    ]
+    global_counts = bio_mod._dir_counts(commits)
+    assert bio_mod._top_areas(commits, global_counts, limit=2) == [
+        ("dir_y", 1), ("dir_z", 1),
+    ]
 
 
 def test_era_labels_are_distinctive_not_just_the_biggest_directory(repo: Path):
@@ -1128,37 +1163,88 @@ def test_the_heading_outline_is_navigable(repo: Path, graph):
     assert graveyard.count("<h3") >= 1
 
 
+def probes(value, depth=0):
+    """The strings a renderer would have to print to prove it read this.
+
+    Item 4: this used to be structurally blind to every numeric field —
+    ``int``/``float`` matched none of the branches below and fell through to
+    the final ``return []``, so ``probes(133) == []`` and ``probes(1669) ==
+    []`` regardless of where those numbers lived in :class:`Biography`. That
+    made this the only field-parity guard in the module unable to see
+    ``single_commit_authors``, ``total_scars``, ``nodes_with_scars``,
+    ``commit_count`` or any other numeric field: it would stay green even if
+    one of those were silently dropped from a renderer.
+    """
+    if depth > 2 or value in (None, "", [], {}, 0, 0.0, True, False):
+        return []
+    if dataclasses.is_dataclass(value):
+        out = []
+        for f in dataclasses.fields(value):
+            out += probes(getattr(value, f.name), depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        return probes(value[0], depth + 1) if value else []
+    if isinstance(value, dict):
+        return []
+    if isinstance(value, str) and len(value) > 6 and not value.startswith("<"):
+        # Both renderers print dates through `_short_date` and shas through
+        # `Citation.label`, so probe the rendered form rather than the
+        # stored one — otherwise the test demands the raw ISO stamp.
+        if re.fullmatch(r"[0-9a-f]{40}", value):
+            return [value[:9]]
+        if re.match(r"^\d{4}-\d{2}-\d{2}T", value):
+            return [value[:10]]
+        return [value[:24]]
+    if isinstance(value, float):
+        # Every float field in this dataclass tree renders either through a
+        # humanised phrase (`RepoStats.age_days`/`OldestEntry.age_days`, via
+        # `_humanise_days` — never as a bare number) or at a fixed decimal
+        # precision that differs per call site (churn `.2f`, centrality
+        # `.3f`, score `.4f`, rank_score/interest never rendered at all).
+        # There is no single formatted string this helper could reconstruct
+        # generically, so floats are excluded on purpose, not by omission.
+        return []
+    if isinstance(value, int):
+        # Every int field reachable here is rendered through `_plural` or an
+        # `f"{n:,}"` literal (checked against every call site in
+        # biography.py), so the comma-grouped form is what a renderer must
+        # contain. Small values are skipped deliberately: a bare 1-2 digit
+        # probe is too common in surrounding prose (badge counts, ordinals,
+        # dates) to prove anything by matching — see A17/A8 for how crowded
+        # this page's small numbers already are.
+        return [f"{value:,}"] if abs(value) >= 100 else []
+    return []
+
+
+def test_probes_now_sees_numeric_fields():
+    """Item 4, standalone: the exact blindness reported against this helper.
+
+    ``probes(133)`` and ``probes(1669)`` — sprawl's own single-commit-author
+    and scar-commit counts, per the comments on ``RepoStats`` — used to
+    return ``[]`` regardless of magnitude, purely because ``int``/``float``
+    matched no branch. They must now return a distinctive, comma-formatted
+    probe, and small/zero/one-ish values must stay excluded (collision risk,
+    or already short-circuited above as "no information").
+    """
+    assert probes(133) == ["133"]
+    assert probes(1669) == ["1,669"]
+    assert probes(0) == []
+    assert probes(1) == []
+    assert probes(7) == []  # too small to be a distinctive probe
+    assert probes(0.93) == []  # floats render at a per-site fixed precision
+
+
 def test_every_populated_field_reaches_both_renderers(repo: Path, graph):
     """A9/F9(d): a field the miner fills and no renderer prints is dead weight."""
-    import dataclasses
-
     bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
     bio.eras[0].blurb = "a blurb the labeller wrote"
+    # Realistic large numeric fields (mirroring the comments on RepoStats,
+    # measured off sprawl's own history) so the numeric branch of `probes`
+    # above is actually exercised end to end, not just in isolation.
+    bio.stats.author_count = 199
+    bio.stats.single_commit_authors = 133
+    bio.stats.total_scars = 1672
     html, md = to_html(bio), to_markdown(bio)
-
-    def probes(value, depth=0):
-        """The strings a renderer would have to print to prove it read this."""
-        if depth > 2 or value in (None, "", [], {}, 0, 0.0, True, False):
-            return []
-        if dataclasses.is_dataclass(value):
-            out = []
-            for f in dataclasses.fields(value):
-                out += probes(getattr(value, f.name), depth + 1)
-            return out
-        if isinstance(value, (list, tuple)):
-            return probes(value[0], depth + 1) if value else []
-        if isinstance(value, dict):
-            return []
-        if isinstance(value, str) and len(value) > 6 and not value.startswith("<"):
-            # Both renderers print dates through `_short_date` and shas through
-            # `Citation.label`, so probe the rendered form rather than the
-            # stored one — otherwise the test demands the raw ISO stamp.
-            if re.fullmatch(r"[0-9a-f]{40}", value):
-                return [value[:9]]
-            if re.match(r"^\d{4}-\d{2}-\d{2}T", value):
-                return [value[:10]]
-            return [value[:24]]
-        return []
 
     missing = []
     for field_ in dataclasses.fields(bio):
@@ -1248,6 +1334,69 @@ def test_story_overflow_is_collapsed_not_discarded():
         assert _html.escape(story.desc) in html
     md = to_markdown(Biography(stats=RepoStats(name="x"), scarred=ranked))
     assert "<details><summary>5 more recorded incidents</summary>" in md
+
+
+def test_no_cross_reference_link_lives_inside_a_details_summary():
+    """Item 6: a collapsed scarred card put its `<a class="badge xref">`
+    inside `<summary>` whenever the file had already appeared earlier on the
+    page (test_export.py, test_cache.py on sprawl's own biography) — an
+    interactive element nested inside another one, which Chrome flags and
+    which is ambiguous to keyboard/screen-reader users. The permalink link
+    was already kept out of collapsed summaries; the cross-reference chip
+    must be too, without being dropped from the page altogether.
+    """
+    story = ScarStory(desc="a regression", citation=Citation(sha="a" * 40))
+    scarred = [
+        ScarredNode(
+            node_id=f"n{i}", label=f"f{i}.py", source_file=f"f{i}.py",
+            scar_count=3, churn_score=0.4, stories=[story],
+        )
+        for i in range(4)
+    ]
+    # The fifth card (position 5, past MAX_STORIES-style cutoff of 4) is
+    # collapsed *and* shares a source_file with an oldest entry, so it must
+    # carry a cross-reference chip.
+    scarred.append(
+        ScarredNode(
+            node_id="n5", label="shared.py", source_file="shared.py",
+            scar_count=2, churn_score=0.2, stories=[story],
+        )
+    )
+    oldest = [
+        OldestEntry(
+            source_file="shared.py", label="shared.py", first_sha="b" * 40,
+            first_date="2024-01-01T00:00:00+00:00", first_subject="feat: shared",
+            age_days=10.0, commits_since=1,
+        )
+    ]
+    bio = Biography(stats=RepoStats(name="x"), oldest=oldest, scarred=scarred)
+    html = to_html(bio)
+    # The chip still exists somewhere on the page...
+    assert 'class="badge xref"' in html
+    # ...but never inside a <summary>.
+    for summary in re.findall(r"<summary>.*?</summary>", html, re.DOTALL):
+        assert "<a " not in summary, summary
+
+
+def test_era_band_label_truncates_at_a_word_boundary():
+    """Item 6 (cosmetic): the chart's era-band labels truncated mid-word even
+    though a full word boundary existed inside the available room —
+    "Security hardenin…" and "Skillgen and…" on the rendered page. The old
+    rule only snapped to the last space when it fell in the second half of
+    the cut budget, which missed by one or two characters on real labels.
+    """
+    # room=18 reproduces the exact reported case: cut = "Security hardenin",
+    # whose only space (index 8) sits one short of the old room // 2 == 9
+    # threshold, so the old code kept the sheared word.
+    assert (
+        bio_mod._fit_era_label("Security hardening and access control", 18)
+        == "Security…"
+    )
+    # No space anywhere in the available room: falls back to a hard cut —
+    # there is no word boundary to prefer.
+    assert bio_mod._fit_era_label("Supercalifragilisticexpialidocious", 10) == "Supercali…"
+    # Already fits: untouched.
+    assert bio_mod._fit_era_label("Short", 19) == "Short"
 
 
 def test_activity_buckets_the_whole_history_and_widens_for_long_repos():
@@ -1545,7 +1694,7 @@ def test_the_map_coupling_is_discoverable_and_addressable(repo: Path, graph):
 def test_scar_language_is_consistent_across_every_surface(repo: Path, graph):
     """Three surfaces used to give three different answers to one question."""
     bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
-    for narrated in (0, 3):
+    for narrated in (0, 1, 3):
         bio.stats.nodes_with_scars = narrated
         bio.stats.total_scars = 42
         html, md = to_html(bio), to_markdown(bio)
@@ -1554,6 +1703,16 @@ def test_scar_language_is_consistent_across_every_surface(repo: Path, graph):
             assert "commits whose message reads like a fix" in text
             # And never restated as a bare, unexplained contradiction.
             assert "carry incident narratives" not in text
+            # Item 3: the singular case had no singular branch — "1 of those
+            # files also carry a written incident" shipped ungrammatically.
+            if narrated == 1:
+                assert "1 of those files also carries a written incident" in text
+                assert "also carry a written incident" not in text
+            elif narrated:
+                assert (
+                    f"{narrated:,} of those files also carry a written incident"
+                    in text
+                )
         # The rail names what it is counting rather than calling it "scars".
         assert "Files with a written incident" in html
         assert "Files with scars" not in html
@@ -1569,6 +1728,68 @@ def test_the_page_says_what_a_repository_biography_is(repo: Path, graph):
         assert "git history says about itself when someone reads all of it" in text
         assert "no opinions, no interviews, no guesses" in text
         assert "the commit is cited next to it" in text
+        # Item 1: "sprawl" the tool vs. the repo being read was never
+        # disambiguated. The sentence must name both roles explicitly and be
+        # built from the repo's own name, not hardcoded to this repo. (Cut
+        # just short of each apostrophe — `_esc` turns `'` into `&#x27;` in
+        # the HTML twin, same reason the assertion above stops at "codebase".)
+        assert "sprawl is a tool that mines a codebase" in text
+        assert "This is sprawl" in text
+        assert f"biography of {bio.stats.name}" in text
+
+
+def test_the_orientation_lands_before_the_first_ambiguous_sentence():
+    """Item 1: the h1 was a bare repo name and the very next sentence started
+    "sprawl read 384 of its files back through git…" — on a repo literally
+    named sprawl (this one, dogfooding its own tooling), that reads as the
+    page describing itself with nothing said out loud. The orientation
+    sentence must land before that one in the HTML (Markdown already had this
+    order), and the fix must work identically for a repo that is not sprawl.
+    """
+    bio = Biography(
+        stats=RepoStats(name="sprawl", excavated_nodes=384, total_scars=1672),
+        excavated=True,
+    )
+    html = to_html(bio)
+    assert html.index("sprawl is a tool that mines") < html.index("sprawl read 384")
+    other = Biography(
+        stats=RepoStats(name="fastapi", excavated_nodes=10, total_scars=5),
+        excavated=True,
+    )
+    assert "biography of fastapi" in to_html(other)
+
+
+def test_the_era_provenance_chip_defines_itself(repo: Path, graph):
+    """The prov-chip next to an era's <h3> used to render as a bare uppercase
+    word ("CLAUDE-CLI", "DATE RANGE") with no title, no tooltip, and no
+    context — a stranger had no way to know it named the LLM backend that
+    wrote the era's title. It must now define itself via <abbr>, for both
+    the LLM-labelled case (the value is not always "claude-cli" — it is
+    whatever `distill.resolve_backend` returned) and the deterministic,
+    no-LLM case.
+    """
+    # Deterministic: no LLM ran, chip reads "date range" and says so.
+    det = bio_mod._prov_chip_html("deterministic")
+    assert det.startswith('<span class="prov-chip"><abbr title="')
+    assert ">date range</abbr></span>" in det
+    assert "no LLM ran" in det
+    assert bio_mod._prov_chip_html("") == det  # unset is equivalent to unset
+
+    # LLM-labelled: an arbitrary backend name, not hardcoded to claude-cli.
+    kimi = bio_mod._prov_chip_html("kimi")
+    assert ">kimi</abbr></span>" in kimi
+    assert "written by an LLM (kimi)" in kimi
+    assert "claude-cli" not in kimi
+
+    # Wired into the real era HTML, not just reachable in isolation.
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    assert bio.eras[0].labelled_by == "deterministic"
+    assert det in to_html(bio)
+    bio.eras[0].labelled_by = "kimi"
+    assert kimi in to_html(bio)
+    # Markdown already read self-explanatorily ("labelled by kimi") before
+    # this fix and still must — the two renderers stay at parity.
+    assert "labelled by kimi" in to_markdown(bio)
 
 
 def test_the_precis_reads_as_a_sentence_not_a_formula(repo: Path, graph):

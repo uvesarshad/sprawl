@@ -1532,7 +1532,13 @@ def split_eras(
 def _dir_counts(chunk: list[Commit]) -> Counter:
     counts: Counter = Counter()
     for commit in chunk:
-        for path in set(commit.paths):
+        # Sorted, not the bare `set(...)` this used to iterate: Python
+        # randomizes a string set's iteration order per process (hash
+        # randomization), so the Counter's insertion order — and therefore
+        # any *exact* tie in `_top_areas` below — used to vary run to run on
+        # an unchanged history. Sorting here makes the insertion order, and
+        # so the whole pipeline downstream of it, a pure function of the data.
+        for path in sorted(set(commit.paths)):
             if _is_noise_path(path):
                 continue
             head = path.rsplit("/", 1)[0] if "/" in path else "(root)"
@@ -1559,17 +1565,26 @@ def _top_areas(
     if not counts:
         return []
     if not global_counts:
-        return counts.most_common(limit)
+        # Explicit sort, not `Counter.most_common`: its own tie-break is
+        # "order first encountered", which is `_dir_counts`'s insertion
+        # order — the same nondeterminism this whole fix removes, so this
+        # branch gets the same explicit, path-keyed tiebreak as `lift` below.
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
     era_total = sum(counts.values()) or 1
     global_total = sum(global_counts.values()) or 1
 
-    def lift(item: tuple[str, int]) -> tuple[float, int]:
+    def lift(item: tuple[str, int]) -> tuple[float, int, str]:
         path, count = item
         share = count / era_total
         baseline = (global_counts.get(path, 0) or 1) / global_total
         # sqrt(count) damps the long tail: a directory touched twice can have a
-        # spectacular lift and still not be what the era was about.
-        return (-(share / baseline) * math.sqrt(count), -count)
+        # spectacular lift and still not be what the era was about. `path` is
+        # a final, explicit tiebreak — two directories can legitimately tie on
+        # lift, and without it the result depended on dict insertion order,
+        # which depended on `set` iteration order, which Python randomizes per
+        # process (same tiles, different labels between two otherwise
+        # identical renders of one graph.json).
+        return (-(share / baseline) * math.sqrt(count), -count, path)
 
     return sorted(counts.items(), key=lift)[:limit]
 
@@ -2796,7 +2811,13 @@ def _cite_html(citation: Citation, confidence: str = "", repo_url: str = "") -> 
     if citation.date:
         bits.append(_esc(_short_date(citation.date), 20))
     if confidence:
-        bits.append(f'<span class="conf">{_esc(confidence, 20)}</span>')
+        title = _CONFIDENCE_ABBR_TITLES.get(confidence.strip().upper(), "")
+        conf_html = (
+            f'<abbr title="{_esc(title, 160)}">{_esc(confidence, 20)}</abbr>'
+            if title
+            else _esc(confidence, 20)
+        )
+        bits.append(f'<span class="conf">{conf_html}</span>')
     if not bits:
         return ""
     return '<span class="cite">' + " · ".join(bits) + "</span>"
@@ -2924,6 +2945,28 @@ _CHART_T = 30.0
 _CHART_B = 42.0
 
 
+def _fit_era_label(text: str, room: int) -> str:
+    """Truncate an era band's on-chart label to fit ``room`` characters.
+
+    Cuts at the last whole word inside the budget, never mid-word. The
+    previous rule only snapped to that word boundary when the space fell in
+    the second half of the cut (``space >= room // 2``) — a guard meant to
+    stop the label collapsing to almost nothing, but on real labels it missed
+    by one or two characters and shipped "Security hardenin…" and "Skillgen
+    and…" instead. A whole word short of the budget reads as a deliberate fit;
+    a word sheared in half reads as a bug. Falls back to a hard cut only when
+    there is no space at all in the available room (a single word longer than
+    the band itself).
+    """
+    if len(text) <= room:
+        return text
+    cut = text[: max(3, room - 1)]
+    space = cut.rfind(" ")
+    if space > 0:
+        cut = cut[:space]
+    return cut.rstrip(" ·-–—") + "…"
+
+
 def _activity_svg(bio: Biography) -> str:
     """A full-width commit-activity area chart with the eras drawn on it.
 
@@ -2998,13 +3041,7 @@ def _activity_svg(bio: Biography) -> str:
             )
         if width > 62:
             room = int(width / 5.6)
-            text = era.label
-            if len(text) > room:
-                cut = text[: max(3, room - 1)]
-                space = cut.rfind(" ")
-                if space >= room // 2:
-                    cut = cut[:space]
-                text = cut.rstrip(" ·-–—") + "…"
+            text = _fit_era_label(era.label, room)
             parts.append(
                 f'<text class="eralabel" x="{round(x0 + width / 2, 2)}" '
                 f'y="{_CHART_T - 10}" text-anchor="middle">{_esc(text, 120)}</text>'
@@ -3365,18 +3402,33 @@ def _comparison_html(bio: Biography) -> str:
 # HTML rendering
 # --------------------------------------------------------------------------
 
-#: The two or three sentences that answer "what am I looking at?". The page's
-#: only framing used to be the kicker "A repository biography", which assumes
-#: the reader already knows what one of those is. Plain text, no markup, so
-#: both renderers can print it verbatim.
-_ORIENTATION = (
-    "A repository biography is what a codebase's git history says about itself "
-    "when someone reads all of it at once. Every claim below was derived by "
-    "sprawl from two things and nothing else: the full commit log, and a graph "
-    "of the code built by parsing the source — no opinions, no interviews, no "
-    "guesses. Where a claim rests on a specific commit, the commit is cited "
-    "next to it so you can check the work."
-)
+def _orientation(name: str) -> str:
+    """The two or three sentences that answer "what am I looking at?".
+
+    The page's only framing used to be the kicker "A repository biography",
+    which assumes the reader already knows what one of those is — and even
+    after that was fixed, the very next sentence a reader met started with
+    "sprawl read 384 of its files back through git…", right under an `<h1>`
+    that *also* just said "sprawl". Nothing on the page had yet said that
+    sprawl is the tool doing the reading and ``name`` is what it read; on a
+    repo that happens to be named sprawl itself (this one, dogfooding its own
+    tooling) that ambiguity is total. The fix has to work for any repository,
+    not just this one, so it names both roles plainly with the repo's own
+    name — never assuming, and never special-casing, what that name is.
+
+    Plain text, no markup, so both renderers can print it verbatim.
+    """
+    return (
+        "sprawl is a tool that mines a codebase's git history and a graph of "
+        "its code, then writes up what it finds. This is sprawl's biography "
+        f"of {name}. A repository biography is what a codebase's git history "
+        "says about itself when someone reads all of it at once. Every claim "
+        "below was derived from two things and nothing else: the full commit "
+        "log, and a graph of the code built by parsing the source — no "
+        "opinions, no interviews, no guesses. Where a claim rests on a "
+        "specific commit, the commit is cited next to it so you can check the "
+        "work."
+    )
 
 
 def _scar_sentence(stats: RepoStats) -> str:
@@ -3397,8 +3449,9 @@ def _scar_sentence(stats: RepoStats) -> str:
         "commits whose message reads like a fix, a revert or a regression."
     )
     if narrated:
+        verb = "carries" if narrated == 1 else "carry"
         return (
-            f"{lead} {narrated:,} of those files also carry a written incident: "
+            f"{lead} {narrated:,} of those files also {verb} a written incident: "
             "what actually went wrong, and the commit that proves it."
         )
     return (
@@ -3449,6 +3502,58 @@ _SCORE_ABBR = (
     '<abbr title="churn x centrality x documented traps, the ranking this '
     'section sorts on">score</abbr>'
 )
+
+#: EXTRACTED/INFERRED are every citation's confidence tag and, before this,
+#: carried no definition anywhere on the page — unlike churn/centrality/score
+#: above, which all get an <abbr>. The wording mirrors sprawl/distill.py's own
+#: two source-confidence labels verbatim (CONFIDENCE_EXTRACTED/
+#: CONFIDENCE_INFERRED and the distillation prompt's definition of each):
+#: EXTRACTED means the commit message or diff explicitly says the claim;
+#: INFERRED means it is a deduction from what the diff *does*, with nobody
+#: having written it down. Keyed by the exact strings distill.py emits.
+_CONFIDENCE_ABBR_TITLES = {
+    "EXTRACTED": "the commit message or diff says this directly",
+    "INFERRED": "a reasonable read of what the diff does; nobody wrote it down",
+}
+
+
+def _prov_chip_html(labelled_by: str) -> str:
+    """The small pill next to an era's ``<h3>`` naming what wrote its title.
+
+    Before this it rendered as a bare uppercase word — "CLAUDE-CLI" or
+    "DATE RANGE" — next to six different era titles with no definition
+    anywhere on the page, unlike EXTRACTED/INFERRED above which both get an
+    ``<abbr>``. This gives it the same treatment, but as a function rather
+    than a ``_CONFIDENCE_ABBR_TITLES``-style lookup table, because the value
+    space isn't two fixed strings: ``era.labelled_by`` (set in
+    ``label_eras``) is whatever ``distill.resolve_backend`` resolved to —
+    any key in ``llm.BACKENDS`` (claude, claude-cli, kimi, gemini, openai,
+    deepseek, azure, bedrock, ...), either of ``distill.CLI_AGENT_BACKENDS``
+    (claude-cli, codex-cli), or a name from a user's own
+    ``~/.sprawl/providers.json``. A table keyed by exact string would silently
+    stop explaining itself the moment someone's era got labelled by a backend
+    this file has never heard of. ``"deterministic"`` — ``Era.labelled_by``'s
+    dataclass default — is the one value that means something different: no
+    LLM ran, so the title above is just the era's date range plus its
+    most-touched directory, not a generated name.
+    """
+    if labelled_by and labelled_by != "deterministic":
+        text = labelled_by
+        title = (
+            f"this era's title and summary were written by an LLM ({labelled_by}), "
+            "reading the commits inside it — not extracted from the history directly"
+        )
+    else:
+        text = "date range"
+        title = (
+            "no LLM ran for this era; its title is only its date range and "
+            "most-touched directory, not a generated name"
+        )
+    return (
+        '<span class="prov-chip">'
+        f'<abbr title="{_esc(title, 220)}">{_esc(text, 40)}</abbr>'
+        "</span>"
+    )
 
 
 def _narrated_phrase(count: int) -> str:
@@ -4037,8 +4142,13 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         '<header class="hero">'
         '<p class="kicker">A repository biography</p>'
         f"<h1>{_esc(stats.name, 120)}</h1>"
+        # The orientation sentence comes *before* the scar-count sub-line on
+        # purpose: it is what tells the reader "sprawl" names the tool and
+        # {name} names what got read, and it has to land before the next
+        # sentence starts with "sprawl read N of its files…" or that sentence
+        # reads as the page describing itself.
+        f'<p class="orient">{_esc(_orientation(stats.name))}</p>'
         f'<p class="sub">{subline}</p>'
-        f'<p class="orient">{_esc(_ORIENTATION)}</p>'
         + _hero_map_html(bio, linked_regions)
         + _precis_html(bio)
         + f'<div class="stats">{stats_html}</div>'
@@ -4154,8 +4264,11 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         narrated = len(node.stories)
         # A link inside a <summary> is an interactive element inside an
         # interactive one — Chrome reports it and the click target is
-        # ambiguous. Open cards carry the permalink in the heading; collapsed
-        # cards carry it in the body instead.
+        # ambiguous. Open cards carry the permalink and the cross-reference
+        # chip in the heading; collapsed cards carry both in the body instead
+        # (previously only the permalink moved, and the xref chip — the thing
+        # that put test_export.py's and test_cache.py's cards on this list —
+        # stayed behind in the badge row, still inside <summary>).
         collapsed = position > 4
         head = (
             "<h3>"
@@ -4172,12 +4285,12 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
                 if node.churn_score is not None
                 else ""
             )
-            + xrefs
+            + ("" if collapsed else xrefs)
             + "</div>"
         )
         body = (
             (
-                f'<p class="caption">{_anchor_html(anchor, "file")} permalink</p>'
+                f'<p class="caption">{_anchor_html(anchor, "file")} permalink{xrefs}</p>'
                 if collapsed
                 else ""
             )
@@ -4289,11 +4402,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         areas = ", ".join(
             f"{path} ({count:,})" for path, count in era.top_paths
         )
-        provenance = (
-            f'<span class="prov-chip">{_esc(era.labelled_by, 40)}</span>'
-            if era.labelled_by and era.labelled_by != "deterministic"
-            else '<span class="prov-chip">date range</span>'
-        )
+        provenance = _prov_chip_html(era.labelled_by)
         era_parts.append(
             f'<div class="era" id="{_esc(anchor, 90)}" data-erarow="{position}">'
             f'<div class="when">{_esc(_short_date(era.start))}<br>'
@@ -4349,7 +4458,10 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             "reading. Every narrative below carries the commit that proves it. The "
             "scar-commit badge counts commits; the narrated-incident badge counts the "
             "ones the excavation could describe, and the rest of each file's "
-            "narratives sit behind its expander.",
+            "narratives sit behind its expander. Each one also carries a confidence "
+            "tag: EXTRACTED means the commit message or diff says so directly; "
+            "INFERRED means it is a reasonable read of what the diff does, with "
+            "nothing written down.",
             scarred_html,
             gap_for(
                 "scarred",
@@ -4399,7 +4511,9 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             "of sustained work rather than a calendar quarter. The chart below plots "
             "every commit in the repository's life; the tinted bands behind it are "
             "the eras listed underneath, and hovering either one highlights the "
-            "other.",
+            "other. The small pill beside each era's title names what wrote it: an "
+            "LLM backend if one labelled it, or \"date range\" if none ran, "
+            "in which case the title is only the era's dates and busiest directory.",
             era_html,
             gap_for(
                 "timeline",
@@ -4687,7 +4801,7 @@ def to_markdown(bio: Biography) -> str:
     if repo_url:
         add(f"> {repo_url}")
     add("")
-    add(_md_esc(_ORIENTATION, 800))
+    add(_md_esc(_orientation(stats.name), 800))
     add("")
     if bio.excavated:
         add(_md_esc(_scar_sentence(stats), 500))
@@ -4824,7 +4938,9 @@ def to_markdown(bio: Biography) -> str:
         "— then by whether its recorded incidents are actually worth reading. Every "
         "narrative below carries the commit that proves it. The scar-commit count "
         "counts commits; the narrated count is how many of them the excavation "
-        "could describe."
+        "could describe. Each one also carries a confidence tag: EXTRACTED means "
+        "the commit message or diff says so directly; INFERRED means it is a "
+        "reasonable read of what the diff does, with nothing written down."
     )
     add("")
     if bio.scarred:
