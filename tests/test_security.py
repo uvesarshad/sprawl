@@ -17,6 +17,7 @@ from sprawl.security import (
     sanitize_metadata,
     safe_fetch,
     safe_fetch_text,
+    validate_display_url,
     validate_graph_path,
     validate_url,
     _MAX_FETCH_BYTES,
@@ -55,6 +56,54 @@ def test_validate_url_rejects_data():
 def test_validate_url_rejects_empty_scheme():
     with pytest.raises(ValueError):
         validate_url("//no-scheme.example.com")
+
+
+# ---------------------------------------------------------------------------
+# validate_display_url (F8) - a value sprawl only ever emits into a <meta>,
+# never fetches itself, so unlike validate_url this makes no network call and
+# does not reject a private/local host (e.g. localhost, used while testing a
+# preview image before it is actually hosted).
+# ---------------------------------------------------------------------------
+
+def test_validate_display_url_accepts_https():
+    url = "https://example.com/preview.png"
+    assert validate_display_url(url) == url
+
+def test_validate_display_url_accepts_a_local_host():
+    """No DNS/SSRF check at all - this value is never fetched by sprawl."""
+    url = "http://localhost:8080/preview.png"
+    assert validate_display_url(url) == url
+
+def test_validate_display_url_rejects_javascript_scheme():
+    with pytest.raises(ValueError, match="javascript"):
+        validate_display_url("javascript:alert(1)")
+
+def test_validate_display_url_rejects_data_scheme():
+    with pytest.raises(ValueError, match="data"):
+        validate_display_url("data:image/png;base64,AAAA")
+
+def test_validate_display_url_rejects_file_scheme():
+    with pytest.raises(ValueError, match="file"):
+        validate_display_url("file:///etc/passwd")
+
+def test_validate_display_url_rejects_scheme_relative():
+    with pytest.raises(ValueError):
+        validate_display_url("//example.com/preview.png")
+
+def test_validate_display_url_rejects_a_bare_path():
+    with pytest.raises(ValueError):
+        validate_display_url("/preview.png")
+
+def test_validate_display_url_rejects_a_schemed_url_with_no_host():
+    with pytest.raises(ValueError, match="host"):
+        validate_display_url("https:///preview.png")
+
+def test_validate_display_url_rejects_embedded_whitespace():
+    with pytest.raises(ValueError):
+        validate_display_url("https://example.com/pre view.png")
+
+def test_validate_display_url_strips_surrounding_whitespace():
+    assert validate_display_url("  https://example.com/x.png  ") == "https://example.com/x.png"
 
 
 # ---------------------------------------------------------------------------

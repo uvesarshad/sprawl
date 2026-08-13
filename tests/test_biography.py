@@ -35,6 +35,7 @@ import pytest
 
 from sprawl.exporters import biography as bio_mod
 from sprawl.exporters.biography import (
+    MIN_ERA_FRACTION,
     Biography,
     Citation,
     Commit,
@@ -1202,6 +1203,67 @@ def test_split_eras_degrades_on_a_trivial_history():
     assert split_eras(one) == [one]
 
 
+def test_split_eras_subdivides_a_disproportionately_large_era():
+    """A22: on fastapi's real biography, one era held 71% of the project's
+    7,644 commits in a single undifferentiated block while its five siblings
+    covered much shorter spans — the whole-history boundary pass spends its
+    fixed budget on the biggest gaps *anywhere*, so five external lulls can
+    out-compete a real internal lull inside what should be several eras.
+
+    This builds an analogous shape at unit-test scale: five well-separated
+    10-commit eras (60-day gaps) plus one 200-commit block containing its own
+    internal lull (20 days — real, but smaller than every external gap, so
+    the whole-history pass's 5-boundary budget is entirely spent on the five
+    external gaps and none is left for the internal one). Without the A22
+    fix this stays one 200-commit era; with it, `_subdivide_oversized` gives
+    that block a second, budgeted lull-detection pass using the exact same
+    algorithm, respecting the *same* absolute min-size floor throughout.
+    """
+    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    def block(start: datetime, n: int, cycle=(4, 5, 6)) -> tuple[list[datetime], datetime]:
+        # A varied (not perfectly uniform) step pattern, like real commit
+        # timestamps: uniform spacing would tie every gap and make the
+        # boundary search's tie-break (not its lull-finding) the only thing
+        # under test.
+        stamps = []
+        t = start
+        for i in range(n):
+            stamps.append(t)
+            t += timedelta(hours=cycle[i % len(cycle)])
+        return stamps, t
+
+    when = base
+    stamps: list[datetime] = []
+    for _ in range(5):
+        chunk, when = block(when, 10)
+        stamps += chunk
+        when += timedelta(days=60)  # external lull: bigger than the internal one below
+    chunk, when = block(when, 100)
+    stamps += chunk
+    when += timedelta(days=20)  # internal lull: real, but smaller than every external one
+    chunk, _when = block(when, 100)
+    stamps += chunk
+
+    commits = [
+        Commit(sha=f"{i:040x}", date=ts.isoformat(), author="a", subject="c")
+        for i, ts in enumerate(stamps)
+    ]
+    eras = split_eras(commits, max_eras=6)
+    min_size = max(2, int(len(commits) * MIN_ERA_FRACTION))
+
+    assert sum(len(e) for e in eras) == len(commits), "no commit lost or duplicated"
+    assert all(len(e) >= min_size for e in eras), "the tiny-era floor holds everywhere"
+    # The 200-commit block must have been broken into more than one era —
+    # this is the actual A22 assertion, not just the invariant above.
+    assert len(eras) > 6, f"the oversized block was never subdivided: {[len(e) for e in eras]}"
+    # And the split happened *inside* the 200-commit block, not by shaving
+    # the five small eras (which are exactly at the floor and must survive
+    # whole).
+    assert [len(e) for e in eras[:5]] == [10, 10, 10, 10, 10]
+    assert sum(len(e) for e in eras[5:]) == 200
+
+
 def test_top_areas_orders_ties_deterministically_without_global_counts():
     """Item 5: equal-count directories used to tie-break on `set(commit.paths)`
     iteration order, which Python randomizes per process (hash randomization)
@@ -1234,6 +1296,61 @@ def test_top_areas_orders_lift_ties_deterministically():
     assert bio_mod._top_areas(commits, global_counts, limit=2) == [
         ("dir_y", 1), ("dir_z", 1),
     ]
+
+
+def test_era_areas_render_sorted_by_count_with_a_unit_label():
+    """A22: `_top_areas` orders by *lift* (see the test above) so
+    `_deterministic_era_label` can read a meaningful `areas[0]` — but that
+    order reads as unsorted noise once it reaches prose, e.g. this repo's
+    own "skills/graphify (20), src/graphify (18), graphify (368), (root)
+    (234)", where 20 and 18 outrank 368 and 234. `_format_era_areas` is the
+    renderer's own re-sort of a *copy*, descending by raw count, with the
+    unit (file touches, not commits) spelled out once on the busiest entry
+    only.
+    """
+    top_paths = [
+        ("skills/graphify", 20),
+        ("src/graphify", 18),
+        ("graphify", 368),
+        ("(root)", 234),
+    ]
+    assert bio_mod._format_era_areas(top_paths) == (
+        "graphify (368 file touches), (root) (234), "
+        "skills/graphify (20), src/graphify (18)"
+    )
+    # `_top_areas`' own lift-first return order is untouched by the renderer
+    # — only its display copy is re-sorted.
+    assert [p for p, _ in top_paths] == [
+        "skills/graphify", "src/graphify", "graphify", "(root)",
+    ]
+
+
+def test_era_top_areas_rolls_up_a_pre_and_post_rename_path_pair():
+    """A22: an era straddling a bulk rename (this repo's own graphify ->
+    sprawl `git mv` is one) used to count `graphify/x.py` and `sprawl/x.py`
+    as two unrelated areas instead of one directory's touches split across
+    a rename. `_era_records`' `chains` argument threads the same
+    `rename_chains`/`_forward_rename_map` machinery `first_touch_index` and
+    `path_commit_counts` already use into `_dir_counts`, so a historical
+    touch under the old name rolls up onto the directory's current name.
+    """
+    commits = [
+        Commit(sha=f"{i:040x}", date=f"2024-01-0{i + 1}T00:00:00+00:00",
+               author="a", subject="c", paths=("old/mod.py",))
+        for i in range(2)
+    ] + [
+        Commit(sha="c" * 40, date="2024-01-03T00:00:00+00:00", author="a",
+               subject="c", paths=("new/mod.py",)),
+    ]
+    chains = {"new/mod.py": "old/mod.py"}
+
+    without_chains = bio_mod._era_records(commits, max_eras=6)
+    assert dict(without_chains[0].top_paths) == {"old": 2, "new": 1}
+
+    with_chains = bio_mod._era_records(commits, max_eras=6, chains=chains)
+    areas = dict(with_chains[0].top_paths)
+    assert areas == {"new": 3}
+    assert "old" not in areas
 
 
 def test_era_labels_are_distinctive_not_just_the_biggest_directory(repo: Path):
@@ -1298,6 +1415,26 @@ def test_minimap_is_inline_svg_with_one_circle_per_community(graph):
     assert "http://" not in minimap.svg.replace(
         'xmlns="http://www.w3.org/2000/svg"', ""
     )
+
+
+def test_minimap_tooltip_includes_the_regions_dominant_node_summary(graph):
+    """Node-summaries RFC: the hover tooltip should say what a region *is*, not
+    just its name and size, sourced from an excavated member node's own
+    `summary` — the community's highest-degree file-level node that has one
+    ("engine" for community 0, degree 2 beats "engine_rationale_1"'s 0; "util"
+    for community 1, degree 3 beats "readme"'s 1)."""
+    minimap = build_minimap(graph, COMMUNITIES, {0: "Engine", 1: "Support"}, verbose=False)
+    assert "Runs the engine loop." in minimap.svg
+    assert "Shared helpers." in minimap.svg
+    assert "Engine, again." not in minimap.svg  # lower-degree twin loses
+
+
+def test_minimap_tooltip_has_no_summary_text_on_an_unexcavated_graph(bare_graph):
+    """A graph that was never excavated has no `summary` anywhere — the tile
+    title falls back to the plain "label — N nodes" it always had."""
+    minimap = build_minimap(bare_graph, COMMUNITIES, {0: "Engine", 1: "Support"}, verbose=False)
+    assert "Runs the engine loop." not in minimap.svg
+    assert " nodes</title>" in minimap.svg
 
 
 def test_minimap_without_heat_data_says_so(bare_graph):
@@ -2364,6 +2501,38 @@ def test_theme_flag_pins_the_palette(repo: Path, graph):
     assert "@media print" in auto
 
 
+def test_og_image_flag_adds_the_social_preview_meta_tags(repo: Path, graph):
+    """F8 (carried deviation from the prior round's A19): opt-in only, because
+    a file://-opened artifact has no URL of its own to guess an image from."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio, og_image="https://example.com/preview.png")
+    assert '<meta property="og:image" content="https://example.com/preview.png">' in html
+    assert '<meta name="twitter:image" content="https://example.com/preview.png">' in html
+    # A real image upgrades the twitter card size, same as any other site.
+    assert '<meta name="twitter:card" content="summary_large_image">' in html
+    assert '<meta name="twitter:card" content="summary">' not in html
+
+
+def test_og_image_is_omitted_entirely_without_the_flag(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio)
+    assert "og:image" not in html
+    assert "twitter:image" not in html
+    # The plain card still ships — no image, no large-image card.
+    assert '<meta name="twitter:card" content="summary">' in html
+
+
+def test_og_image_value_is_escaped_through_the_esc_boundary(repo: Path, graph):
+    """Same discipline as every other data sink in this module (AGENT NOTE:
+    build_minimap is the only function allowed to emit raw markup) — a
+    hostile-shaped value must not be able to close the attribute early."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    hostile = 'https://example.com/x.png"><script>alert(1)</script>'
+    html = to_html(bio, og_image=hostile)
+    assert "<script>alert(1)</script>" not in html
+    assert "&quot;&gt;&lt;script&gt;" in html
+
+
 def test_the_map_joins_files_to_regions_for_the_prose_coupling(graph):
     mm = build_minimap(graph, COMMUNITIES)
     assert mm.regions, "every drawn tile must be addressable from a source_file"
@@ -3067,3 +3236,441 @@ def test_comparison_table_is_computed_live_from_the_worked_corpora():
     # all — it is excluded from the built distribution) falls back cleanly
     # instead of raising or silently dropping the row.
     assert bio_mod._live_reference_stats("does-not-exist") is None
+
+
+# --------------------------------------------------------------------------
+# P2 copy/label fixes (A21, A24)
+# --------------------------------------------------------------------------
+
+
+def test_indef_article_picks_an_before_a_vowel_sounding_number():
+    """A21: "a 8,338-node" reads wrong — "eight thousand..." starts with a
+    vowel sound. Only 8, 11, 18 and 80-89 (as the leading spoken digit group)
+    read that way in English; everything else takes "a"."""
+    assert bio_mod._indef_article(8338) == "an"
+    assert bio_mod._indef_article(8) == "an"
+    assert bio_mod._indef_article(11) == "an"
+    assert bio_mod._indef_article(18) == "an"
+    assert bio_mod._indef_article(80) == "an"
+    assert bio_mod._indef_article(89) == "an"
+    assert bio_mod._indef_article(800_000) == "an"  # "eight hundred thousand..."
+    assert bio_mod._indef_article(11_000) == "an"  # "eleven thousand..."
+    assert bio_mod._indef_article(1) == "a"
+    assert bio_mod._indef_article(2) == "a"
+    assert bio_mod._indef_article(12) == "a"  # "twelve" — consonant sound
+    assert bio_mod._indef_article(100) == "a"  # "one hundred"
+    assert bio_mod._indef_article(180_000) == "a"  # "one hundred eighty thousand"
+    assert bio_mod._indef_article(22) == "a"
+
+
+def test_footer_uses_an_before_an_eight_leading_node_count():
+    """End-to-end: both format footers used to hardcode "a {node_count:,}-node"."""
+    stats = RepoStats(name="demo", node_count=8338, commit_count=5)
+    bio = Biography(stats=stats)
+    html = to_html(bio)
+    md = to_markdown(bio)
+    assert "an 8,338-node" in html
+    assert "a 8,338-node" not in html
+    assert "an 8,338-node" in md
+    assert "a 8,338-node" not in md
+
+
+def test_grave_kind_phrase_pluralises_revert_but_not_the_adjective_kinds():
+    """A21: "4 revert" should read "4 reverts"; "deprecated"/"abandoned"/
+    "deleted" are adjectives standing in for an elided noun and never take a
+    trailing "s"."""
+    assert bio_mod._grave_kind_phrase(4, "revert") == "4 reverts"
+    assert bio_mod._grave_kind_phrase(1, "revert") == "1 revert"
+    assert bio_mod._grave_kind_phrase(3, "deprecated") == "3 deprecated"
+    assert bio_mod._grave_kind_phrase(2, "abandoned") == "2 abandoned"
+    assert bio_mod._grave_kind_phrase(5, "deleted") == "5 deleted"
+
+
+def test_precis_graveyard_detail_pluralises_reverts():
+    """The hero précis line ("Buried: ... — N abandoned, N deleted, N
+    revert.") must read "N reverts", not "N revert"."""
+    graveyard = [
+        GraveEntry(kind="revert", title=f"r{i}.py", detail="reverted") for i in range(4)
+    ] + [GraveEntry(kind="deleted", title="gone.py", detail="removed")]
+    bio = Biography(stats=RepoStats(name="demo"), graveyard=graveyard)
+    html = bio_mod._precis_html(bio)
+    assert "4 reverts" in html
+    assert "4 revert," not in html and "4 revert " not in html
+    md_lines = bio_mod._precis_md(bio)
+    md = "\n".join(md_lines)
+    assert "4 reverts" in md
+
+
+def test_prose_collapses_an_accidental_double_slash_path_join():
+    """A21: "/docs" + "/redoc" naively concatenated reads "/docs//redoc"."""
+    assert bio_mod._prose("Interactive docs live at /docs//redoc for now.") == (
+        "Interactive docs live at /docs/redoc for now."
+    )
+    # A scheme separator is never touched — ":" breaks the word-boundary
+    # lookbehind the collapse relies on.
+    assert bio_mod._prose("See https://example.com/docs for details.") == (
+        "See https://example.com/docs for details."
+    )
+    # A genuine single slash is left alone.
+    assert bio_mod._prose("Config lives at app/config.py.") == (
+        "Config lives at app/config.py."
+    )
+
+
+def test_bucket_phrase_is_a_complete_noun_phrase():
+    """A21: "commits per 8-week" has no noun for "8-week" to modify."""
+    assert bio_mod.Activity(bucket_days=7).bucket_phrase == "week"
+    assert bio_mod.Activity(bucket_days=56).bucket_phrase == "8-week period"
+    assert bio_mod.Activity(bucket_days=5).bucket_phrase == "5-day period"
+
+
+def test_chart_legend_reads_commits_per_period_not_a_bare_adjective(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    bio.activity.bucket_days = 56
+    html = to_html(bio)
+    assert "commits per 8-week period" in html
+    assert "commits per 8-week<" not in html
+
+
+def test_era_note_explains_gitmoji_shortcode_vs_emoji_is_real_history(repo: Path, graph):
+    """A21: era one showing raw `:sparkles:` shortcodes while later eras show
+    the rendered emoji for the same convention is faithful to real commit
+    history, not a rendering bug — the page must say so rather than silently
+    render an inconsistency a stranger would read as broken."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio)
+    md = to_markdown(bio)
+    for text in (html, md):
+        assert "real history, not a rendering bug" in text
+        assert "gitmoji" in text.lower()
+        assert ":sparkles:" in text
+
+
+def test_commits_stat_tile_discloses_the_no_merges_count(repo: Path, graph):
+    """A24: the "commits" tile is a --no-merges count under the hood (every
+    read_history call passes --no-merges) but used to carry no tooltip, while
+    the neighbouring "authors" tile already explained itself."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio)
+    stat_block = html.split('class="stats"', 1)[1].split("</div></div>", 1)[0]
+    assert "no-merges" in stat_block
+    assert "<abbr title=" in stat_block and ">commits</abbr>" in stat_block
+
+
+def test_author_sentence_states_the_no_attribution_policy(repo: Path, graph):
+    """A24: a page listing "911 authors" but never naming FastAPI's creator
+    reads as an omission unless it states the policy outright. Decision (b):
+    this page counts authors and never ranks or names one as "the creator" —
+    most-commits is not reliably "who started it" (could be a bot, could be
+    later cleanup work), so no name is ever surfaced."""
+    stats = RepoStats(name="demo", author_count=199, commit_count=500,
+                       single_commit_authors=133)
+    sentence = bio_mod._author_sentence(stats)
+    assert "counts authors, not credit" in sentence
+    assert "not reliably who started the project" in sentence
+    # And with no long tail at all — the policy sentence still must appear,
+    # it does not piggyback only on the tail-explanation branch.
+    stats_no_tail = RepoStats(name="demo", author_count=5, commit_count=50,
+                               single_commit_authors=0)
+    sentence_no_tail = bio_mod._author_sentence(stats_no_tail)
+    assert "counts authors, not credit" in sentence_no_tail
+    # Wired into both real page formats.
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    bio.stats.author_count = 199
+    bio.stats.single_commit_authors = 133
+    for text in (to_html(bio), to_markdown(bio)):
+        assert "counts authors, not credit" in text
+
+
+# --------------------------------------------------------------------------
+# F2: publish-readiness smoke test over a full, real rendered biography
+# --------------------------------------------------------------------------
+#
+# docs/plan/26-08-13-audit-publish-readiness.md's F2 enhancement: a
+# coordinator caught two real bugs (a dead `graph.html` href and a
+# mid-clause truncation artifact) specifically by running
+# `sprawl biography . --render-only` end to end and reading the output —
+# every other test in this file targets one function or one hand-built
+# `Biography` in isolation, and unit tests at that scope missed both live
+# bugs. The tests below build one deliberately-shaped repo + graph, run the
+# real `build_biography` -> `to_html`/`to_markdown` pipeline exactly once
+# per test, and assert every one of those bugs — plus three more from the
+# same audit day — stays fixed in the *rendered page text*, not just in the
+# function that used to cause it.
+
+#: Whole words only, chosen to share no letters with anything this module's
+#: own regexes act on (no "revert"/"abandon"/markdown metacharacters/etc.),
+#: so a scar description built only out of these can be truncated and
+#: checked word-by-word without accidentally tripping an unrelated rule.
+_LONG_VOCAB = (
+    "resilience", "throughput", "concurrency", "idempotent", "telemetry",
+    "observability", "backpressure", "reconciliation", "cardinality", "provenance",
+)
+
+
+def _long_prose(min_chars: int) -> str:
+    """Deterministic prose >= *min_chars*, made only of whole words from
+    :data:`_LONG_VOCAB`, so a truncation cut partway through it can be
+    checked for a mid-word artifact without re-implementing ``_clean``."""
+    words: list[str] = []
+    total = 0
+    i = 0
+    while total < min_chars:
+        word = _LONG_VOCAB[i % len(_LONG_VOCAB)]
+        words.append(word)
+        total += len(word) + 1
+        i += 1
+    return " ".join(words) + "."
+
+
+@pytest.fixture
+def smoke_repo(tmp_path: Path) -> Path:
+    """A dedicated repo fixture for the F2 smoke test.
+
+    Deliberately its own fixture rather than a reuse of ``repo`` above: F2's
+    checks are length- and word-boundary-sensitive (the truncation check
+    needs an exactly-known text length) in a way that must stay stable
+    regardless of what unrelated tests do to ``repo``'s shape, so this is a
+    self-contained ground truth instead. Same overall shape as ``repo``
+    (a graveyard deletion, a revert, an era-splitting lull) plus one
+    addition: the very first commit's subject carries backtick-fenced
+    inline code, gitmoji-commit style, for the commit-subject-backtick
+    check.
+    """
+    root = tmp_path / "smokedemo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+
+    def commit(message: str, day: int, files: dict[str, str], author: str = "Ada") -> None:
+        for name, body in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        stamp = (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)).isoformat()
+        _git(root, "add", "-A", date=stamp, author=author)
+        _git(root, "commit", "-q", "-m", message, date=stamp, author=author)
+
+    commit("feat: initial `engine` module", 0, {
+        "engine.py": "# engine\nvalue = 0\n",
+        "README.md": "# demo\n",
+        "util.py": "# util\n",
+    })
+    for day in range(1, 7):
+        commit(f"fix: engine bug {day}", day * 3, {"engine.py": f"# engine\nvalue = {day}\n"})
+    commit("chore: scratch file", 21, {"scratch.py": "# temporary\n"})
+    commit("fix: scratch again", 24, {"scratch.py": "# temporary v2\n"}, author="Grace")
+    commit("feat: rewrite util", 110, {"util.py": "# util v2\n"}, author="Grace")
+    for day in range(1, 7):
+        commit(f"fix: util regression {day}", 110 + day * 2,
+               {"util.py": f"# util v2.{day}\n"}, author="Grace")
+    (root / "scratch.py").unlink()
+    _git(root, "add", "-A", date="2024-06-01T00:00:00+00:00")
+    _git(root, "commit", "-q", "-m", "chore: drop the scratch file",
+         date="2024-06-01T00:00:00+00:00")
+    commit('Revert "feat: rewrite util"', 160, {"util.py": "# util v2.6 restored\n"})
+    return root
+
+
+@pytest.fixture
+def smoke_graph() -> nx.Graph:
+    """A graph shaped to exercise all five F2 checks at once through the
+    real ``build_biography`` pipeline (not five separate hand-built
+    ``Biography`` objects).
+
+    - ``engine.py``'s one scar is deliberately longer than ``MAX_TEXT_CHARS``
+      so its rendered description must be truncated, and is built entirely
+      out of known whole words so the truncation's word boundary can be
+      checked without re-implementing ``_clean``.
+    - ``util.py``'s one scar reads as an abandoned approach ("...was tried
+      and reverted...") while ``util.py`` itself stays tracked — the "living
+      file wrongly headstoned" shape (A2/A7).
+    - Nine ``fillerN.py`` nodes exist for one reason only: ``rank_scarred``
+      selects the top ``MAX_SCARRED_NODES`` (10) by a rank score, and if
+      ``util.py``'s single scar were *also* selected into "the most scarred"
+      it would legitimately win A12's cross-section citation dedupe (the
+      same ``(file, commit)`` pair would already be cited there first) and
+      the graveyard entry's citation would be correctly dropped — a
+      different, correct behaviour this test must not confuse with the bug
+      it is actually guarding. The fillers outrank ``util.py`` on
+      ``rank_scarred``'s own score (measured directly against this
+      module's ``_story_interest``/rank formula while building this
+      fixture, not guessed) so ``util.py`` is excluded from "most scarred"
+      while remaining visible to the graveyard scan (which reads every
+      node, not just the selected top 10) — letting the graveyard check
+      exercise a citation that is genuinely still live on the page.
+    """
+    G = nx.Graph()
+    G.add_node("engine", label="engine.py", source_file="engine.py",
+               source_location="L1", community=0)
+    G.add_node("engine_run", label="run()", source_file="engine.py",
+               source_location="L4", community=0)
+    G.add_node("util", label="util.py", source_file="util.py",
+               source_location="L1", community=1)
+    G.add_node("readme", label="README.md", source_file="README.md",
+               source_location="L1", community=1)
+    G.add_edge("engine", "engine_run")
+    G.add_edge("engine", "util")
+    G.add_edge("util", "readme")
+
+    long_desc = (
+        "A regression silently corrupted production output on every request "
+        "until it was caught. " + _long_prose(1400)
+    )
+    G.nodes["engine"].update(
+        summary="Runs the engine loop.",
+        why="Exists because the original inline loop could not be tested.",
+        churn_score=0.91,
+        scar_count=3,
+        gotchas=["value is read before the config loads, so a default of 1 is load-bearing."],
+        scars=[{
+            "desc": long_desc,
+            "commit": "a" * 40,
+            "pr": 1357,
+            "date": "2024-01-04T00:00:00+00:00",
+            "confidence": "EXTRACTED",
+        }],
+    )
+    G.nodes["util"].update(
+        summary="Shared helpers.",
+        churn_score=0.55,
+        scar_count=1,
+        scars=[{
+            "desc": "Forcing the parser to be strict was tried and reverted "
+                    "because it broke every legacy caller.",
+            "commit": "c" * 40,
+            "date": "2024-04-20T00:00:00+00:00",
+            "confidence": "EXTRACTED",
+        }],
+    )
+    for i in range(9):
+        node_id = f"filler{i}"
+        G.add_node(node_id, label=f"filler{i}.py", source_file=f"filler{i}.py",
+                   source_location="L1", community=2)
+        G.nodes[node_id].update(
+            churn_score=0.4,
+            scar_count=2,
+            scars=[{
+                "desc": "A regression silently corrupted production data on "
+                        f"every write until it was caught by a customer report "
+                        f"(case {i}).",
+                "commit": f"{i}f" * 20,
+                "confidence": "EXTRACTED",
+                "date": "2024-02-01T00:00:00+00:00",
+            }],
+        )
+    return G
+
+
+SMOKE_COMMUNITIES = {
+    0: ["engine", "engine_run"],
+    1: ["util", "readme"],
+    2: [f"filler{i}" for i in range(9)],
+}
+
+
+def _smoke_bio(smoke_graph: nx.Graph, smoke_repo: Path) -> Biography:
+    return build_biography(smoke_graph, SMOKE_COMMUNITIES, smoke_repo, llm=False, verbose=False)
+
+
+def test_publish_readiness_smoke_renders_a_complete_page(smoke_repo: Path, smoke_graph):
+    """F2, baseline: the full pipeline runs end to end and produces a page
+    that actually contains every section — the check a coordinator's manual
+    `--render-only` read-through was standing in for."""
+    bio = _smoke_bio(smoke_graph, smoke_repo)
+    html = to_html(bio)
+    md = to_markdown(bio)
+    for text in (html, md):
+        assert "engine.py" in text
+        assert "util.py" in text
+    assert "The most scarred code in the repo" in html
+    assert "## 2. The most scarred code in the repo" in md
+    assert bio.scarred and bio.graveyard and bio.oldest
+
+
+def test_publish_readiness_smoke_no_dead_relative_hrefs(smoke_repo: Path, smoke_graph):
+    """F2, check 1: no relative href to a path `sprawl biography` never
+    writes (the `href="graph.html"` bug, A5) anywhere on the real rendered
+    page — every link is either an in-page `#anchor` or a full external URL,
+    in both formats."""
+    bio = _smoke_bio(smoke_graph, smoke_repo)
+    html = to_html(bio)
+    md = to_markdown(bio)
+    hrefs = re.findall(r'href="([^"]*)"', html)
+    assert hrefs, "the fixture page must contain real links to check"
+    for href in hrefs:
+        assert href.startswith("#") or href.startswith("http"), href
+    for target in re.findall(r"\]\(([^)]*)\)", md):
+        assert target.startswith("http"), target
+
+
+def test_publish_readiness_smoke_truncation_lands_on_a_word_boundary(
+    smoke_repo: Path, smoke_graph
+):
+    """F2, check 2: a scar description long enough to force truncation (A6)
+    must be cut at a word boundary in the actual rendered HTML, not
+    mid-word. The fixture text is built entirely from known whole words
+    (`_LONG_VOCAB`) so this is checked without re-implementing `_clean`."""
+    bio = _smoke_bio(smoke_graph, smoke_repo)
+    html = to_html(bio)
+    match = re.search(r"resilience[\s\S]*?…", html)
+    assert match, "the long scar description must appear, truncated, in the HTML"
+    snippet = match.group(0)
+    assert len(snippet) < len(_long_prose(1400)), "it must actually have been cut"
+    words = snippet[:-1].split()
+    assert words, "there must be visible words before the ellipsis"
+    for word in words:
+        assert word.rstrip(".,;:") in _LONG_VOCAB, (
+            f"{word!r} is not a whole known word — truncation landed mid-word"
+        )
+
+
+def test_publish_readiness_smoke_no_living_file_wrongly_headstoned(
+    smoke_repo: Path, smoke_graph
+):
+    """F2, check 3: `util.py`'s scar reads as an abandoned approach while the
+    file itself stays tracked. The graveyard's "abandoned" entry for it must
+    not claim the file is gone, in either format (A2/A7)."""
+    bio = _smoke_bio(smoke_graph, smoke_repo)
+    abandoned = [e for e in bio.graveyard if e.kind == "abandoned" and e.title == "util.py"]
+    assert abandoned, "util.py's tried-and-reverted scar must reach the graveyard"
+    assert abandoned[0].still_present is True
+    html = to_html(bio)
+    md = to_markdown(bio)
+    assert "did not survive, not the file itself" in html
+    assert "did not survive, not the file itself" in md
+
+
+def test_publish_readiness_smoke_headline_scar_figure_matches_the_chart_everywhere(
+    smoke_repo: Path, smoke_graph
+):
+    """F2, check 4: `stats.total_scars` (the headline "scar commits" figure,
+    wherever it is displayed) must equal the activity chart's own
+    distinct-commit sum on every surface that prints it, on the same real
+    page (A4)."""
+    bio = _smoke_bio(smoke_graph, smoke_repo)
+    true_count = sum(bio.activity.scars)
+    assert true_count > 0, "the fixture repo must contain real fix/revert commits"
+    assert bio.stats.total_scars == true_count
+    html = to_html(bio)
+    md = to_markdown(bio)
+    formatted = f"{true_count:,}"
+    assert f'<b>{formatted}</b><span><abbr title="commits whose message reads' in html
+    assert f"<dt>Scar commits</dt><dd>{formatted}</dd>" in html
+    assert f"there are {formatted} commits whose message reads like a fix" in html
+    assert f"{formatted} scar commits" in md
+
+
+def test_publish_readiness_smoke_commit_subject_backtick_becomes_code(
+    smoke_repo: Path, smoke_graph
+):
+    """F2, check 5: the fixture's first commit subject
+    ("feat: initial `engine` module") carries gitmoji-style backtick-fenced
+    inline code. It must render as a real `<code>`/code span, never a
+    literal backtick and never a backslash-escaped one (A13)."""
+    bio = _smoke_bio(smoke_graph, smoke_repo)
+    html = to_html(bio)
+    md = to_markdown(bio)
+    assert "`engine`" not in html, "a literal backtick pair must not reach HTML"
+    assert "<code>engine</code>" in html
+    assert "\\`engine\\`" not in md, "a backslash-escaped backtick pair is also wrong"
+    assert "`engine`" in md

@@ -372,6 +372,138 @@ def test_an_uncited_deprecation_since_field_with_a_bad_version_is_dropped():
     assert any(d.startswith("deprecated:") and "9.9.9" in d for d in record.dropped_claims)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# F1 — count-claim verification. Generalizes A1's version check: a count that
+# specifically claims to describe THIS bundle's own commit history ("N
+# commits", "fixed N times") is checked against the bundle's real
+# commit_count and dropped exactly like an unverifiable version, same
+# dropped_claims trail. make_bundle() carries exactly 2 commits (SHA_A dated
+# 2026-01-15, SHA_B dated 2025-11-01), untruncated.
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_scar_claiming_more_commits_than_the_bundle_has_is_dropped():
+    payload = full_payload(scars=[
+        {"desc": "It took 5 commits to fully land this fix.", "commit": SHA_A,
+         "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.scars == []
+    assert any("5" in d and d.startswith("scar:") and "count" in d for d in record.dropped_claims)
+
+
+def test_a_count_claim_within_the_bundles_commit_count_survives():
+    payload = full_payload(scars=[
+        {"desc": "It took 2 commits to fully land this fix.", "commit": SHA_A,
+         "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.scars[0]["desc"] == "It took 2 commits to fully land this fix."
+
+
+def test_a_time_count_claim_tied_to_a_commit_verb_is_checked():
+    """"N times" alone is too general to read as a commit count; it is only
+    checked when a commit-history verb (fixed, reverted, ...) sits next to
+    it. Here it does, and 9 exceeds the bundle's 2 real commits."""
+    payload = full_payload(why={
+        "text": "This bug was fixed 9 times before the root cause was found.",
+        "commits": [SHA_A],
+        "confidence": "INFERRED",
+    })
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.why is None
+    assert any(d.startswith("why:") and "count" in d for d in record.dropped_claims)
+
+
+def test_an_unrelated_count_claim_is_left_alone():
+    """A count with no commit/time-verb keyword nearby is not this bundle's
+    business - flagging it would be a guess, not a check."""
+    payload = full_payload(summary="Affects 3 of the 5 supported languages.")
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.summary == "Affects 3 of the 5 supported languages."
+
+
+def test_count_check_is_skipped_when_the_bundle_is_truncated():
+    """A truncated bundle's commit_count is a lower bound, not the true
+    total (harvest cuts off the *oldest* commits first) - a bigger claimed
+    count is not necessarily wrong, so it is left unchecked."""
+    bundle = make_bundle([
+        CommitInfo(sha=SHA_A, message="fix", author="Ada <ada@example.com>",
+                   date="2026-01-15T10:00:00+00:00", diff_excerpt=""),
+    ])
+    bundle.truncated = True
+    payload = full_payload(scars=[
+        {"desc": "Fixed in 50 commits over the years.", "commit": SHA_A, "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), bundle, payload)
+    assert record.scars[0]["desc"] == "Fixed in 50 commits over the years."
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# F1 — date-claim verification. A narrative date ("in March 2024", "since
+# 2021") is checked against the bundle's real commit dates the same way, and
+# dropped on a clear mismatch. make_bundle()'s commits span
+# 2025-11-01 (SHA_B, oldest) to 2026-01-15 (SHA_A, newest), untruncated.
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_date_claim_newer_than_the_bundles_last_commit_is_dropped():
+    payload = full_payload(why={
+        "text": "This regressed in March 2027, long after the fix landed.",
+        "commits": [SHA_A],
+        "confidence": "INFERRED",
+    })
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.why is None
+    assert any(d.startswith("why:") and "date" in d for d in record.dropped_claims)
+
+
+def test_a_date_claim_older_than_the_bundles_first_commit_is_dropped():
+    payload = full_payload(scars=[
+        {"desc": "This bug has existed since 2019.", "commit": SHA_A, "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.scars == []
+    assert any(d.startswith("scar:") and "date" in d for d in record.dropped_claims)
+
+
+def test_a_date_claim_within_the_bundles_range_survives():
+    payload = full_payload(why={
+        "text": "This landed in January 2026 to close out the release.",
+        "commits": [SHA_A],
+        "confidence": "INFERRED",
+    })
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.why == "This landed in January 2026 to close out the release."
+
+
+def test_an_early_date_claim_is_not_flagged_when_the_bundle_is_truncated():
+    """A truncated bundle's last-listed commit is wherever harvesting
+    happened to stop, not the file's true first commit - an earlier claim is
+    not necessarily wrong, so the lower bound is left unchecked. The upper
+    bound (nothing newer than the true newest commit) is unaffected by
+    truncation and still applies."""
+    bundle = make_bundle([
+        CommitInfo(sha=SHA_A, message="fix", author="Ada <ada@example.com>",
+                   date="2026-01-15T10:00:00+00:00", diff_excerpt=""),
+    ])
+    bundle.truncated = True
+    payload = full_payload(gotchas=[
+        {"text": "This has been broken since 1999.", "commits": [SHA_A], "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), bundle, payload)
+    assert record.gotchas == ["This has been broken since 1999."]
+
+
+def test_an_unrelated_year_like_number_is_left_alone():
+    """No date keyword ("in", "since", ...) precedes the number, so it is
+    never read as a date claim at all - a port number, an issue number, a
+    line count."""
+    payload = full_payload(summary="Listens on port 2027 by default.")
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.summary == "Listens on port 2027 by default."
+
+
 # ── source_confidence ────────────────────────────────────────────────────────
 
 

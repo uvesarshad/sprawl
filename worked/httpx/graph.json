@@ -9,7 +9,10 @@
       "source_file": "worked/httpx/raw/client.py",
       "source_location": "L1",
       "id": "client",
-      "community": 1
+      "community": 1,
+      "churn_score": 0.035447393236982504,
+      "scar_count": 0,
+      "summary": "The main Client and AsyncClient classes. BaseClient holds all shared logic. Client and AsyncClient extend it for sync/async. This is the integration hub of the library - it imports from every other module."
     },
     {
       "label": "Timeout",
@@ -281,7 +284,10 @@
       "source_file": "worked/httpx/raw/auth.py",
       "source_location": "L1",
       "id": "auth",
-      "community": 1
+      "community": 1,
+      "churn_score": 0.03544739309901997,
+      "scar_count": 0,
+      "summary": "Authentication handlers. Auth objects are callables that modify a request before it is sent. DigestAuth is the most interesting: it participates in a full request/response cycle, reading the 401 response to build the challenge before re-se\u2026"
     },
     {
       "label": "Auth",
@@ -409,7 +415,10 @@
       "source_file": "worked/httpx/raw/transport.py",
       "source_location": "L1",
       "id": "transport",
-      "community": 0
+      "community": 0,
+      "churn_score": 0.03544739296837814,
+      "scar_count": 0,
+      "summary": "Transport layer: connection management and low-level HTTP sending. HTTPTransport wraps a connection pool. ProxyTransport sits in front of it. MockTransport is used in tests."
     },
     {
       "label": "BaseTransport",
@@ -641,7 +650,10 @@
       "source_file": "worked/httpx/raw/models.py",
       "source_location": "L1",
       "id": "models",
-      "community": 3
+      "community": 3,
+      "churn_score": 0.03544739283083926,
+      "scar_count": 0,
+      "summary": "Core data models: URL, Headers, Cookies, Request, Response. These are the central data types that everything else in the library references."
     },
     {
       "label": "URL",
@@ -897,7 +909,10 @@
       "source_file": "worked/httpx/raw/utils.py",
       "source_location": "L1",
       "id": "utils",
-      "community": 5
+      "community": 5,
+      "churn_score": 0.03544739267412087,
+      "scar_count": 0,
+      "summary": "Utility functions shared across the library. Small helpers that don't belong in any one module."
     },
     {
       "label": "primitive_value_to_str()",
@@ -969,7 +984,10 @@
       "source_file": "worked/httpx/raw/exceptions.py",
       "source_location": "L1",
       "id": "exceptions",
-      "community": 4
+      "community": 4,
+      "churn_score": 0.03544739251013055,
+      "scar_count": 0,
+      "summary": "httpx-like exception hierarchy. All exceptions inherit from HTTPError at the top."
     },
     {
       "label": "HTTPError",

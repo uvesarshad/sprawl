@@ -921,6 +921,53 @@ def test_enrich_graph_limit_is_honoured_and_reproducible():
 
 
 @requires_repo
+def test_enrich_graph_limit_does_not_starve_the_free_summary_pass():
+    """Node-summaries RFC gap: `--limit` exists to bound the *expensive* per-node
+    work (one `git log` subprocess per file for churn/scar). `summarize_source`
+    has no subprocess and no network call, so a node cut by `--limit` must still
+    get a `summary` — just not `churn_score`/`scar_count`, which really do cost
+    a git call and stay limited."""
+    graph_data = {
+        "nodes": [file_node(p) for p in ("sprawl/paths.py", "sprawl/ids.py", "sprawl/build.py")],
+        "links": [],
+    }
+    stats = enrich_graph(graph_data, REPO_ROOT, limit=2)
+    assert stats.enriched == 2
+    assert stats.summary_only == 1
+    by_id = {n["id"]: n for n in graph_data["nodes"]}
+    limited_out = by_id["sprawl_build_py"]
+    # Never got the expensive git-backed fields...
+    assert "churn_score" not in limited_out
+    assert "scar_count" not in limited_out
+    # ...but did get the cheap one.
+    assert isinstance(limited_out.get("summary"), str) and limited_out["summary"]
+
+
+def test_enrich_graph_summary_backfill_skips_uninteresting_paths_and_existing_summaries(tmp_path):
+    """The unlimited backfill must not waste a read on a vendored/lockfile path
+    `--limit` was right to skip, and must not clobber a summary a node already
+    carries (e.g. an LLM-distilled one from a prior excavate run)."""
+    (tmp_path / "real.py").write_text('"""A real module."""\n', encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text('{"already": "summarised"}\n', encoding="utf-8")
+    graph_data = {
+        "nodes": [
+            file_node("real.py", id="real"),
+            file_node("package-lock.json", id="lock"),
+            {**file_node("has-one.py", id="hasone"), "summary": "Hand-written summary."},
+        ],
+        "links": [],
+    }
+    (tmp_path / "has-one.py").write_text('"""Would otherwise say something else."""\n', encoding="utf-8")
+    stats = enrich_graph(graph_data, tmp_path, limit=0)
+    assert stats.enriched == 0  # limit=0: nothing enters the limited candidate pass
+    by_id = {n["id"]: n for n in graph_data["nodes"]}
+    assert by_id["real"]["summary"] == "A real module."
+    assert "summary" not in by_id["lock"]  # lockfile: uninteresting, correctly skipped
+    assert by_id["hasone"]["summary"] == "Hand-written summary."  # not clobbered
+    assert stats.summary_only == 1
+
+
+@requires_repo
 def test_enrich_graph_harvests_each_source_file_once_not_once_per_node():
     calls: list[str] = []
     real = ex.harvest

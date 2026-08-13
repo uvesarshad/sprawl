@@ -9,7 +9,10 @@
       "source_file": "worked/mixed-corpus/raw/analyze.py",
       "source_location": "L1",
       "id": "analyze",
-      "community": 1
+      "community": 1,
+      "churn_score": 0.1797332179811217,
+      "scar_count": 2,
+      "summary": "Graph analysis: god nodes (most connected), surprising connections (cross-community), suggested questions."
     },
     {
       "label": "_node_community_map()",
@@ -113,7 +116,10 @@
       "source_file": "worked/mixed-corpus/raw/build.py",
       "source_location": "L1",
       "id": "build",
-      "community": 4
+      "community": 4,
+      "churn_score": 0.23986213311226143,
+      "scar_count": 0,
+      "summary": "No module docstring; defines 2 functions (build_from_json, build)."
     },
     {
       "label": "build_from_json()",
@@ -137,7 +143,10 @@
       "source_file": "worked/mixed-corpus/raw/cluster.py",
       "source_location": "L1",
       "id": "cluster",
-      "community": 0
+      "community": 0,
+      "churn_score": 0.21816154562029938,
+      "scar_count": 1,
+      "summary": "Leiden community detection on NetworkX graphs. Splits oversized communities. Returns cohesion scores."
     },
     {
       "label": "build_graph()",

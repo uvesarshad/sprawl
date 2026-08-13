@@ -58,6 +58,7 @@ import socket
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sprawl import llm
@@ -1022,6 +1023,162 @@ def _unverifiable_versions(text: object, known_versions: set[str]) -> list[str]:
     return sorted(v for v in _find_versions(text) if v not in known_versions)
 
 
+# ── count-claim verification (F1) ───────────────────────────────────────────
+#
+# Generalizing the version check the same way: a specific count in narrative
+# text ("fixed in 3 commits", "reverted 4 times") is checkable against the
+# same bundle a version claim is checked against, when — and only when — the
+# claim is unambiguously about *this bundle's own* commit history. Narrative
+# counts about anything else ("affects 3 of the 5 supported languages") are
+# left alone on purpose: the bundle carries no evidence about anything but
+# this one file's own commit history, so checking an unrelated count against
+# it would manufacture false positives instead of catching fabrications.
+#
+# Two narrow patterns are recognised, both requiring a keyword next to the
+# number so a bare digit (a port, an issue number, a percentage) is never
+# mistaken for a commit-history claim:
+#
+#   * "<N> commit(s)" — unambiguous; the noun says exactly what is counted.
+#   * "<commit-verb> ... <N> time(s)" — "N times" alone is too general (retry
+#     counts, occurrence counts, anything repeated) to assume it means
+#     commits, so it is read that way only when one of a small set of verbs
+#     describing a repeated *commit-history* event (fixed, reverted, patched,
+#     ...) sits within a few words of it.
+#
+# Not attempted: a "file count" check (e.g. "touched 5 files"). This module's
+# evidence bundle is scoped to one node's own commit history and carries no
+# comparable file-touch evidence to check a specific-file-count claim
+# against — building one would mean collecting new evidence, which is out of
+# scope for this pass. Scoped down deliberately rather than guessed at.
+_COUNT_COMMITS_RE = re.compile(r"\b(\d+)\s+commits?\b", re.IGNORECASE)
+_COUNT_TIMES_RE = re.compile(
+    r"\b(?:fixed|reverted|patched|regressed|reworked|rewritten|redone|broke|"
+    r"repeated|recurred)\b(?:\s+\S+){0,3}?\s+(\d+)\s+times?\b",
+    re.IGNORECASE,
+)
+
+
+def _bundle_commit_count_claims(text: object) -> set[int]:
+    """Counts in *text* that specifically claim to describe this bundle's own
+    commit history — "N commits", or "<commit-verb> ... N times"."""
+    text = str(text or "")
+    counts = {int(m.group(1)) for m in _COUNT_COMMITS_RE.finditer(text)}
+    counts |= {int(m.group(1)) for m in _COUNT_TIMES_RE.finditer(text)}
+    return counts
+
+
+def _implausible_counts(text: object, bundle: HistoryBundle) -> list[int]:
+    """Count claims in *text* that exceed what the bundle could possibly support.
+
+    Only checkable when the bundle is *not* truncated: harvesting cuts off the
+    *oldest* commits first (see :func:`_implausible_dates` below), so a
+    truncated bundle's ``commit_count`` is a lower bound on the file's real
+    history, not its true total — a claim bigger than what was harvested is
+    not necessarily wrong. An untruncated bundle's ``commit_count`` *is* the
+    true total, so any claimed count above it is impossible.
+    """
+    if bundle is None or getattr(bundle, "truncated", False):
+        return []
+    limit = bundle.commit_count
+    return sorted(n for n in _bundle_commit_count_claims(text) if n > limit)
+
+
+# ── date-claim verification (F1) ────────────────────────────────────────────
+#
+# Same discipline again: a narrative date ("in March 2024", "since 2021") is
+# checked against the bundle's own commit dates, and only a clear, specific
+# mismatch is flagged. A match requires a keyword ("in", "since", ...) next to
+# the year — a bare 4-digit number is too easily a PR number, a port, or a
+# line count to assume it is a date at all.
+#
+# The check only fires when the claimed period cannot possibly overlap the
+# bundle's real commit dates:
+#
+#   * newer than the bundle's most recent commit — always checkable. ``git
+#     log`` lists newest-first and harvesting only ever truncates the *older*
+#     end (see ``excavate._parse_log``), so the first commit in any bundle,
+#     truncated or not, is always the file's true most recent commit.
+#   * older than the bundle's oldest commit — checkable only when the bundle
+#     is *not* truncated, for the mirror-image reason: a truncated bundle's
+#     last-listed commit is wherever harvesting happened to stop, not the
+#     file's true first commit, so an earlier claim is not necessarily wrong.
+_MONTH_NUMBERS = {
+    name: number
+    for number, names in enumerate(
+        (
+            ("jan", "january"), ("feb", "february"), ("mar", "march"),
+            ("apr", "april"), ("may",), ("jun", "june"), ("jul", "july"),
+            ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"),
+            ("nov", "november"), ("dec", "december"),
+        ),
+        start=1,
+    )
+    for name in names
+}
+_MONTH_PATTERN = "|".join(sorted(_MONTH_NUMBERS, key=len, reverse=True))
+_DATE_CLAIM_RE = re.compile(
+    r"\b(?:in|since|during|as of|by|around|circa|before|after)\s+"
+    rf"(?:(?P<month>{_MONTH_PATTERN})\.?\s+)?(?P<year>(?:19|20)\d{{2}})\b",
+    re.IGNORECASE,
+)
+
+
+def _claim_date_span(match: "re.Match[str]") -> tuple[datetime, datetime]:
+    """The inclusive ``(start, end)`` UTC window one matched date claim covers.
+
+    A bare year spans the whole calendar year; a month + year spans that
+    month only.
+    """
+    year = int(match.group("year"))
+    month_name = match.group("month")
+    if month_name:
+        month = _MONTH_NUMBERS[month_name.lower().rstrip(".")]
+        start = datetime(year, month, 1, tzinfo=timezone.utc)
+        end_month, end_year = (1, year + 1) if month == 12 else (month + 1, year)
+        end = datetime(end_year, end_month, 1, tzinfo=timezone.utc) - timedelta(seconds=1)
+    else:
+        start = datetime(year, 1, 1, tzinfo=timezone.utc)
+        end = datetime(year, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+    return start, end
+
+
+def _parse_commit_date(value: object) -> datetime | None:
+    """Parse a ``%aI``-formatted commit date. ``None`` on anything unparseable
+    — a malformed date must never abort a fact-lint pass."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _implausible_dates(text: object, bundle: HistoryBundle) -> list[str]:
+    """Date claims in *text* that fall entirely outside the bundle's known
+    commit-date range. Returns the matched claim text(s), for the same
+    ``dropped_claims`` trail the version/count checks leave."""
+    if bundle is None or not bundle.commits:
+        return []
+    newest = _parse_commit_date(bundle.commits[0].date)
+    if newest is None:
+        return []
+    oldest = (
+        None
+        if getattr(bundle, "truncated", False)
+        else _parse_commit_date(bundle.commits[-1].date)
+    )
+    bad: list[str] = []
+    for match in _DATE_CLAIM_RE.finditer(str(text or "")):
+        start, end = _claim_date_span(match)
+        if start > newest:
+            bad.append(match.group(0))
+        elif oldest is not None and end < oldest:
+            bad.append(match.group(0))
+    return bad
+
+
 #: Matches a sentence-ending ``.``/``!``/``?`` that is actually followed by
 #: whitespace or the end of the (untruncated) string — not a decimal point or
 #: an abbreviation mid-run. Used only to *look for* a nearby boundary; see
@@ -1170,6 +1327,14 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
       nowhere is exactly as unverifiable as a fabricated sha and takes its
       claim down with it — same hard-drop rule, same ``dropped_claims`` trail,
       no separate soft-failure path.
+    * F1 generalizes the same discipline to two more checkable claim shapes,
+      at the same sites, with the same hard-drop treatment: a count claim
+      that specifically describes this bundle's own commit history but
+      exceeds what the (untruncated) bundle could support
+      (:func:`_implausible_counts`), and a date claim whose claimed period
+      cannot possibly overlap the bundle's own commit dates
+      (:func:`_implausible_dates`). Both are deliberately conservative — see
+      each function's own docstring for exactly what is and is not flagged.
     """
     citations = _Citations(bundle)
     dropped = record.dropped_claims
@@ -1190,8 +1355,14 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
     summary = payload.get("summary")
     if isinstance(summary, str) and summary.strip():
         bad_versions = _unverifiable_versions(summary, evidence_versions)
+        bad_counts = _implausible_counts(summary, bundle)
+        bad_dates = _implausible_dates(summary, bundle)
         if bad_versions:
             dropped.append(f"summary: unverifiable version token(s) {bad_versions!r}; claim dropped")
+        elif bad_counts:
+            dropped.append(f"summary: implausible count claim(s) {bad_counts!r}; claim dropped")
+        elif bad_dates:
+            dropped.append(f"summary: implausible date claim(s) {bad_dates!r}; claim dropped")
         else:
             record.summary = _clean(summary, MAX_SUMMARY_CHARS) or None
 
@@ -1199,16 +1370,23 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
     why_confidence = CONFIDENCE_INFERRED
     if isinstance(why, dict) and str(why.get("text") or "").strip():
         supporting = citations.resolve_all(why.get("commits"))
-        bad_versions = _unverifiable_versions(why.get("text"), evidence_versions)
+        why_text = why.get("text")
+        bad_versions = _unverifiable_versions(why_text, evidence_versions)
+        bad_counts = _implausible_counts(why_text, bundle)
+        bad_dates = _implausible_dates(why_text, bundle)
         if not supporting:
             dropped.append(
                 f"why: no valid commit citation (cited {why.get('commits')!r}); claim dropped"
             )
         elif bad_versions:
             dropped.append(f"why: unverifiable version token(s) {bad_versions!r}; claim dropped")
+        elif bad_counts:
+            dropped.append(f"why: implausible count claim(s) {bad_counts!r}; claim dropped")
+        elif bad_dates:
+            dropped.append(f"why: implausible date claim(s) {bad_dates!r}; claim dropped")
         else:
-            record.why = _clean(why.get("text"), MAX_WHY_CHARS) or None
-            why_confidence = _claim_confidence(why.get("text"), why.get("confidence"), supporting)
+            record.why = _clean(why_text, MAX_WHY_CHARS) or None
+            why_confidence = _claim_confidence(why_text, why.get("confidence"), supporting)
     elif isinstance(why, str) and why.strip():
         # A backend that ignored the envelope shape and returned a bare string
         # has, by construction, cited nothing.
@@ -1231,9 +1409,21 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
                 )
                 continue
             bad_versions = _unverifiable_versions(desc, evidence_versions)
+            bad_counts = _implausible_counts(desc, bundle)
+            bad_dates = _implausible_dates(desc, bundle)
             if bad_versions:
                 dropped.append(
                     f"scar: unverifiable version token(s) {bad_versions!r} - {desc[:80]!r} dropped"
+                )
+                continue
+            if bad_counts:
+                dropped.append(
+                    f"scar: implausible count claim(s) {bad_counts!r} - {desc[:80]!r} dropped"
+                )
+                continue
+            if bad_dates:
+                dropped.append(
+                    f"scar: implausible date claim(s) {bad_dates!r} - {desc[:80]!r} dropped"
                 )
                 continue
             cleaned = _clean(desc, MAX_SCAR_DESC_CHARS)
@@ -1272,8 +1462,16 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
                 dropped.append(f"gotcha: no valid commit citation - {text[:80]!r} dropped")
                 continue
             bad_versions = _unverifiable_versions(text, evidence_versions)
+            bad_counts = _implausible_counts(text, bundle)
+            bad_dates = _implausible_dates(text, bundle)
             if bad_versions:
                 dropped.append(f"gotcha: unverifiable version token(s) {bad_versions!r} - {text[:80]!r} dropped")
+                continue
+            if bad_counts:
+                dropped.append(f"gotcha: implausible count claim(s) {bad_counts!r} - {text[:80]!r} dropped")
+                continue
+            if bad_dates:
+                dropped.append(f"gotcha: implausible date claim(s) {bad_dates!r} - {text[:80]!r} dropped")
                 continue
             cleaned = _clean(text, MAX_GOTCHA_CHARS)
             if cleaned:
@@ -1283,11 +1481,21 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
     if isinstance(deprecated, dict) and deprecated.get("is") is True:
         combined = f"{deprecated.get('replacement') or ''} {deprecated.get('since') or ''}"
         bad_versions = _unverifiable_versions(combined, evidence_versions)
+        bad_counts = _implausible_counts(combined, bundle)
+        bad_dates = _implausible_dates(combined, bundle)
         if not citations.resolve_all(deprecated.get("commits")):
             dropped.append("deprecated: no valid commit citation; reset to not-deprecated")
         elif bad_versions:
             dropped.append(
                 f"deprecated: unverifiable version token(s) {bad_versions!r}; reset to not-deprecated"
+            )
+        elif bad_counts:
+            dropped.append(
+                f"deprecated: implausible count claim(s) {bad_counts!r}; reset to not-deprecated"
+            )
+        elif bad_dates:
+            dropped.append(
+                f"deprecated: implausible date claim(s) {bad_dates!r}; reset to not-deprecated"
             )
         else:
             record.deprecated = {

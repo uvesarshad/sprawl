@@ -143,6 +143,41 @@ def validate_url(url: str) -> str:
     return url
 
 
+def validate_display_url(url: str) -> str:
+    """Raise ValueError if *url* is not a plausible absolute http(s) URL.
+
+    For a value this process only ever *displays* — interpolates into an
+    emitted ``<meta>``/href for a reader's browser or a social-media scraper
+    to fetch later — rather than a value this process fetches itself (e.g.
+    ``sprawl biography --og-image``). :func:`validate_url` is the wrong tool
+    for that case: its DNS-resolution/private-IP check exists to stop *this
+    process* being tricked into connecting somewhere it shouldn't (SSRF), but
+    sprawl never connects to a display-only URL at all, so that check would
+    add a live network dependency for no protective effect and would
+    incorrectly reject a legitimate `http://localhost:8080/...` used while
+    testing a preview image locally before it is actually hosted.
+
+    What still matters, and is checked here, is the same scheme discipline
+    every other data sink in this codebase applies before a string reaches an
+    href or content attribute: only ``http``/``https`` (blocks ``javascript:``,
+    ``data:``, ``file:`` and any other scheme misuse), an absolute URL with a
+    real host (not a bare path, not a scheme-relative ``//host`` trick), and
+    no embedded whitespace or control characters.
+    """
+    text = str(url or "").strip()
+    if any(ord(ch) < 0x20 or ch.isspace() for ch in text):
+        raise ValueError(f"URL contains whitespace/control characters. Got: {url!r}")
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme.lower() not in _ALLOWED_SCHEMES:
+        raise ValueError(
+            f"Blocked URL scheme '{parsed.scheme}' - only http and https are allowed. "
+            f"Got: {url!r}"
+        )
+    if not parsed.hostname:
+        raise ValueError(f"Not an absolute URL (missing host). Got: {url!r}")
+    return text
+
+
 # ---------------------------------------------------------------------------
 # SSRF-guarded connections
 #

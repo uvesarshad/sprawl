@@ -63,10 +63,12 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 
 import networkx as nx
+from networkx.readwrite import json_graph
 
-from sprawl.excavate import _run_git, is_scar_commit
+from sprawl.excavate import _run_git, is_file_level_node, is_scar_commit
 
 # --------------------------------------------------------------------------
 # Tuning
@@ -454,6 +456,11 @@ class RepoStats:
     node_count: int = 0
     edge_count: int = 0
     community_count: int = 0
+    #: ``len(read_history(...))`` — every one of those calls passes
+    #: ``--no-merges`` (A24), so a merge commit itself is never counted here,
+    #: only the commits merged into it. The hero stat tile's "commits" label
+    #: discloses this via a matching tooltip rather than silently under- (or,
+    #: from a raw ``git rev-list --count HEAD`` reader's view, over-) counting.
     commit_count: int = 0
     author_count: int = 0
     first_commit: str = ""
@@ -544,12 +551,18 @@ class Activity:
 
     @property
     def bucket_phrase(self) -> str:
+        """A noun phrase, not a bare adjective — every call site uses this
+        straight after "per"/"one" ("commits per {bucket_phrase}"), and
+        "commits per 8-week" has no noun for "8-week" to modify. "week" alone
+        is already a noun and needs nothing added; "8-week"/"5-day" are
+        adjectives describing an elided noun, so they get "period" back.
+        """
         days = self.bucket_days
         if days == 7:
             return "week"
         if days % 7 == 0:
-            return f"{days // 7}-week"
-        return f"{days}-day"
+            return f"{days // 7}-week period"
+        return f"{days}-day period"
 
 
 @dataclass
@@ -1084,14 +1097,27 @@ def _strip_md(text: str) -> str:
     return text
 
 
+#: A mined sentence describing two route/path fragments (e.g. a project's own
+#: docs about its "/docs" and "/redoc" endpoints) sometimes reaches this
+#: module as two already-slash-prefixed fragments concatenated with no
+#: separator — "/docs" + "/redoc" — which reads as the mangled "/docs//redoc"
+#: rather than either "/docs and /redoc" or "/docs/redoc". Only a run of
+#: slashes sitting directly between two word characters is collapsed, which
+#: is what a naive path join produces; a scheme separator ("https://") never
+#: matches because ":" is not a word character, so it is left alone.
+_DOUBLE_SLASH_RE = re.compile(r"(?<=\w)/{2,}(?=\w)")
+
+
 def _prose(text: str) -> str:
     """Render-time cleanup for mined free text: shorten SHAs, strip Markdown.
 
     The single call every ``.why``/``.summary``/story-``desc``/``.detail``/
     gotcha render site should make instead of calling :func:`_shorten_shas`
-    alone — see :func:`_strip_md` for why the second pass exists.
+    alone — see :func:`_strip_md` for why the second pass exists, and
+    :data:`_DOUBLE_SLASH_RE` for the accidental-path-join cleanup below it.
     """
-    return _strip_md(_shorten_shas(text or ""))
+    cleaned = _strip_md(_shorten_shas(text or ""))
+    return _DOUBLE_SLASH_RE.sub("/", cleaned)
 
 
 def tracked_files(repo_root: str | Path) -> set[str]:
@@ -1978,6 +2004,114 @@ def build_graveyard(
 # --------------------------------------------------------------------------
 
 
+#: An era is a candidate for further subdivision (see ``_subdivide_oversized``)
+#: once it holds more than this multiple of the median era's commit count...
+OVERSIZE_ERA_MULTIPLE = 2.5
+
+#: ...or more than this share of the whole history, whichever fires first —
+#: the multiple alone would never fire when there is only one era to begin
+#: with (nothing to be a multiple *of*), so a lone era spanning most of a
+#: long-lived repo still needs its own trigger.
+OVERSIZE_ERA_FRACTION = 0.4
+
+#: A bounded second budget for boundaries found *inside* one oversized era,
+#: independent of (and on top of) the whole-history ``max_eras`` cap — see
+#: ``_subdivide_oversized`` for why an oversized era earns extra boundaries
+#: the global pass could not afford it.
+MAX_SUBERAS_PER_OVERSIZED_ERA = 4
+
+
+def _split_by_lulls(
+    ordered: list[Commit], *, max_eras: int, min_size: int
+) -> list[list[Commit]]:
+    """The boundary-finding pass at the heart of :func:`split_eras`.
+
+    Factored out so the identical algorithm, with the same absolute
+    ``min_size`` invariant, can also run *inside* a single disproportionately
+    large era (:func:`_subdivide_oversized`) rather than only once across the
+    whole history.
+    """
+    gaps = []
+    for index in range(1, len(ordered)):
+        delta = (ordered[index].when - ordered[index - 1].when).total_seconds()  # type: ignore[operator]
+        gaps.append((delta, index))
+    gaps.sort(key=lambda item: (-item[0], item[1]))
+
+    boundaries: list[int] = []
+    for _delta, index in gaps:
+        if len(boundaries) >= max_eras - 1:
+            break
+        edges = sorted([0, *boundaries, index, len(ordered)])
+        if all(edges[i + 1] - edges[i] >= min_size for i in range(len(edges) - 1)):
+            boundaries.append(index)
+    boundaries.sort()
+
+    chunks: list[list[Commit]] = []
+    previous = 0
+    for boundary in [*boundaries, len(ordered)]:
+        chunk = ordered[previous:boundary]
+        if chunk:
+            chunks.append(chunk)
+        previous = boundary
+    return chunks
+
+
+def _subdivide_oversized(
+    eras: list[list[Commit]], *, min_size: int, total: int
+) -> list[list[Commit]]:
+    """Give a single disproportionately large era a second lull-detection pass.
+
+    The whole-history pass in :func:`split_eras` spends its ``max_eras - 1``
+    boundary budget on the *globally* largest gaps — on a long-lived repo
+    that can mean five of those gaps land inside one otherwise-quiet stretch
+    and the true multi-year bulk of the project's activity is left as one
+    undifferentiated block (observed live on fastapi's own biography: one era
+    held 71% of the project's 7,644 commits). That block still has internal
+    lulls, just none big enough to have out-competed the boundaries chosen
+    elsewhere for the fixed global budget.
+
+    This re-runs :func:`_split_by_lulls` — the exact same algorithm, not a
+    different heuristic — on that one era's own commits, with a fresh
+    (small, capped) boundary budget of its own. ``min_size`` is passed through
+    unchanged from the whole-history call, so a sub-era can never come out
+    smaller than :func:`split_eras`' own tiny-era guard already allows
+    anywhere else — this is purely a second pass at finding valid boundaries
+    *within* the oversized chunk, not a relaxation of the invariant.
+
+    An era only qualifies when it is *both* large relative to its siblings
+    (more than ``OVERSIZE_ERA_MULTIPLE`` times the median era size) *and*
+    dominates the whole history outright (more than ``OVERSIZE_ERA_FRACTION``
+    of all commits) — requiring both, not either, matters on a small or
+    evenly-paced history: a 3-era split can easily give one era 50% of the
+    total (two short eras either side of the one real lull) without that era
+    being disproportionate in any meaningful sense, and the multiple check
+    alone would still flag it since the "median" of a 3-item list is easily
+    skewed by its own largest member. Needing both keeps this pass silent on
+    an ordinarily-shaped history and firing only on a genuine outlier like
+    fastapi's — an era that is both a large fraction of everything and many
+    times the size of a typical era next to it.
+    """
+    if not eras:
+        return eras
+    sizes = sorted(len(era) for era in eras)
+    median = sizes[len(sizes) // 2]
+    result: list[list[Commit]] = []
+    for era in eras:
+        size = len(era)
+        oversized = size >= 2 * min_size and (
+            size > OVERSIZE_ERA_MULTIPLE * median and size > OVERSIZE_ERA_FRACTION * total
+        )
+        if oversized:
+            sub = _split_by_lulls(
+                era, max_eras=MAX_SUBERAS_PER_OVERSIZED_ERA, min_size=min_size
+            )
+            if len(sub) > 1:
+                result.extend(sub)
+                continue
+        result.append(era)
+    return result
+
+
 def split_eras(
     commits: list[Commit],
     *,
@@ -1996,7 +2130,12 @@ def split_eras(
 
     ``min_fraction`` is the guard that stops a single long holiday from
     manufacturing a two-commit era: a candidate boundary is only taken when
-    both sides keep at least that share of the total.
+    both sides keep at least that share of the total. That same absolute
+    floor (``min_size`` below) also bounds :func:`_subdivide_oversized`, the
+    pass this function runs afterward to break up any one era that ended up
+    holding a disproportionate share of the whole history — a second
+    application of this same gap-finding logic within that era's own commits,
+    never a different algorithm, and never a smaller floor.
     """
     ordered = [c for c in commits if c.when is not None]
     ordered.sort(key=lambda c: c.when)  # type: ignore[arg-type,return-value]
@@ -2004,32 +2143,22 @@ def split_eras(
         return [ordered] if ordered else []
 
     min_size = max(2, int(len(ordered) * min_fraction))
-    gaps = []
-    for index in range(1, len(ordered)):
-        delta = (ordered[index].when - ordered[index - 1].when).total_seconds()  # type: ignore[operator]
-        gaps.append((delta, index))
-    gaps.sort(key=lambda item: (-item[0], item[1]))
-
-    boundaries: list[int] = []
-    for _delta, index in gaps:
-        if len(boundaries) >= max_eras - 1:
-            break
-        edges = sorted([0, *boundaries, index, len(ordered)])
-        if all(edges[i + 1] - edges[i] >= min_size for i in range(len(edges) - 1)):
-            boundaries.append(index)
-    boundaries.sort()
-
-    eras: list[list[Commit]] = []
-    previous = 0
-    for boundary in [*boundaries, len(ordered)]:
-        chunk = ordered[previous:boundary]
-        if chunk:
-            eras.append(chunk)
-        previous = boundary
-    return eras
+    eras = _split_by_lulls(ordered, max_eras=max_eras, min_size=min_size)
+    return _subdivide_oversized(eras, min_size=min_size, total=len(ordered))
 
 
-def _dir_counts(chunk: list[Commit]) -> Counter:
+def _dir_counts(chunk: list[Commit], forward: dict[str, str] | None = None) -> Counter:
+    """``{directory: file touches}`` for one chunk of commits.
+
+    ``forward`` — :func:`_forward_rename_map`'s ``{old: new}`` view of
+    :func:`rename_chains` — canonicalizes each path to its *current* name
+    before taking its directory (A22): without it, an era straddling a bulk
+    rename (this repo's own graphify -> sprawl is one) counts as two
+    unrelated areas, ``graphify`` and ``sprawl``, when every touch is the
+    same underlying files before and after one ``git mv``. Passing ``None``
+    (the default) keeps the plain, rename-blind behaviour this function
+    always had.
+    """
     counts: Counter = Counter()
     for commit in chunk:
         # Sorted, not the bare `set(...)` this used to iterate: Python
@@ -2041,7 +2170,8 @@ def _dir_counts(chunk: list[Commit]) -> Counter:
         for path in sorted(set(commit.paths)):
             if _is_noise_path(path):
                 continue
-            head = path.rsplit("/", 1)[0] if "/" in path else "(root)"
+            canonical = _follow_rename_forward(path, forward) if forward else path
+            head = canonical.rsplit("/", 1)[0] if "/" in canonical else "(root)"
             counts[head] += 1
     return counts
 
@@ -2051,6 +2181,7 @@ def _top_areas(
     global_counts: Counter | None = None,
     *,
     limit: int = 4,
+    forward: dict[str, str] | None = None,
 ) -> list[tuple[str, int]]:
     """The directories an era spent itself on, as ``(dir, touches)``.
 
@@ -2060,8 +2191,17 @@ def _top_areas(
     six of this repo's eras "sprawl", which is true and useless. Lift asks
     the question a reader actually has: what was *this* stretch about that the
     others were not?
+
+    This order is what :func:`_deterministic_era_label` reads ``areas[0]``
+    from (the most *distinctive* directory, not the busiest one) — the
+    renderer re-sorts its own copy by raw count for the reader-facing list,
+    but this function's return order must stay lift-first or era labels
+    degrade back to "the same directory every time".
+
+    ``forward`` is threaded straight through to :func:`_dir_counts` — see
+    there for why a rename can otherwise split one area's touches in two.
     """
-    counts = _dir_counts(chunk)
+    counts = _dir_counts(chunk, forward)
     if not counts:
         return []
     if not global_counts:
@@ -2089,6 +2229,34 @@ def _top_areas(
     return sorted(counts.items(), key=lift)[:limit]
 
 
+def _format_era_areas(
+    top_paths: list[tuple[str, int]], wrap: Callable[[str], str] = str
+) -> str:
+    """Render an era's directory breakdown for a reader, not for ``lift``.
+
+    :func:`_top_areas` returns its list ordered by lift (most distinctive
+    directory first) so :func:`_deterministic_era_label` can read a
+    meaningful ``areas[0]`` — that order reads as unsorted noise once it
+    reaches prose, e.g. "skills/graphify (20), src/graphify (18), graphify
+    (368), (root) (234)", where 20 and 18 outrank 368 and 234 (A22). This
+    re-sorts a *copy* by raw count, descending, for display only — the
+    stored ``Era.top_paths`` and the label built from it are untouched.
+
+    The count is file touches, not commits (a single commit touching five
+    files in one directory counts five here), which can legitimately exceed
+    the era's own commit count and reads as a typo without a unit — spelled
+    out once, on the first (busiest) entry, since repeating it on every item
+    would be noise once it has been established.
+    """
+    parts = []
+    for index, (path, count) in enumerate(
+        sorted(top_paths, key=lambda kv: (-kv[1], kv[0]))
+    ):
+        label = f"{count:,} file touches" if index == 0 else f"{count:,}"
+        parts.append(f"{wrap(path)} ({label})")
+    return ", ".join(parts)
+
+
 def _deterministic_era_label(chunk: list[Commit], areas: list[tuple[str, int]]) -> str:
     """A label that needs no model: the date range plus the era's own focus.
 
@@ -2104,12 +2272,28 @@ def _deterministic_era_label(chunk: list[Commit], areas: list[tuple[str, int]]) 
     return span
 
 
-def _era_records(commits: list[Commit], *, max_eras: int = MAX_ERAS) -> list[Era]:
+def _era_records(
+    commits: list[Commit],
+    *,
+    max_eras: int = MAX_ERAS,
+    chains: dict[str, str] | None = None,
+) -> list[Era]:
+    """Build one :class:`Era` per boundary :func:`split_eras` finds.
+
+    ``chains`` — :func:`rename_chains`' ``{new: old}`` map, the same one
+    ``build_biography`` already threads into :func:`first_touch_index` and
+    :func:`path_commit_counts` — is forwarded to :func:`_dir_counts` (via
+    :func:`_top_areas`) so an era's directory breakdown rolls a renamed
+    path's touches up onto its current name instead of splitting them across
+    both (A22). Passing ``None`` (the default) keeps every existing caller
+    (including this module's own unit tests) rename-blind, unchanged.
+    """
     chunks = split_eras(commits, max_eras=max_eras)
-    global_counts = _dir_counts(commits)
+    forward = _forward_rename_map(chains) if chains else None
+    global_counts = _dir_counts(commits, forward)
     eras: list[Era] = []
     for chunk in chunks:
-        areas = _top_areas(chunk, global_counts)
+        areas = _top_areas(chunk, global_counts, forward=forward)
         # Sample the era's *longest* subjects: a one-word "wip" says nothing
         # about what an era was, and this list is both what a reader sees and
         # what the labeller (below) is given.
@@ -2417,6 +2601,36 @@ def build_minimap(
         if ordinal is not None:
             regions[source] = ordinal
 
+    # Node-summaries RFC: a per-region "what is this" for the hover tooltip,
+    # sourced from an excavated node's own `summary` rather than invented here
+    # — this function only picks which one to show. One community can hold
+    # hundreds of nodes, so "the community's own highest-degree file-level
+    # node that has a summary" stands in for "the dominant node": a hub file
+    # is more likely to be what a reader means by "this region" than a leaf
+    # symbol, and degree is already computed by the graph, not guessed. Not
+    # every community has an excavated member (a config-only region, or a
+    # graph that was never excavated at all) — those tiles keep the plain
+    # "label — N nodes" title they always had.
+    community_summary: dict[int, str] = {}
+    community_summary_degree: dict[int, int] = {}
+    for node_id, data in G.nodes(data=True):
+        summary = (data or {}).get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        if not is_file_level_node(data or {}):
+            continue
+        cid = node_community.get(node_id)
+        if cid is None:
+            continue
+        degree = G.degree(node_id)
+        if degree > community_summary_degree.get(cid, -1):
+            community_summary_degree[cid] = degree
+            # `summary` is mined prose like `why`/scar `desc` — same Markdown
+            # leakage risk `_strip_md`'s own docstring documents (a mined
+            # "why" rendering with literal backticks/asterisks) — so it goes
+            # through the same `_prose` cleanup before it ever reaches `_esc`.
+            community_summary[cid] = _prose(summary.strip())
+
     parts = [
         f'<svg class="minimap" viewBox="0 0 {MINIMAP_SIZE} {MINIMAP_SIZE}" '
         # role="img" stays: it prunes 140 circles out of the accessibility
@@ -2469,7 +2683,11 @@ def build_minimap(
         color = tile.get("color") or COMMUNITY_COLORS[0]
         if heat_enabled:
             color = _blend_to_hot(color, tile.get("heat", 0.0))
-        title = _esc(f"{tile['label']} — {tile['member_count']} nodes", 200)
+        title_text = f"{tile['label']} — {tile['member_count']} nodes"
+        region_summary = community_summary.get(tile["community"])
+        if region_summary:
+            title_text += f". {region_summary}"
+        title = _esc(title_text, 320)
         # `rank` drives the mobile thinning (A5): the CSS hides ranks past ~44
         # below 720 px so a phone gets a readable map from the same markup, and
         # `id` is what the prose->map coupling addresses. Both are integers this
@@ -3014,7 +3232,7 @@ def build_biography(
     # incident read independently by each — see _dedupe_cross_section_narrative.
     _dedupe_cross_section_narrative(bio)
 
-    bio.eras = _era_records(commits)
+    bio.eras = _era_records(commits, chains=chains)
     if bio.eras and llm:
         if verbose:
             print(f"[biography] labelling {len(bio.eras)} eras via LLM...")
@@ -3094,7 +3312,7 @@ _STYLES = (
   #progress { position: fixed; inset: 0 auto auto 0; height: 3px; width: 0;
               background: var(--warm); z-index: 15; }
 
-  /* ---- layout: prose column + sticky rail (A12) ---------------------- */
+  /* ---- layout: prose column + sticky rail ------------------------------ */
   .shell { max-width: 1180px; margin: 0 auto; display: grid;
            grid-template-columns: minmax(0, 1fr); column-gap: 48px; }
   main { min-width: 0; }
@@ -3131,7 +3349,7 @@ _STYLES = (
   .caption { color: var(--faint); font-size: 13px; margin-top: 10px;
              max-width: var(--measure); }
 
-  /* ---- activity chart (F2) ------------------------------------------- */
+  /* ---- activity chart -------------------------------------------------- */
   figure.chart { margin: 30px 0 4px; position: relative; }
   figure.chart svg { width: 100%; height: auto; display: block;
                      background: var(--panel); border: 1px solid var(--line);
@@ -3178,14 +3396,14 @@ _STYLES = (
   .rail { display: flex; flex-direction: column; gap: 22px; padding: 30px 0 0;
           font-size: 14px; }
   @media (min-width: 1080px) {
-    /* No max-height/overflow-y here on purpose: that combination gave the
-       rail its own scrollbar nested inside the page's, which is exactly the
-       "two scrollbars" bug this file used to ship. The rail simply sticks
-       to the top and un-sticks near the end of the (much taller) prose
-       column like any other sticky sidebar; nothing on it ever scrolls but
-       the page. The region map — by far the tallest thing the rail ever held
-       — is in the hero now, so what is left (TOC + at-a-glance + provenance)
-       fits a short laptop viewport with room to spare. */
+    /* No max-height/overflow-y here on purpose: that combination would give
+       the rail its own scrollbar nested inside the page's. The rail simply
+       sticks to the top and un-sticks near the end of the (much taller)
+       prose column like any other sticky sidebar; nothing on it ever
+       scrolls but the page. The region map — by far the tallest thing the
+       rail could hold — lives in the hero instead, so what is left (TOC +
+       at-a-glance + provenance) fits a short laptop viewport with room to
+       spare. */
     .rail { position: sticky; top: 20px; align-self: start; padding-top: 52px; }
   }
   .rail-h { text-transform: uppercase; letter-spacing: 0.14em; font-size: 10.5px;
@@ -3291,7 +3509,7 @@ _STYLES = (
   .maplink a { font-size: 14px; font-weight: 600; }
   .mapkey .caption { margin-top: 0; }
 
-  /* ---- sections & collapsibles (A3, A13) ------------------------------ */
+  /* ---- sections & collapsibles ------------------------------------------ */
   section { padding: 44px 0 28px; border-bottom: 1px solid var(--line);
             scroll-margin-top: 16px; }
   section:last-of-type { border-bottom: 0; }
@@ -3370,7 +3588,7 @@ _STYLES = (
   ol.gotchas li { margin-bottom: 10px; color: var(--dim); max-width: var(--measure); }
   ol.gotchas li b { color: var(--ink); font-weight: 400; }
 
-  /* ---- graveyard (A23) ------------------------------------------------ */
+  /* ---- graveyard -------------------------------------------------------- */
   details.grave { border: 1px solid var(--line); border-radius: var(--radius);
                   background: var(--panel); margin-bottom: 12px; padding: 0 18px; }
   details.grave > summary { list-style: none; cursor: pointer; padding: 14px 0;
@@ -3407,7 +3625,7 @@ _STYLES = (
                border-radius: 999px; padding: 1px 8px; margin-left: 8px;
                text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
 
-  /* ---- comparison table (F6) ------------------------------------------ */
+  /* ---- comparison table -------------------------------------------------- */
   table.compare { border-collapse: collapse; width: 100%; font-size: 14px;
                   margin-top: 6px; }
   table.compare caption { text-align: left; color: var(--faint); font-size: 12.5px;
@@ -3429,7 +3647,7 @@ _STYLES = (
   footer p { max-width: var(--measure); }
   footer a { color: var(--accent); }
 
-  /* ---- mobile (A5, A24) ------------------------------------------------ */
+  /* ---- mobile ------------------------------------------------------------ */
   @media (max-width: 719px) {
     body { padding: 0 16px 64px; font-size: 16px; }
     h1 { font-size: 32px; } h2 { font-size: 22px; }
@@ -3449,7 +3667,7 @@ _STYLES = (
     figure.chart svg { min-height: 200px; }
   }
 
-  /* ---- print / PDF (A4) ------------------------------------------------ */
+  /* ---- print / PDF -------------------------------------------------------- */
   @media print {
     :root {"""
     + _LIGHT_TOKENS
@@ -3539,6 +3757,50 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
     """``3 scar commits`` / ``1 scar commit``."""
     word = singular if count == 1 else (plural or singular + "s")
     return f"{count:,} {word}"
+
+
+def _leading_group_starts_with_a_vowel_sound(group: int) -> bool:
+    """Does the English *spoken* form of a 1-999 leading digit group start
+    with a vowel sound? Only "eight" (8), "eleven" (11), "eighteen" (18) and
+    "eighty"-anything (80-89) do — every other digit and teen ("one",
+    "twelve", "ninety"...) starts with a consonant sound despite some of
+    their spellings starting with a vowel letter (e.g. "one").
+    """
+    if group >= 100:
+        return _leading_group_starts_with_a_vowel_sound(group // 100)
+    if 11 <= group <= 19:
+        return group in (11, 18)
+    if group >= 20:
+        return (group // 10) * 10 == 80
+    return group == 8
+
+
+def _indef_article(n: int) -> str:
+    """"a"/"an" chosen for a number's *spoken* form, not its digits.
+
+    A naive hardcoded "a" before a formatted count reads "a 8,338-node
+    knowledge graph" — wrong, because "eight thousand..." starts with a
+    vowel sound even though the digit "8" does not look like one. This looks
+    only at the number's leading (leftmost) digit group, which is the part
+    that actually gets spoken first, and reuses that group's spoken-form
+    vowel test.
+    """
+    digits = str(abs(int(n)))
+    lead_len = len(digits) % 3 or 3
+    return "an" if _leading_group_starts_with_a_vowel_sound(int(digits[:lead_len])) else "a"
+
+
+#: Only ``GraveEntry.kind == "revert"`` is a countable noun ("4 reverts").
+#: "deprecated"/"abandoned"/"deleted" are adjectives standing in for an
+#: elided noun ("N deprecated [approaches]") and do not take a trailing "s"
+#: at any count, so :func:`_plural`'s default (``singular + "s"``) is wrong
+#: for three of the four kinds — only "revert" gets an explicit plural form.
+_GRAVE_KIND_PLURALS = {"revert": "reverts"}
+
+
+def _grave_kind_phrase(count: int, kind: str) -> str:
+    """``4 reverts`` / ``1 revert`` / ``3 deprecated`` — see :data:`_GRAVE_KIND_PLURALS`."""
+    return _plural(count, kind, _GRAVE_KIND_PLURALS.get(kind, kind))
 
 
 def _path_html(label: str, source_file: str) -> str:
@@ -4154,11 +4416,25 @@ def build_interactive_map(
 #: read as the real httpx library; it no longer does.
 #:
 #: **Only graph-shape numbers are here, and that is deliberate.** F6 asked for
-#: a scar-density comparison; every one of those four corpora has
-#: ``total_scars == 0`` (verified — they are extraction benchmarks that were
-#: never excavated), so a scar-density column would have been invented. Scar
-#: density is instead framed against *this repo's own distribution*, which is
-#: real. See :func:`_comparison_rows`.
+#: a scar-density comparison; at the time all four corpora had
+#: ``total_scars == 0`` (verified — they were extraction benchmarks that had
+#: never been excavated), so a scar-density *column* here would have been
+#: invented. F7 ran a real ``sprawl excavate --no-llm``-equivalent
+#: deterministic pass (:func:`sprawl.excavate.enrich_graph`, no LLM, no
+#: network) against every ``worked/<slug>`` corpus whose source is actually
+#: present in this checkout's own git history (``httpx`` and
+#: ``mixed-corpus`` — both are directories under this repo, so their
+#: ``git log`` *is* this repo's own; ``karpathy-repos`` and
+#: ``rsl-siege-manager`` have no local source tree at all, only a captured
+#: ``graph.json``, so they still read as unexcavated and are skipped rather
+#: than faked). ``mixed-corpus`` now carries real, nonzero ``scar_count``;
+#: ``httpx`` was enriched (``churn_score`` on every node) but its one commit
+#: was never a fix, so its ``scar_count`` stays honestly at 0 — a corpus can
+#: be excavated and still have no scars. See :func:`_live_reference_scar_density`
+#: and :func:`_reference_scar_comparison`, which read this real per-corpus
+#: data at render time the same way :func:`_reference_graphs` already does
+#: for node/edge/file counts, and fall back to nothing (not an invented
+#: number) for a corpus that has none.
 REFERENCE_GRAPHS: tuple[tuple[str, str, int, int, int], ...] = (
     # (slug, label, nodes, edges, files)
     ("httpx", "httpx (synthetic benchmark)", 144, 330, 6),
@@ -4215,6 +4491,83 @@ def _reference_graphs() -> list[tuple[str, int, int, int]]:
             nodes, edges, files = live
         rows.append((label, nodes, edges, files))
     return rows
+
+
+def _live_reference_scar_density(slug: str) -> tuple[int, int] | None:
+    """``(total_scar_touches, excavated_nodes)`` for ``worked/<slug>/graph.json``.
+
+    Mirrors exactly how :func:`build_biography` computes the same two
+    numbers for the repo under narration (``RepoStats.total_scar_touches`` /
+    ``.excavated_nodes``, both summed after :func:`dedupe_nodes_by_source`),
+    so a cross-corpus scar-density comparison divides two numbers measured
+    the same way rather than two differently-scoped ones.
+
+    Returns ``None`` when the file is unreadable, or when the corpus has
+    never actually been excavated (every node's ``scar_count`` is 0 and none
+    carries ``summary``/``why``/``churn_score`` either) — the ordinary case
+    for a ``worked/<slug>`` corpus with no local source tree to excavate
+    (F7: ``karpathy-repos``/``rsl-siege-manager`` were captured from a
+    machine this checkout does not have, so there is no git history here to
+    mine). A corpus that *was* excavated but genuinely has zero scars
+    (F7: ``worked/httpx`` — one non-fix commit) still returns a real
+    ``(0, excavated_nodes)`` rather than ``None``, since that zero is
+    measured, not missing.
+    """
+    try:
+        data = json.loads(_reference_graph_path(slug).read_text(encoding="utf-8"))
+        G = json_graph.node_link_graph(data, edges="links")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    deduped = dedupe_nodes_by_source(G)
+    excavated = sum(
+        1
+        for _source, (_node_id, d) in deduped.items()
+        if d.get("summary") or d.get("why") or d.get("scars")
+        or d.get("churn_score") is not None
+    )
+    if not excavated:
+        return None
+    touches = sum(
+        (_as_int(d.get("scar_count")) or 0) for _source, (_node_id, d) in deduped.items()
+    )
+    return (touches, excavated)
+
+
+def _reference_scar_comparison(bio: Biography) -> str:
+    """A per-corpus scar-density line, once at least one shipped reference
+    corpus has real excavation data to show (F7).
+
+    Before F7 excavated ``worked/httpx`` and ``worked/mixed-corpus``, every
+    shipped corpus's ``scar_count`` was 0 because none had ever been
+    excavated, and :func:`_comparison_html`/``to_markdown``'s own caption
+    said so plainly rather than inventing a column. This adds exactly what
+    that caption said sprawl could not yet show: each excavated corpus's own
+    scar-touches-per-file, in the same unit :func:`_scar_distribution`
+    already uses for this repo (``total_scar_touches`` / ``excavated_nodes``,
+    after :func:`dedupe_nodes_by_source`), so the two numbers are directly
+    comparable. Corpora with no local source tree to excavate
+    (``karpathy-repos``, ``rsl-siege-manager`` as of F7) are silently absent
+    from the line rather than shown as a fabricated zero.
+    """
+    parts: list[str] = []
+    for slug, label, *_rest in REFERENCE_GRAPHS:
+        live = _live_reference_scar_density(slug)
+        if live is None:
+            continue
+        touches, excavated = live
+        density = touches / max(1, excavated)
+        parts.append(f"{label} {density:.2f}/file ({touches:,} across {excavated:,} files)")
+    if not parts:
+        return ""
+    self_bit = ""
+    stats = bio.stats
+    if stats.total_scar_touches and stats.excavated_nodes:
+        self_density = stats.total_scar_touches / max(1, stats.excavated_nodes)
+        self_bit = f"{stats.name} {self_density:.2f}/file vs. "
+    return (
+        "Scar-touches-per-excavated-file, corpora that have actually been "
+        f"excavated: {self_bit}{'; '.join(parts)}."
+    )
 
 
 def _comparison_rows(
@@ -4296,21 +4649,34 @@ def _comparison_html(bio: Biography) -> str:
         for name, nodes, files, per_file, per_node, is_self in rows
     )
     scar_line = _scar_distribution(bio)
+    ref_scar_line = _reference_scar_comparison(bio)
+    # F7: some corpora now have real excavation data (worked/httpx,
+    # worked/mixed-corpus) and some still do not (no local source tree to
+    # excavate) — the caption says whichever is true rather than a blanket
+    # "never excavated" once that stops being accurate for every corpus.
+    caption_tail = (
+        "Scar density for the corpora that have actually been excavated is "
+        "given below the table, in the same units as this repo's own; a "
+        "corpus with no local source tree to mine still has none to show."
+        if ref_scar_line
+        else
+        "Those corpora were never excavated, so there is no scar column to "
+        "compare against — the scar numbers below are this repo measured "
+        "against itself."
+    )
     return (
         '<table class="compare">'
         "<caption>Graph shape against the four reference corpora shipped with "
         "sprawl — Nodes/Files show each corpus's actual scale, so a repository "
         "is never read as a peer of a toy corpus a hundred times smaller. Rows "
         "marked (synthetic benchmark) are small corpora hand-built to model a "
-        "real project's architecture, not the project itself. Those corpora "
-        "were never excavated, so there is no scar column to compare against "
-        "— the scar numbers below are this repo measured against "
-        "itself.</caption>"
+        f"real project's architecture, not the project itself. {caption_tail}</caption>"
         '<thead><tr><th>Repository</th><th class="num">Nodes</th>'
         '<th class="num">Files</th><th class="num">Nodes / file</th>'
         "<th class=\"num\">Edges / node</th></tr></thead>"
         f"<tbody>{body}</tbody></table>"
         + (f'<p class="caption">{_esc(scar_line, 400)}</p>' if scar_line else "")
+        + (f'<p class="caption">{_esc(ref_scar_line, 500)}</p>' if ref_scar_line else "")
     )
 
 
@@ -4397,13 +4763,28 @@ def _scar_sentence(stats: RepoStats) -> str:
     )
 
 
+#: A24: naming nobody by name, next to a headline "N authors" count, reads as
+#: an oversight rather than a choice unless the page says which it is. The
+#: alternative (crowning whoever has the most commits as "the creator") is
+#: not safe to do by default — most-commits is not necessarily earliest,
+#: could be a bot, could be later cleanup work, and misattributing authorship
+#: on someone else's project is a real reputational risk this sentence is
+#: cheaper than. So the policy is stated, not derived: this page counts
+#: authors and does not rank or single any one of them out.
+_AUTHOR_POLICY_SENTENCE = (
+    " This page counts authors, not credit — the busiest name in a log is "
+    "not reliably who started the project, so none is singled out here."
+)
+
+
 def _author_sentence(stats: RepoStats) -> str:
     """Why a four-month-old repository can honestly claim 199 authors.
 
     Repo-agnostic by construction: it reports two measured numbers and lets the
     gap between them do the explaining. Nothing here knows or asks which
     repository it is describing, and it does not guess *why* the tail is long —
-    it says what both readings look like and leaves the number honest.
+    it says what both readings look like and leaves the number honest. It also
+    never names a single author (see :data:`_AUTHOR_POLICY_SENTENCE`).
     """
     if stats.author_count <= 1 or not stats.commit_count:
         return ""
@@ -4413,7 +4794,7 @@ def _author_sentence(stats: RepoStats) -> str:
         "history"
     )
     if not tail:
-        return line + "."
+        return line + "." + _AUTHOR_POLICY_SENTENCE
     return (
         f"{line}, but {tail:,} of them "
         f"{'appears' if tail == 1 else 'appear'} on exactly one commit. A tail "
@@ -4421,7 +4802,7 @@ def _author_sentence(stats: RepoStats) -> str:
         "history imported, forked or squashed in from somewhere else looks "
         "like — either way, the headline number counts names in the log, not "
         "people working on this today."
-    )
+    ) + _AUTHOR_POLICY_SENTENCE
 
 
 #: Three badge words a stranger cannot decode from context. Static markup, no
@@ -4752,7 +5133,9 @@ def _precis_html(bio: Biography) -> str:
         )
     if bio.graveyard:
         kinds = Counter(entry.kind for entry in bio.graveyard)
-        detail = ", ".join(f"{count} {kind}" for kind, count in kinds.most_common(3))
+        detail = ", ".join(
+            _grave_kind_phrase(count, kind) for kind, count in kinds.most_common(3)
+        )
         bullets.append(
             f"<b>Buried:</b> {_esc(_plural(len(bio.graveyard), 'approach', 'approaches'))}"
             f" tried and gone — {_esc(detail, 120)}."
@@ -4864,7 +5247,7 @@ _SCRIPT = """<script>
   window.addEventListener("resize", onScroll, { passive: true });
   onScroll();
 
-  /* prose <-> map coupling (F3 phase 1) ------------------------------ */
+  /* ---- prose <-> map coupling ------------------------------------------ */
   /* byRegion holds the *scroll targets* and only ever contains prose, so a
      click on the map lands in the article rather than on the hero legend
      sitting six inches above it. keyRows holds the legend rows, which
@@ -5007,7 +5390,7 @@ _SCRIPT = """<script>
     svg.addEventListener("pointerleave", hide);
   }
 
-  /* copy-link on the permalink anchors (F5) -------------------------- */
+  /* ---- copy-link on the permalink anchors -------------------------------- */
   d.addEventListener("click", function (e) {
     var a = e.target.closest ? e.target.closest("a.anchor") : null;
     if (!a || !navigator.clipboard) return;
@@ -5024,7 +5407,9 @@ _SCRIPT = """<script>
 </script>"""
 
 
-def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -> str:
+def to_html(
+    bio: Biography, *, theme: str = "auto", interactive_map: str = "", og_image: str = ""
+) -> str:
     """Render the biography as one self-contained HTML document.
 
     No external resource of any kind — no CDN script, no webfont, no remote
@@ -5040,6 +5425,18 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
     ``interactive_map`` is the opt-in Sigma canvas from
     :func:`build_interactive_map`; empty (the default) keeps the artifact at
     its light weight, which is the whole point of the flag.
+
+    ``og_image`` is the opt-in ``--og-image URL`` CLI flag (F8, a carried
+    deviation from the prior publish-readiness round's A19): a self-contained
+    ``file://``-opened artifact has no URL of its own to point a social-preview
+    scraper at, so this module cannot guess one — the caller supplies an
+    already-hosted image URL once the biography itself is hosted somewhere.
+    Empty (the default) omits every ``og:image``/``twitter:image`` tag
+    entirely rather than shipping one that resolves to nothing. The CLI
+    validates the value is a plausible absolute http(s) URL
+    (``security.validate_display_url``) before it ever reaches here; this
+    function still escapes it through :func:`_esc` like every other sink,
+    trusting neither layer alone.
     """
     stats = bio.stats
     title = f"{stats.name} — a biography"
@@ -5053,7 +5450,12 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
     # sprawl jargon and it is the unit the whole map is denominated in (A24).
     stat_cells = [
         (stats.age_phrase, "age", "first commit to last commit"),
-        (f"{stats.commit_count:,}", "commits", ""),
+        (
+            f"{stats.commit_count:,}",
+            "commits",
+            "counted with git log --no-merges — a merge commit itself is not "
+            "counted, only the commits merged into it",
+        ),
         (
             f"{stats.author_count:,}",
             "authors",
@@ -5398,9 +5800,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             f"<li>{_esc_with_code(subject, 300)}</li>"
             for subject in era.sample_subjects[:MAX_ERA_SUBJECTS]
         )
-        areas = ", ".join(
-            f"{path} ({count:,})" for path, count in era.top_paths
-        )
+        areas = _format_era_areas(era.top_paths)
         provenance = _prov_chip_html(era.labelled_by)
         era_parts.append(
             f'<div class="era" id="{_esc(anchor, 90)}" data-erarow="{position}">'
@@ -5523,7 +5923,10 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             "the eras listed underneath, and hovering either one highlights the "
             "other. The small pill beside each era's title names what wrote it: an "
             "LLM backend if one labelled it, or \"date range\" if none ran, "
-            "in which case the title is only the era's dates and busiest directory.",
+            "in which case the title is only the era's dates and busiest directory. "
+            "Commit subjects below are quoted verbatim — a shift from gitmoji "
+            "shortcodes like `:sparkles:` to rendered emoji across eras is real "
+            "history, not a rendering bug.",
             era_html,
             gap_for(
                 "timeline",
@@ -5569,8 +5972,9 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         "<footer><p>"
         + _esc(
             f"Generated {bio.generated_at} by sprawl biography from "
-            f"{stats.commit_count:,} commits and a {stats.node_count:,}-node "
-            f"knowledge graph. git blame tells you who. This tells you why."
+            f"{stats.commit_count:,} commits and {_indef_article(stats.node_count)} "
+            f"{stats.node_count:,}-node knowledge graph. git blame tells you who. "
+            f"This tells you why."
         )
         + graph_link
         + (
@@ -5588,6 +5992,20 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         f"buried — a biography of {stats.name} generated by sprawl.",
         300,
     )
+    # F8: og:image/twitter:image are only ever emitted when the caller passed
+    # --og-image, because a guessed or file:// image URL is worse than no
+    # preview image at all — a scraper that fetches it and gets nothing (or
+    # nothing meaningful) is a worse failure than a plain bare-URL link card.
+    # twitter:card upgrades to "summary_large_image" only alongside a real
+    # image; a plain "summary" card needs no image to render correctly, so
+    # that stays the value when --og-image was not given.
+    twitter_card = "summary_large_image" if og_image else "summary"
+    og_image_meta = (
+        f'<meta property="og:image" content="{_esc(og_image, 2000)}">\n'
+        f'<meta name="twitter:image" content="{_esc(og_image, 2000)}">\n'
+        if og_image
+        else ""
+    )
     meta = (
         f'<meta name="description" content="{description}">\n'
         f'<meta name="generator" content="sprawl biography">\n'
@@ -5597,7 +6015,8 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         f'<meta property="og:type" content="article">\n'
         f'<meta property="og:title" content="{_esc(title, 200)}">\n'
         f'<meta property="og:description" content="{description}">\n'
-        f'<meta name="twitter:card" content="summary">\n'
+        f'{og_image_meta}'
+        f'<meta name="twitter:card" content="{twitter_card}">\n'
         f'<meta name="twitter:title" content="{_esc(title, 200)}">\n'
         f'<meta name="twitter:description" content="{description}">\n'
     )
@@ -5744,7 +6163,9 @@ def _precis_md(bio: Biography) -> list[str]:
         )
     if bio.graveyard:
         kinds = Counter(entry.kind for entry in bio.graveyard)
-        detail = ", ".join(f"{count} {kind}" for kind, count in kinds.most_common(3))
+        detail = ", ".join(
+            _grave_kind_phrase(count, kind) for kind, count in kinds.most_common(3)
+        )
         lines.append(
             f"- **Buried:** {_plural(len(bio.graveyard), 'approach', 'approaches')} "
             f"tried and gone — {_md_esc(detail, 120)}."
@@ -6094,7 +6515,9 @@ def to_markdown(bio: Biography) -> str:
     add("")
     add(
         "The commit stream cut at its own longest lulls, so each era is a stretch of "
-        "sustained work rather than a calendar quarter."
+        "sustained work rather than a calendar quarter. Commit subjects below are "
+        "quoted verbatim — a shift from gitmoji shortcodes like `:sparkles:` to "
+        "rendered emoji across eras is real history, not a rendering bug."
     )
     add("")
     _activity_md()
@@ -6108,8 +6531,8 @@ def to_markdown(bio: Biography) -> str:
             if era.blurb:
                 add(_md_esc(_prose(era.blurb)))
                 add("")
-            areas = ", ".join(
-                f"{_md_code(path, 120)} ({count:,})" for path, count in era.top_paths
+            areas = _format_era_areas(
+                era.top_paths, wrap=lambda p: _md_code(p, 120)
             )
             add(
                 f"{_plural(era.commit_count, 'commit')} · {_plural(era.author_count, 'author')}"
@@ -6137,15 +6560,25 @@ def to_markdown(bio: Biography) -> str:
     if rows:
         add("## 6. How this repo compares")
         add("")
+        ref_scar_line = _reference_scar_comparison(bio)
+        # F7: the caption reflects which corpora actually have excavation
+        # data now, rather than a blanket claim that none of them do.
+        compare_tail = (
+            "Scar density for the corpora that have actually been excavated is "
+            "given below the table, in the same units as this repository's own; "
+            "a corpus with no local source tree to mine still has none to show."
+            if ref_scar_line
+            else
+            "Those corpora were never excavated, so there is no scar column to "
+            "compare against — the scar line below is this repository measured "
+            "against itself."
+        )
         add(
             "sprawl ships four reference graphs. Nodes/Files show each corpus's "
             "actual scale, so a repository is never read as a peer of a toy corpus "
             "a hundred times smaller — this is where the numbers above sit against "
             "them. Rows marked (synthetic benchmark) are small corpora hand-built "
-            "to model a real project's architecture, not the project itself. Those "
-            "corpora were never excavated, so there is no scar column to compare "
-            "against — the scar line below is this repository measured against "
-            "itself."
+            f"to model a real project's architecture, not the project itself. {compare_tail}"
         )
         add("")
         add("| Repository | Nodes | Files | Nodes / file | Edges / node |")
@@ -6158,13 +6591,17 @@ def to_markdown(bio: Biography) -> str:
         if scar_line:
             add(f"*{_md_esc(scar_line, 400)}*")
             add("")
+        if ref_scar_line:
+            add(f"*{_md_esc(ref_scar_line, 500)}*")
+            add("")
 
     add("---")
     add("")
     add(
         f"*Generated {bio.generated_at} by `sprawl biography` from "
-        f"{stats.commit_count:,} commits and a {stats.node_count:,}-node knowledge "
-        "graph. git blame tells you who. This tells you why.*"
+        f"{stats.commit_count:,} commits and {_indef_article(stats.node_count)} "
+        f"{stats.node_count:,}-node knowledge graph. git blame tells you who. "
+        f"This tells you why.*"
     )
     add("")
     return "\n".join(lines)
@@ -6190,6 +6627,7 @@ def write_biography(
     repo_url: str | None = None,
     theme: str = "auto",
     interactive_map: bool = False,
+    og_image: str = "",
 ) -> Path:
     """Build and write one biography. Returns the path written."""
     bio = build_biography(
@@ -6218,7 +6656,7 @@ def write_biography(
             if interactive_map
             else ""
         )
-        text = to_html(bio, theme=theme, interactive_map=payload)
+        text = to_html(bio, theme=theme, interactive_map=payload, og_image=og_image)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")

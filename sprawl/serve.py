@@ -1602,14 +1602,30 @@ def _build_server(graph_path: str):
             return f"No node matching '{label}' found."
         nid, d = matches[0]
         # Sanitise every LLM-derived field before concatenation (F-010).
-        return "\n".join([
+        lines = [
             f"Node: {sanitize_label(d.get('label', nid))}",
             f"  ID: {sanitize_label(nid)}",
             f"  Source: {sanitize_label(str(d.get('source_file', '')))} {sanitize_label(str(d.get('source_location', '')))}",
             f"  Type: {sanitize_label(str(d.get('file_type', '')))}",
             f"  Community: {sanitize_label(str(d.get('community_name') or d.get('community', '')))}",
             f"  Degree: {G.degree(nid)}",
-        ])
+        ]
+        # Node-summaries RFC: surface the same bounded one-line summary
+        # `sprawl explain` shows, when the graph has one (mirrors cli.py's
+        # `explain` command so the two node-lookup surfaces stay in sync).
+        summary = d.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            generated_by = str(d.get("generated_by") or "")
+            provenance = {
+                "excavation-llm": "LLM-derived",
+                "excavation-deterministic": "deterministic",
+                "hand-doc": "hand-authored",
+                "captured": "captured from a session",
+            }.get(generated_by, "deterministic" if not generated_by else generated_by)
+            lines.append(
+                f"  Summary: {sanitize_label(summary.strip())} ({sanitize_label(provenance)})"
+            )
+        return "\n".join(lines)
 
     def _tool_get_neighbors(arguments: dict) -> str:
         label = arguments["label"].lower()

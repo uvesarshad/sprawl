@@ -25,7 +25,7 @@ Every tool schema additively gets an optional project_path property (an absolute
 
 - query_graph — BFS/DFS traversal search. Request: question (required), mode (bfs default | dfs), depth (default 3), token_budget (default 2000), context_filter (edge-relation allowlist). Response: relevant nodes/edges rendered as text context, capped at token_budget.
 - ask — answer-first retrieval. Request: question (required), verbose (append ranked node list, default false), top_k (default 8), token_budget (default 2000), synthesize (run an LLM backend for prose, default false — off by default because the MCP caller is already a model). Response: a short cited answer; the doc string calls this the preferred tool over query_graph for "how/why does X work" questions, reserving query_graph for when the raw subgraph is wanted.
-- get_node — Request: label (required, node label or ID). Response: full attributes for one node.
+- get_node — Request: label (required, node label or ID). Response: full attributes for one node, including a `Summary:` line (with its LLM-derived/deterministic/hand-authored/captured provenance) when the node carries an excavated `summary` — see docs/modules/intent-mining.md's node-summaries RFC note.
 - get_neighbors — Request: label (required), relation_filter (optional relation-type filter), token_budget (default 2000). Response: direct neighbors and their edge details.
 - get_community — Request: community_id (required, 0-indexed by size), token_budget (default 2000). Response: every node in that community.
 - god_nodes — Request: top_n (default 10). Response: the most-connected nodes (the graph's core abstractions).

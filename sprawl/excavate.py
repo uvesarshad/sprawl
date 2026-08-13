@@ -1242,6 +1242,12 @@ class EnrichmentStats:
     enriched: int = 0
     skipped: int = 0
     no_history: int = 0
+    #: Nodes that fell outside the (churn/scar-limited) candidate set above but
+    #: still picked up a ``summary`` from the unlimited backfill pass — see the
+    #: AGENT NOTE on that pass in :func:`enrich_graph`. Not folded into
+    #: ``enriched``/``considered``: those two describe the limited pass only,
+    #: which is what `--limit`'s reproducibility contract (T2.10) is about.
+    summary_only: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -1249,6 +1255,7 @@ class EnrichmentStats:
             "enriched": self.enriched,
             "skipped": self.skipped,
             "no_history": self.no_history,
+            "summary_only": self.summary_only,
         }
 
 
@@ -1518,4 +1525,38 @@ def enrich_graph(
         node.update(enrichment)
         sanitize_enrichment_fields(node)
         stats.enriched += 1
+
+    # AGENT NOTE (node-summaries RFC gap): `limit`/`smart_limit` above exist to
+    # bound the *expensive* per-node work this pass also does — one `git log`
+    # subprocess per source_file for churn/scar. `summarize_source` is not that
+    # kind of expensive: it is a single file read plus a regex/`ast` pass, with
+    # no subprocess and no network call, so gating it behind the same budget
+    # denies a cheap, git-independent signal to every node a `--limit` run
+    # didn't reach — exactly the gap the RFC's "summary is independent of git
+    # entirely" line (see enrich_node's docstring) says should not exist. Any
+    # eligible file-level node the candidate pass above skipped purely for
+    # budget reasons still gets a summary-only backfill here, unlimited. This
+    # only fires when `limit` actually truncated the candidate set — plain
+    # `smart_limit` dedup (one node per source_file, chosen for churn/scar
+    # purposes) is untouched, and so is a node that already has a summary.
+    if limit is not None:
+        limited_ids = {id(n) for n in candidates}
+        backfill = [
+            n
+            for n in nodes
+            if isinstance(n, dict)
+            and n.get("source_file")
+            and (not file_level_only or is_file_level_node(n))
+            and id(n) not in limited_ids
+            and not n.get("summary")
+            and not is_uninteresting_path(n.get("source_file"))
+        ]
+        for node in backfill:
+            summary = summarize_source(node.get("source_file"), repo_root)
+            if not summary:
+                continue
+            node["summary"] = summary
+            sanitize_enrichment_fields(node)
+            stats.summary_only += 1
+
     return stats

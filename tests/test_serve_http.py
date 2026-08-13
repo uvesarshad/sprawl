@@ -361,3 +361,29 @@ def test_cli_api_key_from_env(monkeypatch):
     monkeypatch.setattr(serve_mod, "serve_http", lambda gp, **k: captured.update(**k))
     serve_mod._main(["g.json", "--transport", "http"])
     assert captured["api_key"] == "from-env"
+
+
+# --- node-summaries RFC: get_node includes the summary field -----------------
+
+
+def test_get_node_includes_summary_with_provenance(tmp_path):
+    """`sprawl serve` / MCP node lookup should show the same `summary` field
+    `sprawl explain` does when one exists on the node."""
+    p = tmp_path / "graph.json"
+    p.write_text(json.dumps({
+        "directed": True,
+        "nodes": [
+            {"id": "a", "label": "Alpha", "community": 0,
+             "summary": "Handles the alpha workflow.",
+             "generated_by": "excavation-llm"},
+            {"id": "b", "label": "Beta", "community": 0},
+        ],
+        "edges": [],
+    }), encoding="utf-8")
+    app = serve_mod._build_http_app(str(p), json_response=True)
+    with _client(app) as client:
+        headers = _init_session(client)
+        with_summary = _call_tool(client, headers, "get_node", {"label": "Alpha"}, rid=2)
+        assert "Summary: Handles the alpha workflow. (LLM-derived)" in with_summary
+        without_summary = _call_tool(client, headers, "get_node", {"label": "Beta"}, rid=3)
+        assert "Summary:" not in without_summary

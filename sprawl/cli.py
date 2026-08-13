@@ -1611,6 +1611,24 @@ def dispatch_command(cmd: str) -> None:
         )
         print(f"  Type:      {d.get('file_type', '')}")
         print(f"  Community: {d.get('community_name') or d.get('community', '')}")
+        # Node-summaries RFC: a bounded, one-line "what is this" when the graph
+        # has one (sprawl excavate, with or without --llm). `generated_by` is
+        # only ever written by the LLM/hand-doc/captured paths (distill.py's
+        # IntentRecord.to_node_attrs); a `summary` with no `generated_by` can
+        # only have come from excavate.py's deterministic floor
+        # (GENERATED_BY_DETERMINISTIC itself is written by github_enrich, not
+        # by the summary path), so that's the honest default label rather than
+        # leaving the reader to guess.
+        _summary = d.get("summary")
+        if isinstance(_summary, str) and _summary.strip():
+            _generated_by = str(d.get("generated_by") or "")
+            _provenance = {
+                "excavation-llm": "LLM-derived",
+                "excavation-deterministic": "deterministic",
+                "hand-doc": "hand-authored",
+                "captured": "captured from a session",
+            }.get(_generated_by, "deterministic" if not _generated_by else _generated_by)
+            print(f"  Summary:   {_summary.strip()} ({_provenance})")
         # Work-memory overlay: a derived experiential hint from `sprawl reflect`,
         # merged in display-only from the .sprawl_learning.json sidecar next to
         # graph.json. No line when the node has no overlay entry.
@@ -4212,7 +4230,13 @@ def dispatch_command(cmd: str) -> None:
         print(
             f"[sprawl excavate] deterministic pass: considered {stats.considered}, "
             f"enriched {stats.enriched}, no history {stats.no_history}, "
-            f"skipped {stats.skipped}",
+            f"skipped {stats.skipped}"
+            + (
+                f", {stats.summary_only} more got a summary-only backfill "
+                "(cheap, unlimited by --limit)"
+                if stats.summary_only
+                else ""
+            ),
             file=sys.stderr,
         )
 
@@ -4672,6 +4696,7 @@ def dispatch_command(cmd: str) -> None:
         # sprawl biography [path|github-url] [--md] [--out PATH] [--limit N]
         #                    [--backend X] [--no-llm] [--no-github] [--render-only]
         #                    [--branch B] [--name NAME] [--full-extract]
+        #                    [--theme T] [--interactive-map] [--og-image URL]
         #
         # PRD M5 (T5.1/T5.2): one command from a public GitHub URL to a
         # rendered biography — clone (full history, not the depth-1 `sprawl
@@ -4698,6 +4723,7 @@ def dispatch_command(cmd: str) -> None:
         bio_theme = "auto"
         bio_interactive_map = False
         bio_repo_url: str | None = None
+        bio_og_image: str | None = None
         i = 0
         while i < len(rest):
             a = rest[i]
@@ -4739,6 +4765,10 @@ def dispatch_command(cmd: str) -> None:
                 bio_theme = rest[i + 1]; i += 2
             elif a.startswith("--theme="):
                 bio_theme = a.split("=", 1)[1]; i += 1
+            elif a == "--og-image" and i + 1 < len(rest):
+                bio_og_image = rest[i + 1]; i += 2
+            elif a.startswith("--og-image="):
+                bio_og_image = a.split("=", 1)[1]; i += 1
             elif a == "--branch" and i + 1 < len(rest):
                 bio_branch = rest[i + 1]; i += 2
             elif a == "--name" and i + 1 < len(rest):
@@ -4767,6 +4797,10 @@ def dispatch_command(cmd: str) -> None:
                 print("                  follows the reader's system preference, dark when unset)", file=sys.stderr)
                 print("  --interactive-map  swap the static region map for a live Sigma.js", file=sys.stderr)
                 print("                  canvas. Adds ~262 KB of inlined JS; still zero network.", file=sys.stderr)
+                print("  --og-image URL  social-preview image (og:image/twitter:image) for the", file=sys.stderr)
+                print("                  HTML output. Opt-in: a file://-opened artifact has no URL", file=sys.stderr)
+                print("                  of its own to point at, so this is never guessed. Must be", file=sys.stderr)
+                print("                  an absolute http(s) URL to an already-hosted image.", file=sys.stderr)
                 print("  --branch B      branch to clone (github-url only)", file=sys.stderr)
                 print("  --name NAME     display name in the biography (default: directory name)", file=sys.stderr)
                 sys.exit(0)
@@ -4779,6 +4813,13 @@ def dispatch_command(cmd: str) -> None:
         if bio_theme not in ("auto", "light", "dark"):
             print("error: --theme must be one of light|dark|auto", file=sys.stderr)
             sys.exit(2)
+        if bio_og_image is not None:
+            from sprawl.security import validate_display_url
+            try:
+                bio_og_image = validate_display_url(bio_og_image)
+            except ValueError as exc:
+                print(f"error: --og-image: {exc}", file=sys.stderr)
+                sys.exit(2)
 
         # A GitHub URL (or bare owner/repo) clones; anything else is a path.
         looks_remote = bool(
@@ -4912,6 +4953,7 @@ def dispatch_command(cmd: str) -> None:
             repo_url=bio_repo_url,
             theme=bio_theme,
             interactive_map=bio_interactive_map,
+            og_image=bio_og_image or "",
         )
         print(f"Biography written: {written}")
         if not md:

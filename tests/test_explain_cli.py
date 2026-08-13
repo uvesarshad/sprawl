@@ -82,6 +82,59 @@ def test_explain_source_file_path_prefers_file_level_node(monkeypatch, tmp_path,
     assert "Node: GET()" not in out
 
 
+# --- node-summaries RFC: Summary line ------------------------------------------
+
+def test_explain_shows_summary_with_deterministic_provenance_when_no_generated_by(
+    monkeypatch, tmp_path, capsys
+):
+    """A `summary` with no `generated_by` can only have come from excavate.py's
+    deterministic floor (the LLM/hand-doc/captured paths always set
+    `generated_by` — see distill.IntentRecord.to_node_attrs), so `explain`
+    labels it "deterministic" rather than leaving the reader to guess."""
+    graph_data = {
+        "directed": False, "multigraph": False, "graph": {},
+        "nodes": [
+            {"id": "validate", "label": "validateSanitySession()",
+             "source_file": "server/sanity-validate-session.ts", "community": 0,
+             "summary": "Validates a Sanity session token before use."},
+        ],
+        "links": [],
+    }
+    p = tmp_path / "graph.json"
+    p.write_text(json.dumps(graph_data))
+    out = _run(monkeypatch, p, "validateSanitySession", capsys)
+    assert (
+        "Summary:   Validates a Sanity session token before use. (deterministic)"
+        in out
+    )
+
+
+def test_explain_shows_summary_with_llm_provenance(monkeypatch, tmp_path, capsys):
+    graph_data = {
+        "directed": False, "multigraph": False, "graph": {},
+        "nodes": [
+            {"id": "validate", "label": "validateSanitySession()",
+             "source_file": "server/sanity-validate-session.ts", "community": 0,
+             "summary": "Validates a Sanity session token before use.",
+             "generated_by": "excavation-llm"},
+        ],
+        "links": [],
+    }
+    p = tmp_path / "graph.json"
+    p.write_text(json.dumps(graph_data))
+    out = _run(monkeypatch, p, "validateSanitySession", capsys)
+    assert (
+        "Summary:   Validates a Sanity session token before use. (LLM-derived)"
+        in out
+    )
+
+
+def test_explain_no_summary_line_when_absent(monkeypatch, tmp_path, capsys):
+    p = _write_graph(tmp_path)
+    out = _run(monkeypatch, p, "validateSanitySession", capsys)
+    assert "Summary:" not in out
+
+
 # --- work-memory overlay Lesson line ------------------------------------------
 
 def _write_sidecar(tmp_path, nodes):
