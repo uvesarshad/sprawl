@@ -406,6 +406,11 @@ class GraveEntry:
     detail: str = ""
     citation: Citation = field(default_factory=Citation)
     subject: str = ""
+    #: True only for an "abandoned" entry whose file is still tracked in the
+    #: current tree — an approach inside it died, the file did not (A2). Every
+    #: "deleted" entry is, by construction, absent from `present` already, so
+    #: this only ever needs to be set for the scar-narrated "abandoned" kind.
+    still_present: bool = False
 
 
 @dataclass
@@ -423,6 +428,11 @@ class LoadBearing:
     scar_count: int = 0
     stories: list[ScarStory] = field(default_factory=list)
     runners_up: list[tuple[str, float]] = field(default_factory=list)
+    #: Set only when this winner is a test file and a production file scored
+    #: comparably (or higher) on churn x centrality alone but lost only for
+    #: lacking gotchas (A7) — never used to change the winner, only to caveat
+    #: it. Empty string means nothing worth flagging.
+    test_skew_note: str = ""
 
 
 @dataclass
@@ -454,7 +464,26 @@ class RepoStats:
     #: number as ``total_scars`` (which counts commits) and the page must never
     #: present them as if they were — see the hero sub-line in :func:`to_html`.
     nodes_with_scars: int = 0
+    #: Distinct commits whose message reads like a fix, a revert or a
+    #: regression — the number every "scar commits" label on the page must
+    #: use. Computed as ``sum(activity.scars)`` in :func:`build_biography`
+    #: (:func:`build_activity` already walks the deduplicated commit list once
+    #: and counts a commit exactly once, however many files it touched), so
+    #: this can never disagree with the activity chart's own legend. It used
+    #: to be a per-node sum of ``scar_count`` instead — a commit touching 5
+    #: excavated files counted 5× — which is why the hero/rail/précis once
+    #: said "1,672 scar commits" while the chart legend beside them said 628
+    #: for the same repository. That per-file semantics still exists and is
+    #: still useful for a density calculation; it lives in
+    #: ``total_scar_touches`` below and must never be labelled "scar commits".
     total_scars: int = 0
+    #: Per-file sum of the excavation's ``scar_count`` — a commit that scarred
+    #: 5 files counts 5 times here. This is *not* a commit count (see
+    #: ``total_scars`` for that) and nothing on the page may call it "scar
+    #: commits"; it exists only to feed :func:`_scar_distribution`'s per-file
+    #: density calculation, where the per-file semantics is what the sentence
+    #: actually wants.
+    total_scar_touches: int = 0
     tracked_files: int = 0
     #: Authors who appear on exactly one commit. ``author_count`` on its own is
     #: the most misleading number the hero prints — "199 authors" on a
@@ -549,6 +578,19 @@ class Biography:
     #: Empty means every citation renders as today's plain text — see
     #: :func:`normalise_remote` for why this is an allowlist and not a passthrough.
     repo_url: str = ""
+    #: Set only when :attr:`repo_url` came from a non-``origin`` fallback
+    #: remote (see :class:`RemoteResolution`) — the full shas that remote
+    #: actually has, per :func:`reachable_shas`. ``None`` means no gating is
+    #: needed (``origin``, or no ``repo_url`` at all): every commit is
+    #: reachable there by definition. When set, a citation whose sha is not in
+    #: this set renders unlinked (the fallback remote is a different repo, and
+    #: fork-local history is a guaranteed 404 on it) — see :func:`_commit_url`.
+    repo_url_reachable: frozenset[str] | None = None
+    #: Set only when "the most scarred" is entirely test files while a
+    #: production file with comparable churn was excluded purely for lacking
+    #: a narrative (A7) — see :func:`_scarred_test_skew_note`. Empty means
+    #: nothing worth flagging.
+    scarred_test_skew_note: str = ""
 
 
 # --------------------------------------------------------------------------
@@ -629,6 +671,23 @@ def _is_metadata_path(path: str) -> bool:
     """Repo bookkeeping (ignore files, manifests, licences) rather than code."""
     base = path.rsplit("/", 1)[-1]
     return base in _METADATA_PATHS or path in _METADATA_PATHS
+
+
+#: Test-suite paths, in any of the shapes this tool's own supported languages
+#: use: a ``tests/``/``__tests__/``/``spec/`` directory, or a ``test_x.py`` /
+#: ``x_test.go`` / ``x.test.js`` / ``x.spec.ts`` filename. Used only to *caveat*
+#: a test-file-dominated "most scarred"/"load-bearing" result (A7) — never to
+#: filter or re-rank either section, and never to change what qualifies for
+#: :func:`rank_scarred` or :func:`find_load_bearing`.
+_TEST_DIR_RE = re.compile(r"(^|/)(tests?|__tests__|spec|specs)/")
+_TEST_FILE_RE = re.compile(r"(^|/)test_[^/]+\.\w+$|_test\.\w+$|\.test\.\w+$|\.spec\.\w+$")
+
+
+def _is_test_path(path: str) -> bool:
+    """Best-effort "is this a test file, not production code" guess."""
+    if not path:
+        return False
+    return bool(_TEST_DIR_RE.search(path) or _TEST_FILE_RE.search(path))
 
 
 def _display_label(data: dict, source_file: str) -> str:
@@ -823,8 +882,29 @@ def normalise_remote(url: object) -> str:
     return f"https://{host}/{owner}/{repo}"
 
 
-def detect_repo_url(repo_root: str | Path) -> str:
-    """A forge URL for this checkout, or ``""`` when there isn't a usable one.
+@dataclass(frozen=True)
+class RemoteResolution:
+    """Which remote (if any) supplied a citation-linking URL, and how.
+
+    ``name`` is the git remote name that actually resolved (``"origin"``, or a
+    fallback like ``"upstream"``); empty when nothing resolved. ``is_fallback``
+    is true exactly when ``name`` is not ``"origin"``. Every commit in local
+    history is, by definition, reachable from a repo's own ``origin`` — the
+    common case, and any clone made by ``sprawl biography <url>`` — so nothing
+    downstream needs to check ancestry there. When a *fallback* remote
+    resolved, that is not true: a fork's local history (everything made after
+    the fork point) is generally absent from the fallback remote, so callers
+    must verify a sha is actually reachable from ``name`` before linking to it
+    — see :func:`reachable_shas`.
+    """
+
+    url: str = ""
+    name: str = ""
+    is_fallback: bool = False
+
+
+def detect_repo_remote(repo_root: str | Path) -> RemoteResolution:
+    """A forge URL for this checkout, or an empty :class:`RemoteResolution`.
 
     ``origin`` first, then any other remote in git's own order. The fallback is
     not pedantry: a fork checked out for development often has ``origin``
@@ -848,8 +928,58 @@ def detect_repo_url(repo_root: str | Path) -> str:
             continue
         url = normalise_remote(result.stdout.strip().splitlines()[0])
         if url:
-            return url
-    return ""
+            return RemoteResolution(url=url, name=name, is_fallback=name != "origin")
+    return RemoteResolution()
+
+
+def detect_repo_url(repo_root: str | Path) -> str:
+    """The URL half of :func:`detect_repo_remote` — kept for callers that only
+    care about the link target, not which remote supplied it."""
+    return detect_repo_remote(repo_root).url
+
+
+def reachable_shas(repo_root: str | Path, remote: str) -> frozenset[str]:
+    """Every commit sha known locally to be on ``remote``, from local refs alone.
+
+    ``git remote show <name>`` would answer "what is ``remote``'s default
+    branch", but it is a network call and this project is offline-by-default.
+    Instead: ``git for-each-ref`` lists whatever remote-tracking branches a
+    normal clone/fetch already left behind for ``remote`` (sidestepping the
+    need to know which one is "default"), and ``git rev-list`` walks all of
+    them at once — "an ancestor of any of them" is the reachability test a
+    single citation check needs. Returns an empty set (never an error) when
+    the remote has no locally-known branches, which correctly makes every sha
+    render unlinked rather than guessing.
+    """
+    root = Path(repo_root)
+    if not remote or not re.fullmatch(r"[A-Za-z0-9._-]+", remote):
+        return frozenset()
+    refs_result = _run_git(
+        ["for-each-ref", "--format=%(refname)", f"refs/remotes/{remote}/"],
+        root,
+        max_bytes=65536,
+    )
+    if not refs_result.ok:
+        return frozenset()
+    refs = [line.strip() for line in refs_result.stdout.splitlines() if line.strip()]
+    if not refs:
+        return frozenset()
+    result = _run_git(["rev-list", *refs, "--"], root, max_bytes=HISTORY_MAX_BYTES)
+    if not result.ok:
+        return frozenset()
+    return frozenset(line.strip() for line in result.stdout.splitlines() if line.strip())
+
+
+def _sha_reachable(sha: str, reachable: frozenset[str]) -> bool:
+    """Membership test tolerant of a shortened sha (:func:`reachable_shas`
+    always stores full 40-char hashes; every citation this module builds
+    itself does too, but excavated data crossing from ``graph.json`` is not
+    guaranteed to)."""
+    if not sha:
+        return False
+    if len(sha) == 40:
+        return sha in reachable
+    return any(full.startswith(sha) for full in reachable)
 
 
 def _forge_paths(repo_url: str) -> tuple[str, str | None]:
@@ -936,41 +1066,210 @@ def tracked_files(repo_root: str | Path) -> set[str]:
     return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
 
-def first_touch_index(commits: list[Commit]) -> dict[str, Commit]:
+def rename_chains(repo_root: str | Path) -> dict[str, str]:
+    """``{new_path: old_path}`` for every git-detected rename in the whole history.
+
+    A third narrow pass, the same tradeoff :func:`deleted_paths` already
+    documents: the whole-history walk in :func:`read_history` uses
+    ``--name-only`` with no rename detection, because turning that on for
+    every commit would double the size of a read every other section of this
+    module also pays for. This asks git for renames alone
+    (``--diff-filter=R -M --name-status``), once, for a signal only
+    :func:`first_touch_index` uses (A8) — one extra git process for the whole
+    repo, not one per file.
+
+    ``-M`` is git's default rename-similarity threshold (50%). A rename below
+    that threshold, or one bundled with a near-total rewrite in the same
+    commit, is not something git's own heuristic calls a rename, so it will
+    not appear here — the renamed path's age will still reflect its latest
+    name rather than its true origin in that case. Narrower than the
+    no-rename-detection gap this closes, but not zero; a repo-agnostic tool
+    inherits git's own detection limits rather than a per-path ``--follow``
+    walk's exactness.
+    """
+    result = _run_git(
+        [
+            "log",
+            "--no-merges",
+            "--diff-filter=R",
+            "-M",
+            f"--format={_HISTORY_FORMAT}",
+            "--name-status",
+        ],
+        Path(repo_root),
+        max_bytes=HISTORY_MAX_BYTES,
+        timeout=HISTORY_TIMEOUT_SECONDS,
+    )
+    if not result.ok or not result.stdout:
+        return {}
+    chains: dict[str, str] = {}
+    for chunk in result.stdout.split(_REC):
+        if not chunk.strip():
+            continue
+        fields = chunk.split(_FLD)
+        if len(fields) < 5:
+            continue
+        tail = fields[5] if len(fields) > 5 else ""
+        for line in tail.splitlines():
+            line = line.strip()
+            if not line.startswith("R"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            old_path, new_path = parts[1].strip(), parts[2].strip()
+            if old_path and new_path:
+                # A path renamed more than once across its life: keep the
+                # *earliest* predecessor seen (oldest-first commit order),
+                # since a later rename of the same new_path would otherwise
+                # clobber an already-correct chain link.
+                chains.setdefault(new_path, old_path)
+    return chains
+
+
+def _follow_rename(path: str, chains: dict[str, str], *, max_hops: int = 50) -> str:
+    """Walk a rename chain back to the oldest name git can trace for ``path``.
+
+    A bounded hop count guards against a pathological cycle (git allows
+    A -> B -> A across separate, unrelated commits) looping forever.
+    """
+    seen = {path}
+    for _ in range(max_hops):
+        prior = chains.get(path)
+        if not prior or prior in seen:
+            break
+        path = prior
+        seen.add(path)
+    return path
+
+
+def _forward_rename_map(chains: dict[str, str]) -> dict[str, str]:
+    """Invert :func:`rename_chains`' ``{new: old}`` into ``{old: new}``.
+
+    Used to walk a historical path *forward* to whatever name it holds today,
+    the opposite direction from :func:`_follow_rename`. If the same
+    predecessor was ever recorded for two different successors (git allows
+    it across unrelated commits), the later successor wins, since
+    :func:`rename_chains` builds ``chains`` in oldest-first commit order and
+    a later rename supersedes an earlier one for the same starting path.
+    """
+    forward: dict[str, str] = {}
+    for new_path, old_path in chains.items():
+        forward[old_path] = new_path
+    return forward
+
+
+def _follow_rename_forward(
+    path: str, forward: dict[str, str], *, max_hops: int = 50
+) -> str:
+    """Walk ``path`` forward through renames to its current name, if any.
+
+    Mirrors :func:`_follow_rename`'s cycle guard but walks the opposite
+    direction — from a path git once knew to whatever it is called today.
+    """
+    seen = {path}
+    for _ in range(max_hops):
+        nxt = forward.get(path)
+        if not nxt or nxt in seen:
+            break
+        path = nxt
+        seen.add(path)
+    return path
+
+
+def first_touch_index(
+    commits: list[Commit], chains: dict[str, str] | None = None
+) -> dict[str, Commit]:
     """``{path: earliest commit that touched it}``.
 
     "Earliest commit touching this path" rather than "the commit that created
-    this content": git renames land as a touch on the new path, so a file moved
-    in 2025 dates from the move. Saying so in the rendered copy is honest and
-    cheap; chasing ``--follow`` per path would be one git process per file.
+    this content": without ``chains``, a git rename lands as a touch on the
+    new path, so a file moved in 2025 dates from the move.
+
+    ``chains`` — :func:`rename_chains`'s ``{new_path: old_path}`` map, built
+    once for the whole repo — closes that gap: a path is walked back through
+    its rename ancestry (:func:`_follow_rename`) before its first commit is
+    looked up, so a renamed file's age reflects when it was created, not when
+    it last acquired its current name. Passing ``None`` (the default) keeps
+    the plain, cheaper behaviour this function always had; either way this
+    stays one dict-walk over an already-built index, not a git process per
+    path — see :func:`rename_chains` for the one tradeoff that remains
+    (a rename below git's own similarity threshold is invisible to it too).
     """
     index: dict[str, Commit] = {}
     for commit in commits:  # oldest first
         for path in commit.paths:
             index.setdefault(path, commit)
-    return index
+    if not chains:
+        return index
+    resolved: dict[str, Commit] = {}
+    for path, commit in index.items():
+        origin = _follow_rename(path, chains)
+        origin_commit = index.get(origin)
+        if (
+            origin_commit is not None
+            and origin_commit.when is not None
+            and (commit.when is None or origin_commit.when <= commit.when)
+        ):
+            resolved[path] = origin_commit
+        else:
+            resolved[path] = commit
+    return resolved
 
 
-def path_commit_counts(commits: list[Commit]) -> Counter:
+def path_commit_counts(
+    commits: list[Commit], chains: dict[str, str] | None = None
+) -> Counter:
+    """``{path: how many commits touched it}``.
+
+    Without ``chains`` this counts commits under the exact path given, which
+    understates a renamed file badly: a bulk ``git mv`` (this repo's own
+    ``graphify`` -> ``sprawl`` rename is one) leaves the file's *current*
+    name credited with only the commits since the move, however much history
+    it carried under its old name. ``chains`` — :func:`rename_chains`'
+    ``{new: old}`` map, the same one :func:`first_touch_index` takes — rolls
+    every historical path's touches forward onto whatever name it holds
+    today, so a path's touch count and its :func:`first_touch_index` date
+    describe the same lineage rather than one being rename-aware and the
+    other not.
+    """
     counts: Counter = Counter()
     for commit in commits:
         counts.update(set(commit.paths))
-    return counts
+    if not chains:
+        return counts
+    forward = _forward_rename_map(chains)
+    merged: Counter = Counter()
+    for path, n in counts.items():
+        merged[_follow_rename_forward(path, forward)] += n
+    return merged
 
 
 def deleted_paths(repo_root: str | Path) -> list[tuple[str, Commit]]:
-    """Paths git recorded a deletion for, newest deletion first.
+    """Paths git recorded a *true* deletion for (rename-aware), newest first.
 
     A second, narrow ``git log --diff-filter=D``: the whole-history pass above
     cannot distinguish a delete from a touch (``--name-only`` prints both), and
     adding ``--name-status`` to it would double its size for a signal only the
     graveyard uses.
+
+    ``-M`` matters here beyond cosmetics (A2): without it, git treats every
+    rename as a delete-of-old-path plus add-of-new-path, so a bulk ``git mv``
+    (this repo's own graphify -> sprawl rename is one) fills this list with
+    paths whose content is still in the tree under a new name. With rename
+    detection on, git reports those as ``R``, not ``D``, and they never reach
+    this function at all — verified on this repo's own rename commit: 368
+    paths under ``--no-renames --diff-filter=D`` versus 219 under
+    ``-M --diff-filter=D``, the difference being exactly the renamed-not-dead
+    files. The same ``-M`` threshold caveat as :func:`rename_chains` applies:
+    a rename git's heuristic misses still looks like a delete here.
     """
     result = _run_git(
         [
             "log",
             "--no-merges",
             "--diff-filter=D",
+            "-M",
             f"--format={_HISTORY_FORMAT}",
             "--name-only",
         ],
@@ -1177,6 +1476,59 @@ def rank_scarred(G: nx.Graph, *, limit: int = MAX_SCARRED_NODES) -> list[Scarred
     return selected
 
 
+def _best_non_test_churn(G: nx.Graph, exclude: set[str]) -> tuple[str, float] | None:
+    """Highest ``churn_score`` among production files not already in ``exclude``.
+
+    A comparison signal only (A7): used to decide whether a test-dominated
+    "most scarred"/"load-bearing" result is worth caveating, never to filter
+    or re-rank either section.
+    """
+    best: tuple[str, float] | None = None
+    for source, (_nid, data) in dedupe_nodes_by_source(G).items():
+        if source in exclude:
+            continue
+        if _is_test_path(source) or _is_noise_path(source) or _is_metadata_path(source):
+            continue
+        churn = _as_float(data.get("churn_score"))
+        if churn is None:
+            continue
+        if best is None or churn > best[1]:
+            best = (source, churn)
+    return best
+
+
+def _scarred_test_skew_note(G: nx.Graph, ranked: list[ScarredNode]) -> str:
+    """A7: say so when "the most scarred" is entirely test files.
+
+    :func:`rank_scarred` selects by narrative presence, not by file kind — so
+    on a repo whose excavation only wrote narratives for test files (this
+    repo's own state at one point: 37 of 39 excavated-with-scars nodes were
+    ``tests/*.py``), the section becomes all-tests with nothing on the page
+    explaining why, and a reader can walk away thinking test suites are the
+    riskiest code in the repository. This never touches ``ranked`` — it only
+    decides whether a caveat sentence is worth printing next to it, and only
+    fires when *every* entry is a test file (a mixed list already shows
+    production code is represented, so it needs no caveat).
+    """
+    if not ranked or any(not _is_test_path(n.source_file) for n in ranked):
+        return ""
+    exclude = {n.source_file for n in ranked}
+    best = _best_non_test_churn(G, exclude)
+    if not best:
+        return ""
+    source, churn = best
+    lowest = min((n.churn_score or 0.0) for n in ranked)
+    if churn < lowest:
+        return ""
+    return (
+        f"Every file below is a test file — not because production code has "
+        f"been trouble-free, but because this repo's excavation only wrote "
+        f"incident narratives for test files. {source} has a churn score of "
+        f"{churn:.2f} (as high as, or higher than, every entry below) but "
+        "carries no narrative yet, so it cannot appear in this list."
+    )
+
+
 def find_load_bearing(G: nx.Graph) -> tuple[LoadBearing | None, str]:
     """The single node scoring highest on churn x centrality x gotcha-count.
 
@@ -1256,6 +1608,33 @@ def find_load_bearing(G: nx.Graph) -> tuple[LoadBearing | None, str]:
     scored.sort(key=lambda item: (-item[0], item[1]))
     winner = scored[0][2]
     winner.runners_up = [(entry.source_file, score) for score, _s, entry in scored[1:5]]
+
+    # A7: a test file can win this purely because, on this repo, only test
+    # nodes carry any gotchas — and the formula multiplies by (1 + gotchas).
+    # When a production file has a comparable-or-higher churn x centrality
+    # reading (the two factors every candidate shares) but lost only for
+    # lacking a documented gotcha, say so rather than let the page imply test
+    # suites are this codebase's riskiest files. This never changes `winner`.
+    if _is_test_path(winner.source_file):
+        winner_base = winner.churn_score * winner.centrality
+        best_prod_source = ""
+        best_prod_base = -1.0
+        for _score, source, entry in scored:
+            if _is_test_path(source):
+                continue
+            base = entry.churn_score * entry.centrality
+            if base > best_prod_base:
+                best_prod_base = base
+                best_prod_source = source
+        if best_prod_source and best_prod_base >= winner_base:
+            winner.test_skew_note = (
+                f"{winner.source_file} is a test file, not production code. "
+                f"{best_prod_source} scores as high or higher on churn x "
+                f"centrality alone ({best_prod_base:.2f} vs {winner_base:.2f} "
+                "here), and lost this slot only because it has no documented "
+                "gotchas — the excavation in this repo has only recorded "
+                "gotchas on tests."
+            )
     return winner, ""
 
 
@@ -1349,7 +1728,13 @@ def build_graveyard(
        practice and the reason the graveyard is worth having: a scar reading
        "forcing the query graph to be directed was tried and reverted because
        it silently broke caller discovery" *is* a headstone, and it already
-       carries a verified citation. Matched on :data:`_ABANDONED_WORDS`.
+       carries a verified citation. Matched on :data:`_ABANDONED_WORDS`. The
+       *file* this scar is attached to is very often still in the tree — an
+       approach inside it died, not the file — so each entry here records
+       ``still_present`` (whether ``source`` is in ``present``) and the
+       renderer says so explicitly rather than letting a "headstone" for a
+       file that ``git cat-file -e HEAD:<path>`` still finds imply the file
+       itself is gone (A2).
     3. **Revert commits** — git's own ``Revert "..."``/``This reverts commit``,
        the same two signals ``excavate.is_scar_commit``'s revert rule uses.
     4. **Deleted files that had a life** — a path with a recorded deletion, no
@@ -1357,6 +1742,8 @@ def build_graveyard(
        what separates "a real module was removed" from "a scratch file was
        cleaned up", and the list is ranked by how much history the path had
        accumulated before it went, so the biggest losses come first.
+       ``deletions`` (from :func:`deleted_paths`) is rename-aware, so a
+       ``git mv`` never lands here as a false death.
     """
     entries: list[GraveEntry] = []
     seen_shas: set[str] = set()
@@ -1398,7 +1785,13 @@ def build_graveyard(
             abandoned.append(
                 (
                     _story_interest(desc),
-                    GraveEntry(kind="abandoned", title=source, detail=desc, citation=citation),
+                    GraveEntry(
+                        kind="abandoned",
+                        title=source,
+                        detail=desc,
+                        citation=citation,
+                        still_present=source in present,
+                    ),
                 )
             )
     abandoned.sort(key=lambda item: (-item[0], item[1].title))
@@ -1453,6 +1846,14 @@ def build_graveyard(
         if len(paths) > 3:
             shown += f" (+{len(paths) - 3} more)"
         plural = "s" if len(paths) != 1 else ""
+        # `life` sums each path's own independent `counts.get(path, 0)` — a
+        # total of commit-touches across the group, not any measure of
+        # *shared* history between the files. The old wording ("N commits of
+        # history between them") read as the group's collective lifespan;
+        # ten files that each individually lived one or two commits before a
+        # single bulk rename produced "10 files, 20 commits of history
+        # between them", which overstates what the number actually is (A2).
+        touches = "commit touch" if life == 1 else "commit touches"
         buried.append(
             (
                 life,
@@ -1460,8 +1861,9 @@ def build_graveyard(
                     kind="deleted",
                     title=shown,
                     detail=(
-                        f"{len(paths)} file{plural}, {life} commits of history between "
-                        f"them, then removed: {_clean(commit.subject, 200)}"
+                        f"{len(paths)} file{plural} removed together, "
+                        f"{life:,} {touches} between them in total (summed per "
+                        f"file, not shared history): {_clean(commit.subject, 200)}"
                     ),
                     citation=Citation(sha=commit.sha, date=commit.date),
                     subject=commit.subject,
@@ -2173,8 +2575,15 @@ def build_biography(
         print(f"[biography] reading git history of {root}...")
     commits = read_history(root)
     present = tracked_files(root)
-    first_touch = first_touch_index(commits)
-    counts = path_commit_counts(commits)
+    # Rename-aware (A8): a bulk `git mv` no longer hides a module's true age
+    # (first_touch_index) or understates its lifetime activity
+    # (path_commit_counts) behind the date/count it has only accrued under
+    # its current name — see rename_chains. Computed once and shared so a
+    # path's age and its touch count are never reasoning about two different
+    # lineages.
+    chains = rename_chains(root)
+    first_touch = first_touch_index(commits, chains)
+    counts = path_commit_counts(commits, chains)
 
     name = repo_name or root.name or "this repository"
     stats = RepoStats(
@@ -2205,20 +2614,45 @@ def build_biography(
         or data.get("churn_score") is not None
     )
     stats.nodes_with_scars = sum(1 for _s, (_n, d) in deduped.items() if d.get("scars"))
-    stats.total_scars = sum(
+    # Per-file sum, kept only for `_scar_distribution`'s density calc — see
+    # `RepoStats.total_scar_touches`. `stats.total_scars` (the number every
+    # "scar commits" label uses) is set below from `bio.activity`, once that
+    # has walked the deduplicated commit list and counted each commit once.
+    stats.total_scar_touches = sum(
         (_as_int(d.get("scar_count")) or 0) for _s, (_n, d) in deduped.items()
     )
 
+    # An explicit argument wins (the CLI knows the URL it cloned from, and it
+    # names the remote `sprawl biography <url>` itself created — always
+    # `origin`); otherwise ask git, which also reports whether the resolved
+    # remote was `origin` or a fallback. Either way the URL crosses
+    # `normalise_remote`, so a hostile `origin` cannot reach an href — see
+    # that function.
+    resolution = (
+        RemoteResolution(url=normalise_remote(repo_url), name="origin")
+        if repo_url
+        else detect_repo_remote(root)
+    )
     bio = Biography(
         stats=stats,
         generated_at=reference.strftime("%Y-%m-%d"),
         excavated=stats.excavated_nodes > 0,
-        # An explicit argument wins (the CLI knows the URL it cloned from);
-        # otherwise ask git. Either way it crosses `normalise_remote`, so a
-        # hostile `origin` cannot reach an href — see that function.
-        repo_url=normalise_remote(repo_url) if repo_url else detect_repo_url(root),
+        repo_url=resolution.url,
+        # Only a fallback remote (never `origin`) needs per-commit gating —
+        # see RemoteResolution and reachable_shas.
+        repo_url_reachable=(
+            reachable_shas(root, resolution.name)
+            if resolution.url and resolution.is_fallback
+            else None
+        ),
     )
     bio.activity = build_activity(commits)
+    # The single source of truth for "scar commits" anywhere on the page:
+    # `build_activity` already walked the deduplicated commit list once and
+    # counted a commit exactly once, however many files it touched, so this
+    # can never disagree with the chart's own legend/aria-label, which read
+    # the same `bio.activity.scars` array directly.
+    stats.total_scars = sum(bio.activity.scars)
 
     if not commits:
         bio.gaps["history"] = (
@@ -2247,6 +2681,7 @@ def build_biography(
         )
 
     bio.scarred = rank_scarred(G)
+    bio.scarred_test_skew_note = _scarred_test_skew_note(G, bio.scarred)
     if not bio.scarred:
         bio.gaps["scarred"] = (
             "no node carries an incident narrative yet. Scars come from the "
@@ -2776,8 +3211,22 @@ def _path_html(label: str, source_file: str) -> str:
     return f'<span class="path">{_esc(source_file, 300)}</span>'
 
 
-def _commit_url(repo_url: str, sha: str) -> str:
+def _commit_url(
+    repo_url: str, sha: str, reachable: frozenset[str] | None = None
+) -> str:
+    """A commit URL, or ``""`` when it would be a guaranteed 404.
+
+    ``reachable``, when not ``None`` (i.e. ``repo_url`` came from a fallback
+    remote — see :class:`RemoteResolution`), gates the link on the sha
+    actually being present on that remote. A fork's local-only history is not
+    on its fallback remote at all — a different repository, not a mirror — so
+    linking unconditionally there reproduces exactly the dead-link bug this
+    gate exists to close. ``None`` (the ``origin`` case, or no URL) means no
+    gating: every local commit is reachable from a repo's own origin.
+    """
     if not repo_url or not sha or not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+        return ""
+    if reachable is not None and not _sha_reachable(sha, reachable):
         return ""
     return f"{repo_url}{_forge_paths(repo_url)[0]}{sha}"
 
@@ -2809,13 +3258,26 @@ def _link(url: str, text: str) -> str:
     )
 
 
-def _cite_html(citation: Citation, confidence: str = "", repo_url: str = "") -> str:
+def _cite_html(
+    citation: Citation,
+    confidence: str = "",
+    repo_url: str = "",
+    reachable: frozenset[str] | None = None,
+) -> str:
     bits = []
     if citation.pr:
+        # Not gated by `reachable`: that set is built from commit ancestry
+        # (`git rev-list`), which has no notion of a PR number, and a fork's
+        # PR numbering is its own — a fallback remote's PR #N is a different
+        # PR (or nothing) more often than it is a 404 specifically, so there
+        # is no local check to make here the way there is for a sha.
         bits.append(_link(_pr_url(repo_url, citation.pr), f"PR #{_esc(citation.pr, 12)}"))
     if citation.sha:
         bits.append(
-            _link(_commit_url(repo_url, citation.sha), _esc(citation.sha[:9], 12))
+            _link(
+                _commit_url(repo_url, citation.sha, reachable),
+                _esc(citation.sha[:9], 12),
+            )
         )
     if citation.date:
         bits.append(_esc(_short_date(citation.date), 20))
@@ -2832,16 +3294,19 @@ def _cite_html(citation: Citation, confidence: str = "", repo_url: str = "") -> 
     return '<span class="cite">' + " · ".join(bits) + "</span>"
 
 
-def _story_li(story: ScarStory, repo_url: str) -> str:
+def _story_li(
+    story: ScarStory, repo_url: str, reachable: frozenset[str] | None = None
+) -> str:
     return (
         f"<li>{_esc(_prose(story.desc))}"
-        f"{_cite_html(story.citation, story.confidence, repo_url)}</li>"
+        f"{_cite_html(story.citation, story.confidence, repo_url, reachable)}</li>"
     )
 
 
 def _stories_html(
     stories: list[ScarStory],
     repo_url: str = "",
+    reachable: frozenset[str] | None = None,
     *,
     visible: int = MAX_STORIES_PER_NODE,
     noun: str = "incident",
@@ -2854,11 +3319,11 @@ def _stories_html(
     """
     if not stories:
         return ""
-    head = "".join(_story_li(s, repo_url) for s in stories[:visible])
+    head = "".join(_story_li(s, repo_url, reachable) for s in stories[:visible])
     out = f'<ul class="stories">{head}</ul>'
     rest = stories[visible:]
     if rest:
-        tail = "".join(_story_li(s, repo_url) for s in rest)
+        tail = "".join(_story_li(s, repo_url, reachable) for s in rest)
         out += (
             f'<details class="more"><summary>{len(rest)} more recorded '
             f'{noun}{"" if len(rest) == 1 else "s"}</summary>'
@@ -3364,15 +3829,24 @@ def _scar_distribution(bio: Biography) -> str:
     Percentiles against *this* repo, not against invented peers: the featured
     files are compared to the median excavated file of the same repository, a
     number the ``Biography`` already holds every input for.
+
+    Deliberately reads ``total_scar_touches`` (the per-file sum) rather than
+    ``total_scars`` (the distinct-commit count): the comparison a sentence
+    down, "against N on <file>", is a per-node ``scar_count`` — the same
+    per-file unit — so the density it is measured against has to be in that
+    unit too, or the "N× the average" ratio would divide two different
+    things. This is exactly why the field exists separately, and exactly why
+    it is never called "scar commits" — only ``total_scars`` earns that label.
     """
     stats = bio.stats
-    if not stats.total_scars or not stats.excavated_nodes:
+    if not stats.total_scar_touches or not stats.excavated_nodes:
         return ""
-    density = stats.total_scars / max(1, stats.excavated_nodes)
+    density = stats.total_scar_touches / max(1, stats.excavated_nodes)
     top = bio.scarred[0] if bio.scarred else None
     lead = (
-        f"{stats.total_scars:,} scar commits across {stats.excavated_nodes:,} "
-        f"excavated files — {density:.2f} per file on average"
+        f"{stats.total_scar_touches:,} scar-commit touches across "
+        f"{stats.excavated_nodes:,} excavated files — {density:.2f} per file "
+        "on average"
     )
     if top and density > 0:
         lead += (
@@ -3426,6 +3900,16 @@ def _orientation(name: str) -> str:
     name — never assuming, and never special-casing, what that name is.
 
     Plain text, no markup, so both renderers can print it verbatim.
+
+    The credibility claim used to end "no opinions, no interviews, no
+    guesses" — flatly false given the page's own provenance system: six era
+    titles can carry a "written by an LLM" chip and citations are tagged
+    EXTRACTED or INFERRED, where INFERRED means exactly "a reasonable read of
+    what the diff does; nobody wrote it down" (see
+    ``_CONFIDENCE_ABBR_TITLES``) — a guess, honestly labelled as one. The
+    honest version of the claim is stronger than the absolute it replaced:
+    every claim carries its source and how confident sprawl is in it, rather
+    than pretending none of them are judgment calls.
     """
     return (
         "sprawl is a tool that mines a codebase's git history and a graph of "
@@ -3434,9 +3918,9 @@ def _orientation(name: str) -> str:
         "says about itself when someone reads all of it at once. Every claim "
         "below was derived from two things and nothing else: the full commit "
         "log, and a graph of the code built by parsing the source — no "
-        "opinions, no interviews, no guesses. Where a claim rests on a "
-        "specific commit, the commit is cited next to it so you can check the "
-        "work."
+        "opinions, no interviews. Every claim carries its source and how "
+        "confident sprawl is in it, and where it rests on a specific commit, "
+        "the commit is cited next to it so you can check the work."
     )
 
 
@@ -3449,13 +3933,23 @@ def _scar_sentence(stats: RepoStats) -> str:
     different things and none of them said which. This is the sentence the
     reader meets first, and it has to be true whether the excavation has
     written any narratives yet or not.
+
+    ``scars`` (``stats.total_scars``) is a whole-history measurement — every
+    commit in the log whose message reads like a fix, a revert or a
+    regression, not just the ones touching the ``excavated_nodes`` files — so
+    the lead sentence keeps the two clauses separate rather than "read N
+    files and found M scars", which would read as M being scoped to those N
+    files when it is not (the same scoping mistake the fastapi build of this
+    page made with a different, excavation-scoped number in the same slot).
     """
     scars = stats.total_scars
     narrated = stats.nodes_with_scars
     lead = (
-        f"sprawl read {stats.excavated_nodes:,} of its files back through git "
-        f"and found {scars:,} scar {'commit' if scars == 1 else 'commits'} — "
-        "commits whose message reads like a fix, a revert or a regression."
+        f"sprawl read {stats.excavated_nodes:,} of its files back through git. "
+        f"Across the repository's whole commit history, there "
+        f"{'is' if scars == 1 else 'are'} {scars:,} "
+        f"{'commit' if scars == 1 else 'commits'} whose message reads like a "
+        "fix, a revert or a regression."
     )
     if narrated:
         verb = "carries" if narrated == 1 else "carry"
@@ -3616,7 +4110,7 @@ def _swatch(color: object) -> str:
     return f' style="background:{text}"' if _HEX_RE.match(text) else ""
 
 
-def _hero_map_html(bio: Biography, linked: set[int]) -> str:
+def _hero_map_html(bio: Biography, linked: set[int], *, has_interactive_map: bool = False) -> str:
     """The region map, as the page's primary visual, with a legend that decodes it.
 
     This used to be a collapsed ``<details>`` in the sidebar (A5's remedy: the
@@ -3633,6 +4127,18 @@ def _hero_map_html(bio: Biography, linked: set[int]) -> str:
       legend row that promises a jump can deliver one. A row for a region no
       section mentions still highlights on hover but is not a button — an
       affordance that does nothing is worse than no affordance.
+
+    ``has_interactive_map`` decides what "Open the full interactive graph"
+    points at, or whether it renders at all. It used to be a hardcoded
+    ``href="graph.html"`` — a file ``sprawl biography`` never writes; only the
+    separate ``sprawl build``/``sprawl view`` pipeline does, into a different
+    output directory. When ``--interactive-map`` built a payload, that Sigma
+    canvas is already embedded further down *this same document*
+    (:func:`build_interactive_map`'s ``id="sigmamap"`` root), so the link
+    becomes an in-page anchor to it instead. When there is no payload, this is
+    a pure function with no filesystem access — it cannot verify a sibling
+    ``graph.html`` exists — so the link is omitted rather than shipped
+    confidently wrong.
     """
     if not bio.minimap.svg:
         return ""
@@ -3741,8 +4247,13 @@ def _hero_map_html(bio: Biography, linked: set[int]) -> str:
             if bio.minimap.note
             else ""
         )
-        + '<p class="maplink"><a href="graph.html">Open the full interactive '
-        "graph →</a></p></div>"
+        + (
+            '<p class="maplink"><a href="#sigmamap">Open the full interactive '
+            "graph →</a></p>"
+            if has_interactive_map
+            else ""
+        )
+        + "</div>"
         '<figcaption class="mapkey">'
         '<p class="rail-h">What you are looking at</p>'
         f'<ul class="keylist">{keylist}</ul>'
@@ -4082,6 +4593,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
     stats = bio.stats
     title = f"{stats.name} — a biography"
     repo_url = bio.repo_url
+    reachable = bio.repo_url_reachable
     theme_attr = f' data-theme="{_esc(theme, 10)}"' if theme in ("dark", "light") else ""
 
     # Eight cells so the 4-column grid fills exactly two rows with no ragged
@@ -4158,7 +4670,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         # reads as the page describing itself.
         f'<p class="orient">{_esc(_orientation(stats.name))}</p>'
         f'<p class="sub">{subline}</p>'
-        + _hero_map_html(bio, linked_regions)
+        + _hero_map_html(bio, linked_regions, has_interactive_map=bool(interactive_map))
         + _precis_html(bio)
         + f'<div class="stats">{stats_html}</div>'
         + (f'<p class="caption">{_esc(_author_sentence(stats))}</p>' if authors_note else "")
@@ -4256,7 +4768,9 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             + f"{xrefs}</div>"
             + _oldest_body(entry)
             + f'<p class="why"><em>{_esc(entry.first_subject, 300)}</em>'
-            + _cite_html(Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url)
+            + _cite_html(
+                Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url, reachable
+            )
             + "</p>"
             + together
             + "</li>"
@@ -4308,7 +4822,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
                 if (node.why or node.summary)
                 else ""
             )
-            + _stories_html(node.stories, repo_url)
+            + _stories_html(node.stories, repo_url, reachable)
         )
         attrs = f'id="{_esc(anchor, 90)}"' + _region_attr(bio, node.source_file)
         if not collapsed:
@@ -4337,20 +4851,34 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             for entry in entries:
                 anchor = _slug(f"{kind}-{entry.title}", "grave", seen_anchors)
                 detail = _prose(entry.detail)
+                # A2: an "abandoned" entry's file is very often still in the
+                # tree — the scar narrates an approach that died, not the
+                # file. Calling that a "headstone" the same way a true
+                # deletion is one would contradict `git cat-file -e
+                # HEAD:<path>` succeeding, so a still-present file gets its
+                # own permalink word and an explicit caption instead.
+                alive = kind == "abandoned" and entry.still_present
                 items.append(
                     f'<li class="entry" id="{_esc(anchor, 90)}"'
                     + _region_attr(bio, entry.title)
                     + "><h3>"
                     f'<span class="kind k-{_esc(kind, 20)}">{_esc(kind, 30)}</span>'
                     f'<span class="path">{_esc(entry.title, 300)}</span>'
-                    f"{_anchor_html(anchor, 'headstone')}</h3>"
+                    f"{_anchor_html(anchor, 'approach' if alive else 'headstone')}</h3>"
                     f'<p class="why">{_esc(detail)}</p>'
+                    + (
+                        '<p class="caption">This file is still in the tree — '
+                        "the approach described above is what did not "
+                        "survive, not the file itself.</p>"
+                        if alive
+                        else ""
+                    )
                     + (
                         f'<p class="caption"><em>{_esc(entry.subject, 300)}</em></p>'
                         if entry.subject and entry.subject not in detail
                         else ""
                     )
-                    + _cite_html(entry.citation, "", repo_url)
+                    + _cite_html(entry.citation, "", repo_url, reachable)
                     + "</li>"
                 )
             blocks.append(
@@ -4388,7 +4916,12 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
                 else ""
             )
             + (f'<ol class="gotchas">{gotchas}</ol>' if gotchas else "")
-            + _stories_html(lb.stories, repo_url, visible=2)
+            + _stories_html(lb.stories, repo_url, reachable, visible=2)
+            + (
+                f'<p class="caption">{_esc(lb.test_skew_note)}</p>'
+                if lb.test_skew_note
+                else ""
+            )
             + (
                 '<p class="caption">Runners-up: '
                 + _esc(", ".join(f"{path} ({score:.3f})" for path, score in lb.runners_up))
@@ -4441,14 +4974,33 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
         """Never the bare shrug the old default emitted — see :func:`_section`."""
         return bio.gaps.get(section_id) or bio.gaps.get("history") or remedy
 
+    # A7: appended only when `_scarred_test_skew_note` found the section is
+    # entirely test files with a comparable-or-higher-churn production file
+    # excluded purely for lacking a narrative — see that function.
+    scarred_note = (
+        "Ranked by how many of a file's commits were fixes, reverts or "
+        "regressions — then by whether its recorded incidents are actually worth "
+        "reading. Every narrative below carries the commit that proves it. The "
+        "scar-commit badge counts commits; the narrated-incident badge counts the "
+        "ones the excavation could describe, and the rest of each file's "
+        "narratives sit behind its expander. Each one also carries a confidence "
+        "tag: EXTRACTED means the commit message or diff says so directly; "
+        "INFERRED means it is a reasonable read of what the diff does, with "
+        "nothing written down."
+    )
+    if bio.scarred_test_skew_note:
+        scarred_note += " " + bio.scarred_test_skew_note
+
     section_specs = [
         (
             "oldest",
             "Provenance",
             "The oldest code still standing",
             "Paths whose first commit is the furthest back and that are still in the "
-            "tree today. Git records a rename as a touch on the new path, so a file "
-            "moved since dates from the move.",
+            "tree today. A rename (git's own -M detection, run once for the whole "
+            "history) is followed back to the file's original creation rather than "
+            "dated from its latest name; a rename below git's own similarity "
+            "threshold is the one case this can still miss.",
             oldest_html,
             gap_for(
                 "oldest",
@@ -4462,15 +5014,7 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
             "scarred",
             "Risk",
             "The most scarred code in the repo",
-            "Ranked by how many of a file's commits were fixes, reverts or "
-            "regressions — then by whether its recorded incidents are actually worth "
-            "reading. Every narrative below carries the commit that proves it. The "
-            "scar-commit badge counts commits; the narrated-incident badge counts the "
-            "ones the excavation could describe, and the rest of each file's "
-            "narratives sit behind its expander. Each one also carries a confidence "
-            "tag: EXTRACTED means the commit message or diff says so directly; "
-            "INFERRED means it is a reasonable read of what the diff does, with "
-            "nothing written down.",
+            scarred_note,
             scarred_html,
             gap_for(
                 "scarred",
@@ -4555,9 +5099,13 @@ def to_html(bio: Biography, *, theme: str = "auto", interactive_map: str = "") -
     command = f"sprawl biography {stats.name}"
     rail = _rail_html(bio, toc, command)
 
+    # Same fix as `_hero_map_html`: `graph.html` is never a file `sprawl
+    # biography` writes, so the footer's copy of this CTA either points at
+    # the in-page Sigma canvas (when `--interactive-map` built one) or is
+    # dropped — never a link this renderer cannot verify resolves.
     graph_link = (
-        ' <a href="graph.html">Open the full interactive graph →</a>'
-        if bio.minimap.svg
+        ' <a href="#sigmamap">Open the full interactive graph →</a>'
+        if interactive_map
         else ""
     )
     footer = (
@@ -4652,13 +5200,23 @@ def _md_link(url: str, text: str) -> str:
     return f"[{text}]({url})"
 
 
-def _cite_md(citation: Citation, confidence: str = "", repo_url: str = "") -> str:
+def _cite_md(
+    citation: Citation,
+    confidence: str = "",
+    repo_url: str = "",
+    reachable: frozenset[str] | None = None,
+) -> str:
     bits = []
     if citation.pr:
+        # See the matching comment in `_cite_html`: PR numbers have no
+        # ancestry to check, so `reachable` never gates this branch.
         bits.append(_md_link(_pr_url(repo_url, citation.pr), f"PR #{int(citation.pr)}"))
     if citation.sha:
         bits.append(
-            _md_link(_commit_url(repo_url, citation.sha), _md_code(citation.sha[:9], 12))
+            _md_link(
+                _commit_url(repo_url, citation.sha, reachable),
+                _md_code(citation.sha[:9], 12),
+            )
         )
     if citation.date:
         bits.append(_md_date(citation.date))
@@ -4747,6 +5305,7 @@ def _stories_md(
     stories: list[ScarStory],
     repo_url: str,
     add,
+    reachable: frozenset[str] | None = None,
     *,
     visible: int = MAX_STORIES_PER_NODE,
     noun: str = "incident",
@@ -4760,7 +5319,7 @@ def _stories_md(
     """
     for story in stories[:visible]:
         add(f"- {_md_esc(_prose(story.desc))}  ")
-        add(f"  {_cite_md(story.citation, story.confidence, repo_url)}")
+        add(f"  {_cite_md(story.citation, story.confidence, repo_url, reachable)}")
     rest = stories[visible:]
     if not rest:
         return
@@ -4772,7 +5331,7 @@ def _stories_md(
     add("")
     for story in rest:
         add(f"- {_md_esc(_prose(story.desc))}  ")
-        add(f"  {_cite_md(story.citation, story.confidence, repo_url)}")
+        add(f"  {_cite_md(story.citation, story.confidence, repo_url, reachable)}")
     add("")
     add("</details>")
 
@@ -4792,6 +5351,7 @@ def to_markdown(bio: Biography) -> str:
     """
     stats = bio.stats
     repo_url = bio.repo_url
+    reachable = bio.repo_url_reachable
     lines: list[str] = []
     add = lines.append
 
@@ -4898,8 +5458,10 @@ def to_markdown(bio: Biography) -> str:
     add("")
     add(
         "Paths whose first commit is the furthest back and that are still in the "
-        "tree today. Git records a rename as a touch on the new path, so a file "
-        "moved since dates from the move."
+        "tree today. A rename (git's own -M detection, run once for the whole "
+        "history) is followed back to the file's original creation rather than "
+        "dated from its latest name; a rename below git's own similarity "
+        "threshold is the one case this can still miss."
     )
     add("")
     if bio.oldest:
@@ -4921,7 +5483,7 @@ def to_markdown(bio: Biography) -> str:
             if entry.why and entry.why != entry.summary:
                 add(f"- *Why it exists:* {_md_esc(_prose(entry.why))}")
             cite = _cite_md(
-                Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url
+                Citation(sha=entry.first_sha, date=entry.first_date), "", repo_url, reachable
             )
             if entry.first_sha and entry.first_sha == previous_sha:
                 add(f"- Arrived in the same commit as {_md_code(previous_path)} — {cite}")
@@ -4952,6 +5514,9 @@ def to_markdown(bio: Biography) -> str:
         "reasonable read of what the diff does, with nothing written down."
     )
     add("")
+    if bio.scarred_test_skew_note:
+        add(f"*{_md_esc(bio.scarred_test_skew_note, 500)}*")
+        add("")
     if bio.scarred:
         for node in bio.scarred:
             churn = f" · churn {node.churn_score:.2f}" if node.churn_score is not None else ""
@@ -4965,7 +5530,7 @@ def to_markdown(bio: Biography) -> str:
             if node.why or node.summary:
                 add(f"{_md_esc(_prose(node.why or node.summary))}")
                 add("")
-            _stories_md(node.stories, repo_url, add)
+            _stories_md(node.stories, repo_url, add, reachable)
             add("")
     else:
         gap(
@@ -4994,12 +5559,21 @@ def to_markdown(bio: Biography) -> str:
             add(f"### {_md_esc(kind.title(), 30)} ({len(entries)})")
             add("")
             for entry in entries:
-                citation = _cite_md(entry.citation, "", repo_url)
+                citation = _cite_md(entry.citation, "", repo_url, reachable)
                 suffix = f" — {citation}" if citation else ""
                 add(
                     f"- {_md_code(entry.title)} — "
                     f"{_md_esc(_prose(entry.detail))}{suffix}"
                 )
+                # A2: this file is still tracked — the caveat HTML's abandoned
+                # headstone carries too, so this format does not imply the
+                # file itself died.
+                if kind == "abandoned" and entry.still_present:
+                    add(
+                        "  *This file is still in the tree — the approach "
+                        "described above is what did not survive, not the "
+                        "file itself.*"
+                    )
                 if entry.subject and entry.subject not in entry.detail:
                     add(f"  *{_md_esc(entry.subject, 300)}*")
             add("")
@@ -5038,7 +5612,10 @@ def to_markdown(bio: Biography) -> str:
             for gotcha in lb.gotchas:
                 add(f"1. {_md_esc(_prose(gotcha))}")
             add("")
-        _stories_md(lb.stories, repo_url, add, visible=2)
+        _stories_md(lb.stories, repo_url, add, reachable, visible=2)
+        if lb.test_skew_note:
+            add("")
+            add(f"*{_md_esc(lb.test_skew_note, 500)}*")
         if lb.runners_up:
             add("")
             add(

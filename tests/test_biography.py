@@ -59,6 +59,7 @@ from sprawl.exporters.biography import (
     split_eras,
     to_html,
     to_markdown,
+    tracked_files,
     write_biography,
 )
 
@@ -349,6 +350,74 @@ def test_citations_survive_into_the_story(graph):
     assert top.confidence == "EXTRACTED"
 
 
+def test_is_test_path_recognises_common_shapes():
+    assert bio_mod._is_test_path("tests/test_biography.py")
+    assert bio_mod._is_test_path("pkg/__tests__/thing.js")
+    assert bio_mod._is_test_path("pkg/thing_test.go")
+    assert bio_mod._is_test_path("pkg/thing.spec.ts")
+    assert not bio_mod._is_test_path("sprawl/extract.py")
+    assert not bio_mod._is_test_path("")
+
+
+def test_scarred_test_skew_note_flags_an_all_test_file_result():
+    """A7: when 'the most scarred' is entirely test files and a production
+    file has a comparable-or-higher churn score but no narrative, the page
+    must say why — not silently imply test suites are the riskiest code."""
+    G = nx.Graph()
+    G.add_node("t", label="test_a.py", source_file="tests/test_a.py",
+               source_location="L1", scar_count=5, churn_score=0.5,
+               scars=[{"desc": "test_a.py crashed CI for a week straight.",
+                       "commit": "a" * 40}])
+    G.add_node("p", label="core.py", source_file="core.py", source_location="L1",
+               churn_score=0.9)
+    ranked = rank_scarred(G)
+    assert [n.source_file for n in ranked] == ["tests/test_a.py"]
+    note = bio_mod._scarred_test_skew_note(G, ranked)
+    assert note
+    assert "core.py" in note
+    assert "test file" in note
+
+
+def test_scarred_test_skew_note_is_silent_when_production_code_is_represented():
+    """A mixed list already shows production code, so no caveat is owed."""
+    G = nx.Graph()
+    G.add_node("t", label="test_a.py", source_file="tests/test_a.py",
+               source_location="L1", scar_count=5,
+               scars=[{"desc": "test_a.py crashed CI for a week straight.",
+                       "commit": "a" * 40}])
+    G.add_node("p", label="core.py", source_file="core.py", source_location="L1",
+               scar_count=3,
+               scars=[{"desc": "core.py silently corrupted output for months.",
+                       "commit": "b" * 40}])
+    ranked = rank_scarred(G)
+    assert bio_mod._scarred_test_skew_note(G, ranked) == ""
+
+
+def test_scarred_test_skew_note_is_silent_without_ranked_entries():
+    assert bio_mod._scarred_test_skew_note(nx.Graph(), []) == ""
+
+
+def test_scarred_section_shows_the_test_skew_caveat_in_both_formats():
+    ranked = [
+        ScarredNode(
+            node_id="t", label="test_a.py", source_file="tests/test_a.py",
+            scar_count=5, churn_score=0.5,
+            stories=[ScarStory(desc="crashed", citation=Citation(sha="a" * 40))],
+        )
+    ]
+    bio = Biography(
+        stats=RepoStats(name="x"),
+        scarred=ranked,
+        scarred_test_skew_note=(
+            "core.py has a churn score of 0.90 but carries no narrative yet."
+        ),
+    )
+    html = to_html(bio)
+    assert "core.py has a churn score" in html
+    md = to_markdown(bio)
+    assert "core.py has a churn score" in md
+
+
 # --------------------------------------------------------------------------
 # Section: graveyard
 # --------------------------------------------------------------------------
@@ -387,6 +456,272 @@ def test_graveyard_groups_a_multi_file_deletion_into_one_headstone(repo: Path):
     graves = [e for e in entries if e.kind == "deleted"]
     assert len(graves) == 1
     assert "3 files" in graves[0].detail
+    # A2: `life` (12) is a *sum* of each path's own independent commit count
+    # (5 + 4 + 3) — not a measure of history *shared between* the files, and
+    # the wording must not claim otherwise.
+    assert "12" in graves[0].detail
+    assert "history between them" not in graves[0].detail
+    assert "not shared history" in graves[0].detail
+
+
+def test_graveyard_abandonment_does_not_claim_a_live_file_is_gone():
+    """A2: a scar narrating an abandoned *approach* inside a file that is
+    still tracked must not read as a claim that the file itself is gone —
+    the section's own framing must never contradict `present` (a stand-in
+    for `git cat-file -e HEAD:<path>` succeeding).
+    """
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", source_location="L1", scars=[
+        {"desc": "Forcing the parser to be strict was tried and reverted "
+                 "because it broke every legacy caller.",
+         "commit": "c" * 40},
+    ])
+    entries = build_graveyard(G, [], [], {"a.py"}, path_commit_counts([]))
+    abandoned = next(e for e in entries if e.kind == "abandoned")
+    assert abandoned.title == "a.py"
+    assert abandoned.still_present is True, (
+        "a.py is in `present` — the entry must record that the file survived"
+    )
+    html = to_html(Biography(stats=RepoStats(name="x"), graveyard=entries))
+    assert "did not survive, not the file itself" in html
+    md = to_markdown(Biography(stats=RepoStats(name="x"), graveyard=entries))
+    assert "did not survive, not the file itself" in md
+
+
+def test_graveyard_abandonment_of_a_truly_gone_file_has_no_still_present_caveat():
+    """The converse: when the file really is absent from `present`, nothing
+    should claim it is still around."""
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", source_location="L1", scars=[
+        {"desc": "The old cache layer was abandoned in favour of the new one.",
+         "commit": "d" * 40},
+    ])
+    entries = build_graveyard(G, [], [], set(), path_commit_counts([]))
+    abandoned = next(e for e in entries if e.kind == "abandoned")
+    assert abandoned.still_present is False
+    html = to_html(Biography(stats=RepoStats(name="x"), graveyard=entries))
+    assert "did not survive, not the file itself" not in html
+
+
+def test_deleted_paths_and_graveyard_are_rename_aware(tmp_path: Path):
+    """A2: a bulk `git mv` must never be presented as a death.
+
+    Reproduces this repo's own graphify -> sprawl shape at fixture scale: one
+    file created, touched once, then moved with `git mv`. Without rename
+    detection (``-M``), git reports that move as a delete of the old path
+    plus an add of the new one, and the old path would wrongly enter the
+    graveyard's "deleted" bucket even though its content is alive under the
+    new name.
+    """
+    root = tmp_path / "renamed"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+
+    def commit(message: str, day: int, files: dict[str, str] | None = None,
+               moves: list[tuple[str, str]] | None = None) -> None:
+        for name, body in (files or {}).items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        stamp = (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)).isoformat()
+        if moves:
+            for src, dst in moves:
+                _git(root, "mv", src, dst, date=stamp)
+        _git(root, "add", "-A", date=stamp)
+        _git(root, "commit", "-q", "-m", message, date=stamp)
+
+    commit("feat: initial module", 0, {"old_name/core.py": "value = 1\n" * 5})
+    commit("fix: core bug", 5, {"old_name/core.py": "value = 2\n" * 5})
+    commit("refactor!: rename old_name -> new_name", 10,
+           moves=[("old_name", "new_name")])
+
+    deletions = bio_mod.deleted_paths(root)
+    assert not any(p == "old_name/core.py" for p, _c in deletions), (
+        "a rename-aware git log must not report the pre-move path as deleted"
+    )
+
+    commits = read_history(root)
+    present = tracked_files(root)
+    counts = path_commit_counts(commits)
+    entries = build_graveyard(nx.Graph(), commits, deletions, present, counts)
+    assert not any(
+        e.kind == "deleted" and "old_name/core.py" in e.title for e in entries
+    )
+
+
+def test_rename_chains_and_first_touch_index_follow_a_git_mv(tmp_path: Path):
+    """A8: "oldest code still standing" must date a renamed file from its
+    true creation, not from the day it last acquired its current name."""
+    root = tmp_path / "renamed"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+
+    def commit(message: str, day: int, files: dict[str, str] | None = None,
+               moves: list[tuple[str, str]] | None = None) -> None:
+        for name, body in (files or {}).items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        stamp = (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)).isoformat()
+        if moves:
+            for src, dst in moves:
+                _git(root, "mv", src, dst, date=stamp)
+        _git(root, "add", "-A", date=stamp)
+        _git(root, "commit", "-q", "-m", message, date=stamp)
+
+    commit("feat: initial module", 0, {"old_name/core.py": "value = 1\n" * 5})
+    commit("fix: core bug", 5, {"old_name/core.py": "value = 2\n" * 5})
+    commit("refactor!: rename old_name -> new_name", 10,
+           moves=[("old_name", "new_name")])
+    commit("fix: new_name touch-up", 15, {"new_name/core.py": "value = 3\n" * 5})
+
+    commits = read_history(root)
+    chains = bio_mod.rename_chains(root)
+    assert chains.get("new_name/core.py") == "old_name/core.py"
+
+    naive = first_touch_index(commits)
+    assert naive["new_name/core.py"].subject != "feat: initial module", (
+        "sanity check: without rename-awareness the bug reproduces"
+    )
+
+    aware = first_touch_index(commits, chains)
+    assert aware["new_name/core.py"].subject == "feat: initial module"
+
+    present = tracked_files(root)
+    counts = path_commit_counts(commits)
+    oldest = rank_oldest(nx.Graph(), aware, present, counts)
+    assert oldest and oldest[0].source_file == "new_name/core.py"
+    assert oldest[0].first_subject == "feat: initial module"
+
+
+def test_path_commit_counts_rolls_renamed_history_onto_the_current_name(tmp_path: Path):
+    """A9: a renamed file's *touch count*, not just its age, must survive a
+    `git mv` — reproduces this repo's own graphify -> sprawl shape, where the
+    renamed file (unlike the fixture above) gets no further commits under its
+    new name at all.
+
+    Without ``chains``, ``path_commit_counts`` only ever sees commits filed
+    under the exact path asked for. A file with real history under an old
+    name but zero commits since the rename then counts as touched exactly
+    once (the rename commit itself) — which is indistinguishable from a file
+    added and never touched again, and ``rank_oldest``'s own
+    ``touches < 2`` filter drops it before its age ever gets compared to
+    anything.
+    """
+    root = tmp_path / "renamed-quiet"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+
+    def commit(message: str, day: int, files: dict[str, str] | None = None,
+               moves: list[tuple[str, str]] | None = None) -> None:
+        for name, body in (files or {}).items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        stamp = (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)).isoformat()
+        if moves:
+            for src, dst in moves:
+                _git(root, "mv", src, dst, date=stamp)
+        _git(root, "add", "-A", date=stamp)
+        _git(root, "commit", "-q", "-m", message, date=stamp)
+
+    commit("feat: initial module", 0, {"old_name/core.py": "value = 1\n" * 5})
+    commit("fix: core bug 1", 1, {"old_name/core.py": "value = 2\n" * 5})
+    commit("fix: core bug 2", 2, {"old_name/core.py": "value = 3\n" * 5})
+    commit("refactor!: rename old_name -> new_name", 3,
+           moves=[("old_name", "new_name")])
+    # Deliberately no commits after the rename — this is what the fixture in
+    # test_rename_chains_and_first_touch_index_follow_a_git_mv did not cover.
+
+    commits = read_history(root)
+    chains = bio_mod.rename_chains(root)
+
+    naive = path_commit_counts(commits)
+    assert naive["new_name/core.py"] == 1, (
+        "sanity check: without rename-awareness the bug reproduces — the "
+        "path is credited with only the rename commit itself"
+    )
+
+    aware = path_commit_counts(commits, chains)
+    assert aware["new_name/core.py"] == 4, (
+        "all three pre-rename commits, plus the rename commit itself, must "
+        "roll forward onto the current name"
+    )
+
+
+def test_build_biography_surfaces_a_renamed_well_touched_production_file_as_oldest(
+    tmp_path: Path,
+):
+    """A9 integration: the full `build_biography` orchestration, not just
+    `rank_oldest` in isolation, must let a renamed, well-touched,
+    summary-carrying production file win an "oldest code still standing"
+    slot over younger, shorter-lived test-named files.
+
+    This is deliberately shaped like sprawl's own graphify -> sprawl rename:
+    the production file is created on day one, accrues real history under
+    its old name, is renamed via `git mv`, and — the detail that let both
+    the unit-level `rank_oldest` tests and the previous `path_commit_counts`
+    fixture above pass while the live CLI still failed — gets *no further
+    commits at all* under its new name. A regression here means
+    `first_touch_index` and/or `path_commit_counts` are no longer being
+    threaded the same `rename_chains(...)` map inside `build_biography`
+    itself, even if each function is individually correct in isolation.
+    """
+    root = tmp_path / "renamed-e2e"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+
+    def commit(message: str, day: int, files: dict[str, str] | None = None,
+               moves: list[tuple[str, str]] | None = None) -> None:
+        for name, body in (files or {}).items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        stamp = (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)).isoformat()
+        if moves:
+            for src, dst in moves:
+                _git(root, "mv", src, dst, date=stamp)
+        _git(root, "add", "-A", date=stamp)
+        _git(root, "commit", "-q", "-m", message, date=stamp)
+
+    # The production file: born day one, real history, renamed early, then
+    # left alone — exactly the shape that hid the bug from every fixture
+    # that happened to add one more commit after the `git mv`.
+    commit("feat: initial module", 0, {"legacy/core.py": "value = 1\n" * 5})
+    commit("fix: core bug 1", 1, {"legacy/core.py": "value = 2\n" * 5})
+    commit("fix: core bug 2", 2, {"legacy/core.py": "value = 3\n" * 5})
+    commit("fix: core bug 3", 3, {"legacy/core.py": "value = 4\n" * 5})
+    commit("refactor!: rename legacy -> prod", 4, moves=[("legacy", "prod")])
+
+    # Several younger, shorter-lived test-named files that would otherwise
+    # fill every "oldest code" slot.
+    commit("feat: add test_a", 20, {"tests/test_a.py": "def test_a(): pass\n"})
+    commit("fix: test_a tweak", 21, {"tests/test_a.py": "def test_a(): assert True\n"})
+    commit("feat: add test_b", 22, {"tests/test_b.py": "def test_b(): pass\n"})
+    commit("fix: test_b tweak", 23, {"tests/test_b.py": "def test_b(): assert True\n"})
+
+    G = nx.Graph()
+    G.add_node("prod_core", label="core.py", source_file="prod/core.py",
+               source_location="L1", community=0,
+               summary="The core module this repo is built around.",
+               why="Exists because the original inline version could not be tested.",
+               churn_score=0.9, scar_count=3)
+    G.add_node("test_a", label="test_a.py", source_file="tests/test_a.py",
+               source_location="L1", community=1)
+    G.add_node("test_b", label="test_b.py", source_file="tests/test_b.py",
+               source_location="L1", community=1)
+
+    bio = build_biography(G, {0: ["prod_core"], 1: ["test_a", "test_b"]}, root,
+                          repo_name="renamed-e2e", llm=False, verbose=False)
+
+    paths = [e.source_file for e in bio.oldest]
+    assert "prod/core.py" in paths, (
+        f"renamed production file should have won an oldest-code slot; got {paths}"
+    )
+    assert paths[0] == "prod/core.py", (
+        "it should also lead the section: oldest first_touch date, real "
+        "excavated data, and by far the most accumulated history"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -430,6 +765,97 @@ def test_load_bearing_skips_vendored_paths():
     G.add_edge("v", "r")
     entry, _reason = find_load_bearing(G)
     assert entry is not None and entry.source_file == "real.py"
+
+
+def test_load_bearing_flags_a_test_file_winning_only_via_gotchas():
+    """A7: a test file must not silently look like the riskiest file in the
+    repo when a production file scores as high or higher on churn x
+    centrality — the two factors every candidate shares — and lost only
+    because it has no documented gotcha yet."""
+    G = nx.Graph()
+    G.add_node("t", label="test_a.py", source_file="tests/test_a.py",
+               source_location="L1", churn_score=0.9, gotchas=["watch this"])
+    G.add_node("p", label="core.py", source_file="core.py", source_location="L1",
+               churn_score=0.9)
+    G.add_edge("t", "p")
+    entry, reason = find_load_bearing(G)
+    assert entry is not None and entry.source_file == "tests/test_a.py", reason
+    assert entry.test_skew_note
+    assert "core.py" in entry.test_skew_note
+    assert "test file" in entry.test_skew_note
+
+
+def test_load_bearing_has_no_test_skew_note_when_the_winner_is_production_code():
+    entry, _reason = find_load_bearing(_graph(excavated=True))
+    assert entry is not None and entry.source_file == "engine.py"
+    assert entry.test_skew_note == ""
+
+
+def test_load_bearing_section_shows_the_test_skew_caveat_in_both_formats():
+    lb = LoadBearing(
+        node_id="t", label="test_a.py", source_file="tests/test_a.py",
+        score=1.8, churn_score=0.9, centrality=1.0, degree=1,
+        test_skew_note="core.py scores as high or higher on churn x centrality.",
+    )
+    bio = Biography(stats=RepoStats(name="x"), load_bearing=lb)
+    html = to_html(bio)
+    assert "core.py scores as high or higher" in html
+    md = to_markdown(bio)
+    assert "core.py scores as high or higher" in md
+
+
+def test_build_biography_load_bearing_test_skew_note_reaches_the_page(tmp_path: Path):
+    """A7 integration: the caption above is unit-tested by handing a
+    hand-built `LoadBearing` (with `test_skew_note` already set) straight to
+    `to_html`/`to_markdown`, which cannot see whether `build_biography`'s own
+    orchestration — `find_load_bearing(G)` -> `bio.load_bearing = winner` —
+    actually produces and threads that note in the first place. Runs the
+    full pipeline instead, on a small graph shaped so a test file wins the
+    load-bearing slot only via its gotchas."""
+    root = tmp_path / "skew"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+
+    def commit(message: str, day: int, files: dict[str, str]) -> None:
+        for name, body in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        stamp = (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)).isoformat()
+        _git(root, "add", "-A", date=stamp)
+        _git(root, "commit", "-q", "-m", message, date=stamp)
+
+    commit("feat: initial", 0, {"core.py": "value = 1\n", "tests/test_core.py": "x = 1\n"})
+    commit("fix: core bug", 1, {"core.py": "value = 2\n"})
+    commit("fix: test tweak", 2, {"tests/test_core.py": "x = 2\n"})
+
+    G = nx.Graph()
+    G.add_node("t", label="test_core.py", source_file="tests/test_core.py",
+               source_location="L1", community=0, churn_score=0.9,
+               gotchas=["watch this"])
+    G.add_node("p", label="core.py", source_file="core.py", source_location="L1",
+               community=0, churn_score=0.9)
+    G.add_edge("t", "p")
+
+    bio = build_biography(G, {0: ["t", "p"]}, root, repo_name="skew",
+                          llm=False, verbose=False)
+
+    assert bio.load_bearing is not None
+    assert bio.load_bearing.source_file == "tests/test_core.py"
+    assert bio.load_bearing.test_skew_note, (
+        "find_load_bearing computed the note but build_biography lost it, "
+        "or the winner isn't the test file this fixture is shaped to produce"
+    )
+    assert "core.py" in bio.load_bearing.test_skew_note
+
+    # Substring rather than the full note: markdown escapes the underscore
+    # in `test_core.py` (`test\_core.py`), so the raw note text is not a
+    # literal substring of `to_markdown`'s output even though it rendered.
+    needle = "scores as high or higher on churn x centrality"
+    html = to_html(bio)
+    assert needle in html
+    md = to_markdown(bio)
+    assert needle in md
 
 
 # --------------------------------------------------------------------------
@@ -1313,6 +1739,109 @@ def test_citations_link_out_when_a_forge_url_is_known(repo: Path, graph):
     assert "github.com" not in to_html(plain)
 
 
+def _fork_and_upstream(tmp_path: Path) -> tuple[Path, str, str]:
+    """A fork checkout shaped like this very repository's own: no ``origin``,
+    only ``upstream`` — and ``upstream``'s URL rewritten to a forge host
+    *after* cloning, so `git remote get-url` reports a real forge (passing
+    `normalise_remote`) while `refs/remotes/upstream/*` still reflects
+    exactly what was actually fetched (a local path, no network involved).
+
+    Returns ``(fork_root, shared_sha, local_only_sha)`` — one commit that
+    exists on both, and one made only in the fork after the "fork point",
+    the way this project's own post-rename history is absent from its
+    `upstream` (the graphify fork parent).
+    """
+    upstream_root = tmp_path / "upstream"
+    upstream_root.mkdir()
+    _git(upstream_root, "init", "-q", "-b", "main")
+    (upstream_root / "shared.py").write_text("# shared\n", encoding="utf-8")
+    _git(upstream_root, "add", "-A", date="2024-01-01T00:00:00+00:00")
+    _git(upstream_root, "commit", "-q", "-m", "feat: shared history",
+         date="2024-01-01T00:00:00+00:00")
+    shared_sha = subprocess.run(
+        ["git", "-C", str(upstream_root), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    fork_root = tmp_path / "fork"
+    subprocess.run(
+        ["git", "clone", "-q", "--origin", "upstream", str(upstream_root), str(fork_root)],
+        check=True, capture_output=True, text=True,
+    )
+    # Rewrite the URL only — the remote-tracking refs the clone already
+    # populated are untouched, so they still describe the real (local)
+    # fetch, not this fake forge address.
+    _git(fork_root, "remote", "set-url", "upstream", "https://github.com/demo/upstream")
+    (fork_root / "local_only.py").write_text("# fork-local\n", encoding="utf-8")
+    _git(fork_root, "add", "-A", date="2024-02-01T00:00:00+00:00")
+    _git(fork_root, "commit", "-q", "-m", "feat: fork-local change",
+         date="2024-02-01T00:00:00+00:00")
+    local_sha = subprocess.run(
+        ["git", "-C", str(fork_root), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    return fork_root, shared_sha, local_sha
+
+
+def test_detect_repo_remote_reports_the_fallback_and_its_reachable_shas(tmp_path: Path):
+    """A3 follow-up. `detect_repo_remote` must say *which* remote won (and
+    that it was a fallback, not `origin`) so a caller can decide whether
+    per-commit gating is needed; `reachable_shas` must then report exactly
+    the fork-shared commit, not the fork-local one.
+    """
+    fork_root, shared_sha, local_sha = _fork_and_upstream(tmp_path)
+    resolution = bio_mod.detect_repo_remote(fork_root)
+    assert resolution.url == "https://github.com/demo/upstream"
+    assert resolution.name == "upstream"
+    assert resolution.is_fallback is True
+
+    shas = bio_mod.reachable_shas(fork_root, resolution.name)
+    assert shared_sha in shas
+    assert local_sha not in shas
+    # detect_repo_url (the plain-URL convenience wrapper) still agrees.
+    assert bio_mod.detect_repo_url(fork_root) == resolution.url
+
+
+def test_fallback_remote_citation_is_unlinked_when_the_commit_is_fork_local(tmp_path: Path):
+    """A3: the graveyard-style bug this fixes directly — a citation for a
+    commit that only exists in local (post-fork) history rendered as a link
+    to the fallback remote regardless, a guaranteed 404 (verified against
+    this repo's own `cb9704bca` against `upstream`'s graphify). A citation
+    for a commit the fallback remote genuinely has must still link — that is
+    the deliberate behaviour `detect_repo_remote`'s docstring justifies, and
+    this must not regress it.
+    """
+    fork_root, shared_sha, local_sha = _fork_and_upstream(tmp_path)
+    G = nx.Graph()
+    G.add_node(
+        "a", label="a.py", source_file="a.py", source_location="L1", community=0,
+        scar_count=2,
+        scars=[
+            {"desc": "A real fix, present on the fallback remote too.",
+             "commit": shared_sha, "date": "2024-01-01T00:00:00+00:00",
+             "confidence": "EXTRACTED"},
+            {"desc": "A fork-local change the fallback remote has never seen.",
+             "commit": local_sha, "date": "2024-02-01T00:00:00+00:00",
+             "confidence": "EXTRACTED"},
+        ],
+    )
+    bio = build_biography(G, {0: ["a"]}, fork_root, llm=False, verbose=False)
+    assert bio.repo_url == "https://github.com/demo/upstream"
+    assert bio.repo_url_reachable is not None
+    assert shared_sha in bio.repo_url_reachable
+    assert local_sha not in bio.repo_url_reachable
+
+    html, md = to_html(bio), to_markdown(bio)
+    # Reachable: still a live link (the deliberate fallback behaviour).
+    assert f'href="https://github.com/demo/upstream/commit/{shared_sha}"' in html
+    assert f"https://github.com/demo/upstream/commit/{shared_sha}" in md
+    # Fork-local: cited (the sha text is still on the page) but not linked.
+    assert shared_sha[:9] in html
+    assert local_sha[:9] in html
+    assert f'href="https://github.com/demo/upstream/commit/{local_sha}"' not in html
+    assert f"https://github.com/demo/upstream/commit/{local_sha}" not in md
+
+
 def test_story_overflow_is_collapsed_not_discarded():
     """A8: the cap used to be enforced by throwing the tail away."""
     G = nx.Graph()
@@ -1662,8 +2191,28 @@ def test_the_hero_map_explains_itself_to_a_stranger(repo: Path, graph):
     assert 'class="regionlist"' in html
     for style in re.findall(r'class="rdot" style="background:([^"]*)"', html):
         assert re.fullmatch(r"#[0-9a-fA-F]{3,8}", style), style
-    # And the way out to the real thing stays prominent.
-    assert "Open the full interactive graph" in html
+    # A5: `sprawl biography` never writes `graph.html` — only the separate
+    # `sprawl build`/`sprawl view` pipeline does, into a directory this
+    # renderer cannot see or verify. Without an interactive-map payload the
+    # CTA must not appear at all (a confidently-wrong link is worse than no
+    # link); with one, it points in-page at the embedded Sigma canvas.
+    assert "Open the full interactive graph" not in html
+    assert 'href="graph.html"' not in html
+
+
+def test_the_interactive_graph_cta_points_in_page_never_at_graph_html(repo: Path, graph):
+    """A5: both CTAs used to hardcode `href="graph.html"`, a file the
+    biography command never writes. When `--interactive-map` embeds a Sigma
+    canvas in the same document, the link must point at it instead.
+    """
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    without = to_html(bio)
+    assert "graph.html" not in without
+    assert "Open the full interactive graph" not in without
+
+    with_map = to_html(bio, interactive_map='<div id="sigmamap"></div>')
+    assert "graph.html" not in with_map
+    assert with_map.count('href="#sigmamap">Open the full interactive graph') == 2
 
 
 def test_the_map_coupling_is_discoverable_and_addressable(repo: Path, graph):
@@ -1689,6 +2238,45 @@ def test_the_map_coupling_is_discoverable_and_addressable(repo: Path, graph):
     # Every jump target exists in the document.
     for region in jumps:
         assert f'data-region="{region}"' in html
+
+
+def test_total_scars_matches_the_chart_legends_distinct_commit_count(repo: Path, graph):
+    """A4: the wording fix (`_scar_sentence`) landed first, but nobody checked
+    that ``stats.total_scars``'s *value* actually was "commits whose message
+    reads like a fix, a revert or a regression". It was a per-file sum of
+    excavated ``scar_count`` instead — a commit touching 5 files counted 5×
+    — while the activity chart's own legend and aria-label read the true
+    distinct-commit count straight from ``bio.activity.scars``. On sprawl's
+    real biography this was 1,672 vs 628 for the same page. `total_scars`
+    must now equal `sum(activity.scars)` exactly, and every "scar commits"
+    surface (hero tile, rail, précis, markdown) must print that same number
+    — not the old per-file sum, which still exists but only as
+    `total_scar_touches` and is never labelled "scar commits".
+    """
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    true_count = sum(bio.activity.scars)
+    assert true_count > 0, "the fixture repo must contain real fix/revert commits"
+    assert bio.stats.total_scars == true_count
+    # The old per-node-sum semantics (engine scar_count=6 + util scar_count=3
+    # in this fixture's graph) must survive as a distinctly-named field, not
+    # silently vanish or masquerade as `total_scars`.
+    assert bio.stats.total_scar_touches == 9
+    assert bio.stats.total_scars != bio.stats.total_scar_touches
+
+    html, md = to_html(bio), to_markdown(bio)
+    formatted = f"{true_count:,}"
+    # The chart legend and aria-label (the ground truth this bug was verified
+    # against) print the same figure the headline surfaces now must match.
+    assert f"({formatted})" in html  # chart legend: "of which fixes & reverts (N)"
+    assert f"{formatted} read as fixes or reverts" in html
+    # Hero stat tile.
+    assert f'<b>{formatted}</b><span><abbr title="commits whose message reads' in html
+    # Rail "at a glance" row.
+    assert f"<dt>Scar commits</dt><dd>{formatted}</dd>" in html
+    # The hero sub-line (_scar_sentence).
+    assert f"there are {formatted} commits whose message reads like a fix" in html
+    # Markdown précis line.
+    assert f"{formatted} scar commits" in md
 
 
 def test_scar_language_is_consistent_across_every_surface(repo: Path, graph):
@@ -1726,7 +2314,15 @@ def test_the_page_says_what_a_repository_biography_is(repo: Path, graph):
     for text in (to_html(bio), to_markdown(bio)):
         assert "A repository biography is what a codebase" in text
         assert "git history says about itself when someone reads all of it" in text
-        assert "no opinions, no interviews, no guesses" in text
+        # A10: the claim used to end "no opinions, no interviews, no
+        # guesses" — false, given the page's own EXTRACTED/INFERRED
+        # provenance tags and LLM-written era titles. The honest version
+        # keeps "no opinions, no interviews" (still true) and replaces the
+        # absolute "no guesses" with an acknowledgement of the confidence
+        # system the page actually ships.
+        assert "no opinions, no interviews" in text
+        assert "no opinions, no interviews, no guesses" not in text
+        assert "carries its source and how confident sprawl is in it" in text
         assert "the commit is cited next to it" in text
         # Item 1: "sprawl" the tool vs. the repo being read was never
         # disambiguated. The sentence must name both roles explicitly and be

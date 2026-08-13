@@ -269,6 +269,109 @@ def test_summary_is_not_citation_filtered():
     assert record.summary == "Renders the graph to a single HTML file."
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# A1 — version-claim verification. A real sha with an invented release number
+# is exactly as unverifiable as a fabricated sha, and gets the identical
+# hard-drop treatment (see docs/plan/26-08-13-audit-publish-readiness.md A1:
+# a fastapi narrative cited a genuine commit but claimed a crash landed
+# "after 0.181.2" - a release number that never existed in that project).
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_scar_citing_a_version_absent_from_all_evidence_is_dropped():
+    """The cited sha is real; the version number in the claim's own text is
+    not backed by anything in the bundle - dropped exactly like a fabricated
+    sha, not flagged or downgraded."""
+    payload = full_payload(scars=[
+        {"desc": "The bug shipped after 0.181.2 broke query validation.",
+         "commit": SHA_A, "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.scars == []
+    assert any("0.181.2" in d and d.startswith("scar:") for d in record.dropped_claims)
+
+
+def test_why_citing_a_version_absent_from_evidence_is_dropped():
+    payload = full_payload(why={
+        "text": "Rewritten because the v3.9.0 client library changed its retry contract.",
+        "commits": [SHA_A],
+        "confidence": "EXTRACTED",
+    })
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.why is None
+    assert any("3.9.0" in d and d.startswith("why:") for d in record.dropped_claims)
+
+
+def test_a_gotcha_citing_a_version_absent_from_evidence_is_dropped():
+    payload = full_payload(gotchas=[
+        {"text": "Only affects deployments still on 2.4.1.", "commits": [SHA_A],
+         "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.gotchas == []
+    assert any("2.4.1" in d and d.startswith("gotcha:") for d in record.dropped_claims)
+
+
+def test_a_version_claim_backed_by_a_commit_message_survives():
+    """The same version number, but this time it is actually in the git
+    history the model was given - the claim is not penalised for being
+    specific, only for being unverifiable."""
+    versioned = CommitInfo(
+        sha=SHA_A,
+        message="fix: query params crash present since 0.141.1, patched here",
+        author="Ada <ada@example.com>",
+        date="2026-01-15T10:00:00+00:00",
+        diff_excerpt="",
+    )
+    bundle = make_bundle([versioned])
+    payload = full_payload(scars=[
+        {"desc": "The crash has been present since 0.141.1.", "commit": SHA_A,
+         "confidence": "EXTRACTED"},
+    ])
+    record = distil(make_node(), bundle, payload)
+    assert record.scars[0]["desc"] == "The crash has been present since 0.141.1."
+
+
+def test_a_version_claim_backed_only_by_a_diff_excerpt_survives():
+    versioned = CommitInfo(
+        sha=SHA_A,
+        message="fix: bump pin",
+        author="Ada <ada@example.com>",
+        date="2026-01-15T10:00:00+00:00",
+        diff_excerpt="@@\n-fastapi==0.140.0\n+fastapi==0.141.1\n",
+    )
+    bundle = make_bundle([versioned])
+    payload = full_payload(why={
+        "text": "Bumped the pin to 0.141.1 to pick up the query-param fix.",
+        "commits": [SHA_A],
+        "confidence": "INFERRED",
+    })
+    record = distil(make_node(), bundle, payload)
+    assert record.why == "Bumped the pin to 0.141.1 to pick up the query-param fix."
+
+
+def test_version_scan_does_not_false_positive_on_an_ip_address_or_a_path():
+    """The regex must not treat a slice of a longer dotted run (an IPv4
+    address, a dotted path segment) as a version-like token, or every claim
+    that happens to mention one would be dropped for no reason."""
+    payload = full_payload(scars=[
+        {"desc": "Binds to 192.168.1.1 by default in the dev config.", "commit": SHA_A,
+         "confidence": "INFERRED"},
+    ])
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.scars != []
+    assert record.scars[0]["desc"] == "Binds to 192.168.1.1 by default in the dev config."
+
+
+def test_an_uncited_deprecation_since_field_with_a_bad_version_is_dropped():
+    payload = full_payload(deprecated={
+        "is": True, "replacement": "pkg/new.py", "since": "9.9.9", "commits": [SHA_A],
+    })
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.deprecated["is"] is False
+    assert any(d.startswith("deprecated:") and "9.9.9" in d for d in record.dropped_claims)
+
+
 # ── source_confidence ────────────────────────────────────────────────────────
 
 
@@ -553,6 +656,86 @@ def test_list_lengths_are_capped():
     record = distil(make_node(), make_bundle(), payload)
     assert len(record.scars) == distill.MAX_SCARS
     assert len(record.gotchas) == distill.MAX_GOTCHAS
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A6 — sentence-boundary-preferring truncation. `_clean` used to hard-cut at
+# the raw character limit, landing mid-clause ("...so each fix lands with a
+# test that encodes the exact…") even after a downstream exporter's own,
+# unrelated `_clean` (sprawl/exporters/biography.py) backed the result up to
+# its last *word* boundary - which fixes "mid-word" but not "mid-sentence".
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_truncation_backs_up_to_a_sentence_boundary_when_one_is_close_to_the_limit():
+    limit = 120
+    text = (
+        "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo "
+        "lima closes the point right here. "
+        "Mike november oscar papa quebec romeo sierra tango uniform victor whiskey."
+    )
+    assert len(text) > limit
+    out = distill._truncate_at_boundary(text, limit)
+    assert len(out) <= limit
+    assert out.endswith("…")
+    # cut right after the sentence-ending period, not mid-clause.
+    assert out[:-1].endswith(".")
+    assert text.startswith(out[:-1])
+
+
+def test_truncation_falls_back_to_a_word_boundary_when_no_sentence_end_is_near():
+    limit = 100
+    text = (
+        "so each fix lands with a test that encodes the exact failure mode "
+        "observed in production without any sentence break anywhere close to "
+        "the limit at all, which keeps going for a while longer still"
+    )
+    assert len(text) > limit
+    out = distill._truncate_at_boundary(text, limit)
+    assert len(out) <= limit
+    assert out.endswith("…")
+    stem = out[:-1]
+    # Backed up to a real word boundary: the stem is a prefix of the source
+    # text that ends exactly where a word does, not mid-word.
+    assert text.startswith(stem)
+    assert text[len(stem) : len(stem) + 1] in ("", " ")
+
+
+def test_truncation_hard_cuts_a_single_token_longer_than_the_whole_budget():
+    limit = 40
+    text = "x" * 500
+    out = distill._truncate_at_boundary(text, limit)
+    assert len(out) == limit
+    assert out.endswith("…")
+    assert out[:-1] == "x" * (limit - 1)
+
+
+def test_clean_never_exceeds_the_limit_and_always_marks_truncation():
+    out = distill._clean("word " * 200, 240)
+    assert len(out) <= 240
+    assert out.endswith("…")
+
+
+def test_a_why_claim_truncates_at_a_sentence_boundary_end_to_end():
+    """The same guarantee applies through the real pipeline, not just the
+    private helper: a `why` claim longer than MAX_WHY_CHARS with a sentence
+    end reasonably close to the limit stores a complete sentence, not a
+    fragment."""
+    long_why = (
+        "The retry wrapper exists because the upstream API rate-limits "
+        "aggressively during traffic spikes and silently drops requests "
+        "instead of returning an error the caller can act on. "
+        "It backs off exponentially so an overloaded window recovers on its "
+        "own instead of being hammered by a synchronized retry storm."
+    )
+    assert len(long_why) > distill.MAX_WHY_CHARS
+    payload = full_payload(why={"text": long_why, "commits": [SHA_A], "confidence": "INFERRED"})
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.why is not None
+    assert len(record.why) <= distill.MAX_WHY_CHARS
+    assert record.why.endswith("…")
+    assert record.why[:-1].endswith(".")  # a complete sentence, not a clipped clause
+    assert long_why.startswith(record.why[:-1])
 
 
 # ─────────────────────────────────────────────────────────────────────────────

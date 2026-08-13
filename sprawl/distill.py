@@ -950,6 +950,124 @@ class _Citations:
         return resolved
 
 
+# ── version-claim verification ──────────────────────────────────────────────
+#
+# The citation filter proves every *commit* a claim cites is real; nothing
+# stopped a model from citing a genuine sha and then inventing a release
+# number nowhere near it. Verified against a fresh clone of fastapi/fastapi:
+# a distilled narrative claimed a bug existed "after 0.181.2", citing a real
+# commit with an accurate technical description — but that project's highest
+# release ever is 0.141.1. No fabricated sha was involved; the citation filter
+# had nothing to catch. A version-like token gets the identical hard-drop
+# treatment as a fabricated sha: not flagged, not downgraded — the claim that
+# carries it is removed, exactly as a scar citing an unknown sha is removed.
+_VERSION_RE = re.compile(
+    r"(?<![\w.])v?(\d+\.\d+(?:\.\d+)?)(?!\.?\d)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def _find_versions(text: object) -> set[str]:
+    """Version-like tokens in *text*, normalised so ``v1.2.3`` and ``1.2.3``
+    are the same token.
+
+    The pattern accepts a two- or three-part dotted number, optionally
+    ``v``-prefixed. The lookbehind requires the character just *before* the
+    match to be neither a digit nor a dot, and the lookaheads require the
+    character(s) just *after* it to continue neither a longer dotted run
+    (``.digit``, as in the next octet of an IPv4 address) nor a word token
+    directly (a trailing digit or letter, as in ``2.4.1a`` or ``python3.10``).
+    A version genuinely ending a sentence (``since 2.4.1.``) still matches —
+    only a *continuing* run is excluded, not a lone trailing full stop — while
+    a slice of ``192.168.1.1`` or a version-shaped suffix glued to an
+    identifier does not.
+    """
+    return {m.group(1).lower().lstrip("v") for m in _VERSION_RE.finditer(str(text or ""))}
+
+
+def _evidence_versions(bundle: HistoryBundle) -> set[str]:
+    """Every version-like token that appears anywhere the model could
+    legitimately have seen one: commit subjects/bodies, diffs, PR
+    titles/bodies/review comments, and issue titles/bodies — the same
+    material :class:`_Citations` already draws on for sha verification.
+    """
+    versions: set[str] = set()
+    for commit in (bundle.commits if bundle else ()) or ():
+        versions |= _find_versions(getattr(commit, "message", ""))
+        versions |= _find_versions(getattr(commit, "diff_excerpt", ""))
+    github = getattr(bundle, "github", None)
+    for pull in list(getattr(github, "pulls", None) or ()):
+        versions |= _find_versions(getattr(pull, "title", ""))
+        versions |= _find_versions(getattr(pull, "body", ""))
+        for comment in list(getattr(pull, "comments", None) or ()):
+            versions |= _find_versions(getattr(comment, "body", ""))
+    for issue in list(getattr(github, "issues", None) or ()):
+        versions |= _find_versions(getattr(issue, "title", ""))
+        versions |= _find_versions(getattr(issue, "body", ""))
+    return versions
+
+
+def _unverifiable_versions(text: object, known_versions: set[str]) -> list[str]:
+    """Version-like tokens in *text* that appear nowhere in *known_versions*."""
+    return sorted(v for v in _find_versions(text) if v not in known_versions)
+
+
+#: Matches a sentence-ending ``.``/``!``/``?`` that is actually followed by
+#: whitespace or the end of the (untruncated) string — not a decimal point or
+#: an abbreviation mid-run. Used only to *look for* a nearby boundary; see
+#: :func:`_truncate_at_boundary`.
+_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?](?=\s|$)")
+
+
+def _truncate_at_boundary(text: str, limit: int) -> str:
+    """Cut *text* to fit within *limit* chars (ellipsis included), preferring
+    a clean break over a mid-word or mid-clause one.
+
+    Three tiers, most-informative first, each falling back to the next:
+
+    1. **Sentence boundary** — back up to the last ``.``/``!``/``?`` that ends
+       a clause, but only when that boundary falls within the closing third
+       of the budget. A cut mid-clause reads as broken output ("...so each
+       fix lands with a test that encodes the exact…" — grammatically
+       unfinished even though it stopped on a word); a cut at the last
+       *complete* sentence reads as a deliberate summary. Backing up further
+       than a third of the budget to find one would throw away most of the
+       allowed text just to avoid ending mid-clause, so that case falls
+       through to word-boundary truncation instead.
+    2. **Word boundary** — back up to the last space, as long as it is not so
+       far back that a single very long token would vanish entirely. This
+       mirrors (independently — this module does not import it)
+       ``sprawl/exporters/biography.py``'s own ``_clean``, an unrelated
+       function of the same name in a different, non-importing module, which
+       backs a truncated string up to its last word for the same reason.
+    3. **Hard cut** — the original behaviour, kept as the last resort for a
+       single token longer than the whole budget.
+
+    Always ends with the ``…`` marker and the result never exceeds *limit*
+    characters.
+    """
+    limit_cut = limit - 1  # room for the trailing "…"
+    # Tier 1: last sentence-ending punctuation within the closing third of
+    # the budget. Matched against the *untruncated* text so the lookahead
+    # never mistakes "where we happened to cut" for "the end of a sentence".
+    sentence_threshold = int(limit * (2 / 3))
+    last_sentence_end = -1
+    for match in _SENTENCE_BOUNDARY_RE.finditer(text):
+        if match.end() > limit_cut:
+            break
+        last_sentence_end = match.end()
+    if last_sentence_end >= sentence_threshold:
+        cut = text[:last_sentence_end]
+    else:
+        # Tier 2 (falling further to tier 3 if no space qualifies).
+        cut = text[:limit_cut]
+        word_threshold = int(limit * 0.6)
+        space = cut.rfind(" ")
+        if space >= word_threshold:
+            cut = cut[:space]
+    return cut.rstrip(" ,;:-—") + "…"
+
+
 def _clean(text: object, limit: int) -> str:
     """Sanitize one model-authored string for storage.
 
@@ -960,10 +1078,17 @@ def _clean(text: object, limit: int) -> str:
     bulleted multi-line block does not become one run-on line of double spaces,
     and the semantic cap is applied before the sanitiser so the stored value is
     bounded by *this module's* budget rather than by the backstop.
+
+    Truncation prefers a sentence boundary, then a word boundary, then a hard
+    cut — see :func:`_truncate_at_boundary`. A hard mid-word/mid-clause cut
+    was the module's whole behaviour until this was added: 240-char why/scar/
+    gotcha text routinely landed on a live sentence, e.g. "...so each fix
+    lands with a test that encodes the exact…", which reads as broken output
+    rather than a deliberate summary.
     """
     collapsed = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(collapsed) > limit:
-        collapsed = collapsed[: limit - 1].rstrip() + "…"
+        collapsed = _truncate_at_boundary(collapsed, limit)
     return sanitize_label(collapsed)
 
 
@@ -1011,13 +1136,20 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
       "not deprecated" rather than being dropped as a field, because
       "deprecated" is the most destructive claim in the schema — it can send a
       reader away from live code.
-    * ``summary`` - **not** filtered. It describes what the file is responsible
-      for *now*, which is a statement about the current file rather than a claim
-      about its history, and the PRD's citation rule is scoped to ``why`` and
-      ``scars`` for that reason.
+    * ``summary`` - **not** citation-filtered (it describes what the file is
+      responsible for *now*, not a claim about its history) but **is**
+      version-filtered: see below.
+    * Any version-like token (``\\d+\\.\\d+`` etc.) in ``summary``, ``why.text``,
+      a scar's ``desc``, or a gotcha's ``text`` is checked against every
+      version-like token that actually appears in the bundle's commits/diffs
+      and GitHub PRs/issues (:func:`_evidence_versions`). One that appears
+      nowhere is exactly as unverifiable as a fabricated sha and takes its
+      claim down with it — same hard-drop rule, same ``dropped_claims`` trail,
+      no separate soft-failure path.
     """
     citations = _Citations(bundle)
     dropped = record.dropped_claims
+    evidence_versions = _evidence_versions(bundle)
 
     github = getattr(bundle, "github", None)
 
@@ -1033,19 +1165,26 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
 
     summary = payload.get("summary")
     if isinstance(summary, str) and summary.strip():
-        record.summary = _clean(summary, MAX_SUMMARY_CHARS) or None
+        bad_versions = _unverifiable_versions(summary, evidence_versions)
+        if bad_versions:
+            dropped.append(f"summary: unverifiable version token(s) {bad_versions!r}; claim dropped")
+        else:
+            record.summary = _clean(summary, MAX_SUMMARY_CHARS) or None
 
     why = payload.get("why")
     why_confidence = CONFIDENCE_INFERRED
     if isinstance(why, dict) and str(why.get("text") or "").strip():
         supporting = citations.resolve_all(why.get("commits"))
-        if supporting:
-            record.why = _clean(why.get("text"), MAX_WHY_CHARS) or None
-            why_confidence = _claim_confidence(why.get("text"), why.get("confidence"), supporting)
-        else:
+        bad_versions = _unverifiable_versions(why.get("text"), evidence_versions)
+        if not supporting:
             dropped.append(
                 f"why: no valid commit citation (cited {why.get('commits')!r}); claim dropped"
             )
+        elif bad_versions:
+            dropped.append(f"why: unverifiable version token(s) {bad_versions!r}; claim dropped")
+        else:
+            record.why = _clean(why.get("text"), MAX_WHY_CHARS) or None
+            why_confidence = _claim_confidence(why.get("text"), why.get("confidence"), supporting)
     elif isinstance(why, str) and why.strip():
         # A backend that ignored the envelope shape and returned a bare string
         # has, by construction, cited nothing.
@@ -1065,6 +1204,12 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
             if commit is None:
                 dropped.append(
                     f"scar: unknown commit {str(entry.get('commit'))[:40]!r} - {desc[:80]!r} dropped"
+                )
+                continue
+            bad_versions = _unverifiable_versions(desc, evidence_versions)
+            if bad_versions:
+                dropped.append(
+                    f"scar: unverifiable version token(s) {bad_versions!r} - {desc[:80]!r} dropped"
                 )
                 continue
             cleaned = _clean(desc, MAX_SCAR_DESC_CHARS)
@@ -1102,20 +1247,30 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
             if not citations.resolve_all(entry.get("commits")):
                 dropped.append(f"gotcha: no valid commit citation - {text[:80]!r} dropped")
                 continue
+            bad_versions = _unverifiable_versions(text, evidence_versions)
+            if bad_versions:
+                dropped.append(f"gotcha: unverifiable version token(s) {bad_versions!r} - {text[:80]!r} dropped")
+                continue
             cleaned = _clean(text, MAX_GOTCHA_CHARS)
             if cleaned:
                 record.gotchas.append(cleaned)
 
     deprecated = payload.get("deprecated")
     if isinstance(deprecated, dict) and deprecated.get("is") is True:
-        if citations.resolve_all(deprecated.get("commits")):
+        combined = f"{deprecated.get('replacement') or ''} {deprecated.get('since') or ''}"
+        bad_versions = _unverifiable_versions(combined, evidence_versions)
+        if not citations.resolve_all(deprecated.get("commits")):
+            dropped.append("deprecated: no valid commit citation; reset to not-deprecated")
+        elif bad_versions:
+            dropped.append(
+                f"deprecated: unverifiable version token(s) {bad_versions!r}; reset to not-deprecated"
+            )
+        else:
             record.deprecated = {
                 "is": True,
                 "replacement": _clean(deprecated.get("replacement"), MAX_REPLACEMENT_CHARS) or None,
                 "since": _clean(deprecated.get("since"), MAX_SINCE_CHARS) or None,
             }
-        else:
-            dropped.append("deprecated: no valid commit citation; reset to not-deprecated")
 
     # Record-level confidence follows `why`, the headline claim: a record whose
     # central statement is a deduction is a deduction, whatever its scars say.
