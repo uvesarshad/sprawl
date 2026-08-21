@@ -298,6 +298,39 @@ def test_oldest_is_empty_without_history_but_does_not_raise(graph):
     assert rank_oldest(graph, {}, set(), path_commit_counts([])) == []
 
 
+def test_oldest_entry_age_and_header_age_share_one_reference_point(repo: Path, graph):
+    """A24 (26-08-22 regen2 audit): the header's "age" stat
+    (`RepoStats.age_days`) measures first-commit-to-last-commit — deterministic,
+    independent of wall-clock generation time. `rank_oldest`'s own per-entry
+    "X ago" used to measure from `datetime.now()` instead, so the *same*
+    first-commit date could read two different ages depending purely on how
+    long after the repo's last commit the biography happened to be
+    generated — not because the two sentences described different things.
+    `build_biography` now anchors both to the repo's own last commit.
+    """
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    assert bio.oldest, "fixture repo must produce an oldest-code entry"
+    first = bio.oldest[0]
+    # This fixture's own first commit ("feat: initial engine") is what
+    # engine.py/README.md/util.py are all first-touched by, and the entry
+    # that survives rank_oldest's filters is engine.py (busiest since).
+    assert first.first_date == bio.stats.first_commit
+    # If both ages shared one reference point (the repo's own last commit),
+    # the gap between the header's age and this entry's age is exactly the
+    # gap between the repo's first and last commit dates — nothing else,
+    # and in particular not "how long ago sprawl happened to run".
+    assert first.age_days == pytest.approx(bio.stats.age_days, abs=1e-6)
+    assert bio_mod._humanise_days(first.age_days) == bio.stats.age_phrase
+    # Regenerating the same, unchanged history a week later must not change
+    # this entry's stated age — the whole point of anchoring to the repo's
+    # own last commit rather than wall-clock "now".
+    bio_later = build_biography(
+        graph, COMMUNITIES, repo, llm=False, verbose=False,
+        now=datetime.now(timezone.utc) + timedelta(days=7),
+    )
+    assert bio_later.oldest[0].age_days == pytest.approx(first.age_days, abs=1e-6)
+
+
 # --------------------------------------------------------------------------
 # A14: filler / no-narrative oldest entries
 # --------------------------------------------------------------------------
@@ -608,7 +641,16 @@ def test_graveyard_groups_a_multi_file_deletion_into_one_headstone(repo: Path):
     # the wording must not claim otherwise.
     assert "12" in graves[0].detail
     assert "history between them" not in graves[0].detail
-    assert "not shared history" in graves[0].detail
+    # A23 (26-08-22 regen2 audit): "(summed per file, not shared history)"
+    # used to be repeated inline in every such entry's own detail sentence —
+    # spec-speak a reader meets once per grouped deletion. It no longer lives
+    # in the per-entry text at all; the same clarification is now stated once,
+    # as a caption on the "Deleted" subsection itself (see the render test
+    # below), not per entry.
+    assert "not shared history" not in graves[0].detail
+    bio = Biography(stats=RepoStats(name="x"), graveyard=entries)
+    for text in (to_html(bio), to_markdown(bio)):
+        assert "not a measure of history the files share" in text
 
 
 def test_graveyard_abandonment_does_not_claim_a_live_file_is_gone():
@@ -2328,6 +2370,30 @@ def test_parse_iso_normalises_every_shape_git_emits():
     assert bio_mod._parse_iso("not a date") is None
 
 
+def test_short_date_renders_in_the_authors_own_offset_not_utc():
+    """A20 (26-08-22 regen2 audit): a commit made 2026-05-31 00:10 +0100 is
+    2026-05-30 23:10 UTC — `_parse_iso`'s UTC normalisation (correct for
+    arithmetic) turned a calendar-date *display* of it into "2026-05-30", a
+    day earlier than what both the author and GitHub's UI show. `_short_date`/
+    `_month` (and therefore `_md_date`, which is `_short_date` plus escaping)
+    must read the commit's own offset instead.
+    """
+    assert bio_mod._short_date("2026-05-31T00:10:00+01:00") == "2026-05-31"
+    assert bio_mod._month("2026-05-31T00:10:00+01:00") == "May 2026"
+    # An offset-less stamp still falls back to UTC — unchanged, and still
+    # laptop-independent (mirrors _parse_iso's own contract).
+    assert bio_mod._short_date("2026-05-31T00:10:00") == "2026-05-31"
+    # The other direction: west of UTC, a late local evening lands on the
+    # *next* UTC calendar day — the display must still read the earlier,
+    # local date, not the later UTC-normalised one.
+    assert bio_mod._short_date("2026-05-31T23:30:00-05:00") == "2026-05-31"
+    # Arithmetic (`_parse_iso`) is unaffected — it still normalises to UTC,
+    # which is what every age/sort/delta computation in this module needs.
+    assert bio_mod._parse_iso("2026-05-31T00:10:00+01:00") == datetime(
+        2026, 5, 30, 23, 10, tzinfo=timezone.utc
+    )
+
+
 def test_noise_and_metadata_path_classification():
     assert bio_mod._is_noise_path("node_modules/x/index.js")
     assert bio_mod._is_noise_path("sprawl/exporters/vendor/graphology.umd.min.js")
@@ -2714,6 +2780,28 @@ def test_fallback_remote_citation_is_unlinked_when_the_commit_is_fork_local(tmp_
     assert f"https://github.com/demo/upstream/commit/{local_sha}" not in md
 
 
+def test_fallback_remote_banner_states_the_discontinuity_once(tmp_path: Path):
+    """F1 (26-08-22 regen2 audit suggested enhancement): a distinct
+    provenance signal from A1/A2's rename banner — this repo's own `origin`
+    did not resolve, so every citation link on the page points at a
+    *different* repository (the fallback remote). `repo_url_reachable`
+    already gates individual citation links on this silently (see the two
+    tests above); this states it once, up front, instead of leaving a
+    reader to notice a scatter of unlinked citations and guess why.
+    """
+    fork_root, _shared_sha, _local_sha = _fork_and_upstream(tmp_path)
+    bio = build_biography(nx.Graph(), {}, fork_root, llm=False, verbose=False)
+    assert bio.fallback_remote_name == "upstream"
+    banner = bio_mod._fallback_remote_banner(bio.fallback_remote_name)
+    assert "upstream" in banner
+    assert "different repository" in banner
+    html, md = to_html(bio), to_markdown(bio)
+    assert "different repository" in html
+    assert "different repository" in md
+    # A repo whose own `origin` resolves needs no such banner.
+    assert bio_mod._fallback_remote_banner("") == ""
+
+
 def test_story_overflow_is_collapsed_not_discarded():
     """A8: the cap used to be enforced by throwing the tail away."""
     G = nx.Graph()
@@ -3079,7 +3167,14 @@ def test_regions_are_named_after_the_file_or_directory_that_dominates_them():
     labels = derive(G, communities)
     assert labels[0] == "pkg/core.py"
     assert labels[1] == "vendor"
-    assert labels[2] == "hub_fn"          # label_communities_by_hub, () stripped
+    # A22 (26-08-22 regen2 audit): label_communities_by_hub's own label for
+    # this community's hub is the bare symbol "hub_fn" (its "()" stripped) —
+    # a real, useful label in a graph report, but not something a reader can
+    # place on a map of paths. derive_community_labels now recognises a
+    # non-path-shaped hub label and falls back to that same hub's own
+    # source_file ("x/1.py") instead of shipping the bare symbol as a region
+    # name — see _is_path_shaped/_hub_source_file.
+    assert labels[2] == "x/1.py"
     assert labels[3] == "Community 3"
     # Deterministic: the same graph must produce byte-identical names.
     assert derive(G, communities) == labels
@@ -3087,6 +3182,23 @@ def test_regions_are_named_after_the_file_or_directory_that_dominates_them():
     explicit = derive(G, communities, {0: "The core", 1: ""})
     assert explicit[0] == "The core"
     assert explicit[1] == "vendor", "a blank explicit label must not win"
+
+
+def test_bare_symbol_hub_label_falls_all_the_way_back_when_no_source_file_exists():
+    """A22: the fallback in the test above (a bare symbol hub label ->
+    that hub's own source_file) needs a source_file to fall back to. When the
+    hub node genuinely has none, the bare symbol must still never reach the
+    region name — the last resort ("Community {cid}") applies instead of
+    shipping a code symbol as a path.
+    """
+    derive = bio_mod.derive_community_labels
+    G = nx.Graph()
+    G.add_node("hub", label="Depends()", community=7)  # no source_file at all
+    G.add_node("c1", label="c1", community=7)
+    G.add_edge("hub", "c1")
+    labels = derive(G, {7: ["hub", "c1"]})
+    assert labels[7] == "Community 7"
+    assert "Depends" not in labels[7]
 
 
 def test_colliding_region_labels_are_disambiguated_deterministically():
@@ -3156,6 +3268,55 @@ def test_colliding_region_labels_are_disambiguated_deterministically():
     # HTML/Markdown twins of one run) print the same names.
     assert derive(G, communities) == labels
     assert derive(G, communities) == derive(G, communities)
+
+
+def test_region_display_name_strips_every_disambiguator_shape():
+    """A22 (26-08-22 regen2 audit): `_distinguishing_suffix`'s three possible
+    shapes are real information about *why* a region's derived name differs
+    from a sibling's — useful on the map's own per-circle hover title, spec-
+    speak in a legend row. `_region_display_name` (legend-only) must strip
+    all three, and leave an undecorated name untouched.
+    """
+    strip = bio_mod._region_display_name
+    assert strip("tests (near fastapi/security/)") == "tests"
+    assert strip("sprawl/extract.py (with build.py)") == "sprawl/extract.py"
+    assert strip("fastapi/routing.py (2)") == "fastapi/routing.py"
+    assert strip("sprawl/extract.py") == "sprawl/extract.py"
+
+
+def test_legend_region_groups_merges_case_and_suffix_duplicates_with_summed_counts():
+    """A22: two real, distinct regions ("FastAPI" majority-named from a class
+    a community's structural hub happens to be, "fastapi" majority-named
+    from a directory) or a disambiguated pair ("tests" / "tests (near ...)")
+    read as the same subject in a legend, even though each is a genuinely
+    different map circle. The legend groups them; the underlying per-circle
+    map — ordinals, hover titles — is untouched (this function only ever
+    reads `region_labels`, a display list).
+    """
+    group = bio_mod._legend_region_groups
+    rows = group([
+        (0, "FastAPI", 113),
+        (1, "fastapi", 90),
+        (2, "tests", 38),
+        (3, "tests (near fastapi/security/)", 42),
+        (4, "sprawl/wiki.py", 12),
+    ])
+    by_label = {label: (ordinals, count) for ordinals, label, count in rows}
+    assert set(by_label) == {"FastAPI", "tests", "sprawl/wiki.py"}
+    fastapi_ordinals, fastapi_count = by_label["FastAPI"]
+    assert set(fastapi_ordinals) == {0, 1}
+    assert fastapi_count == 113 + 90
+    tests_ordinals, tests_count = by_label["tests"]
+    assert set(tests_ordinals) == {2, 3}
+    assert tests_count == 38 + 42
+    # Order is by summed count descending: merged "FastAPI" (203) outranks
+    # merged "tests" (80), which outranks "sprawl/wiki.py" (12).
+    assert [label for _o, label, _c in rows] == ["FastAPI", "tests", "sprawl/wiki.py"]
+    # Deterministic: two calls over the same input produce the same order.
+    assert group([
+        (0, "FastAPI", 113), (1, "fastapi", 90), (2, "tests", 38),
+        (3, "tests (near fastapi/security/)", 42), (4, "sprawl/wiki.py", 12),
+    ]) == rows
 
 
 def test_a_derived_label_colliding_with_an_explicit_one_is_suffixed_not_the_explicit_one():
@@ -3593,7 +3754,7 @@ def test_comparison_table_is_computed_live_from_the_worked_corpora():
     the table silently goes stale the next time those corpora change.
     """
     repo_root = Path(__file__).resolve().parents[1]
-    for slug, _label, _nodes, _edges, _files in bio_mod.REFERENCE_GRAPHS:
+    for slug, _label, _nodes, _edges, _files, _is_public in bio_mod.REFERENCE_GRAPHS:
         graph_path = repo_root / "worked" / slug / "graph.json"
         if not graph_path.exists():
             pytest.skip(f"worked/{slug}/graph.json not present in this checkout")
@@ -3609,6 +3770,37 @@ def test_comparison_table_is_computed_live_from_the_worked_corpora():
     # all — it is excluded from the built distribution) falls back cleanly
     # instead of raising or silently dropping the row.
     assert bio_mod._live_reference_stats("does-not-exist") is None
+
+
+def test_a_non_public_reference_graph_entry_never_leaks_its_name(monkeypatch):
+    """F2 (26-08-22 regen2 audit suggested enhancement): A3 removed the two
+    private/someone-else's-project corpora that used to be named here by
+    hand, after a published biography had already printed their names. This
+    is the systemic guard against that recurring: a `REFERENCE_GRAPHS` entry
+    now has to say `is_public=True` explicitly, and a `False` one's real
+    label/slug must never reach a rendered row — checked here against a
+    synthetic private entry, not against a real repo, since every entry
+    actually shipped today is public.
+    """
+    monkeypatch.setattr(
+        bio_mod, "REFERENCE_GRAPHS",
+        (
+            ("does-not-exist-public", "totally-public-corpus", 10, 20, 3, True),
+            ("does-not-exist-private", "rsl-siege-manager", 40, 80, 12, False),
+        ),
+    )
+    rows = bio_mod._reference_graphs()
+    labels = [label for label, *_rest in rows]
+    assert "totally-public-corpus" in labels
+    assert not any("rsl-siege-manager" in label for label in labels)
+    assert any("private corpus" in label for label in labels)
+    # Wired into the real rendered table too.
+    stats = RepoStats(name="my-repo", node_count=500, edge_count=900, tracked_files=50)
+    html = bio_mod._comparison_html(Biography(stats=stats))
+    md = to_markdown(Biography(stats=stats))
+    for text in (html, md):
+        assert "rsl-siege-manager" not in text
+        assert "private corpus" in text
 
 
 # --------------------------------------------------------------------------
@@ -3776,12 +3968,50 @@ def test_author_sentence_states_the_no_attribution_policy(repo: Path, graph):
                                single_commit_authors=0)
     sentence_no_tail = bio_mod._author_sentence(stats_no_tail)
     assert "counts authors, not credit" in sentence_no_tail
-    # Wired into both real page formats.
+    # Wired into both real page formats. This fixture repo's own real commit
+    # history is small enough that one synthetic author made every commit
+    # (a 100% share) — overridden here to keep this test on the "no single
+    # author dominates" branch (A25's own dominant-author branch is covered
+    # separately, below).
     bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
     bio.stats.author_count = 199
     bio.stats.single_commit_authors = 133
+    bio.stats.top_author = ""
+    bio.stats.top_author_commits = 0
     for text in (to_html(bio), to_markdown(bio)):
         assert "counts authors, not credit" in text
+
+
+def test_author_sentence_names_the_top_author_past_a_real_majority():
+    """A25 (26-08-22 regen2 audit): a 60 KB biography of a project one person
+    wrote well over half of, that still says "none is singled out here",
+    reads as evasive rather than careful (the audit's own example: FastAPI,
+    Sebastian Ramirez, never named). Past a real majority share of the
+    commit log — a measured fact about this log, not an inference about who
+    started the project or deserves credit for it — the policy sentence is
+    replaced by one that names them and states the share.
+    """
+    stats = RepoStats(
+        name="demo", author_count=50, commit_count=1000,
+        single_commit_authors=10, top_author="Ada Lovelace", top_author_commits=650,
+    )
+    sentence = bio_mod._author_sentence(stats)
+    assert "Ada Lovelace" in sentence
+    assert "65%" in sentence
+    assert "counts authors, not credit" not in sentence
+    # Exactly 50% (not a majority) must still keep the no-attribution policy.
+    stats_tied = RepoStats(
+        name="demo", author_count=10, commit_count=100,
+        single_commit_authors=0, top_author="Ada Lovelace", top_author_commits=50,
+    )
+    tied_sentence = bio_mod._author_sentence(stats_tied)
+    assert "Ada Lovelace" not in tied_sentence
+    assert "counts authors, not credit" in tied_sentence
+    # Wired into both real page formats.
+    bio = Biography(stats=stats)
+    for text in (to_html(bio), to_markdown(bio)):
+        assert "Ada Lovelace" in text
+        assert "65%" in text
 
 
 # --------------------------------------------------------------------------

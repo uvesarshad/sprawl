@@ -561,6 +561,14 @@ class RepoStats:
     #: measurement that explains it without knowing anything about the
     #: repository. (On this one: 133 of the 199 are one-commit names.)
     single_commit_authors: int = 0
+    #: A25: the single busiest name in the commit log, and how many commits
+    #: it made — set alongside `single_commit_authors`, from the same
+    #: `Counter(c.author for c in commits)`. Empty/zero when there is no
+    #: history to count. `_author_sentence` only ever *reads* this to decide
+    #: whether to name them (its own top-of-file AGENT NOTE explains the
+    #: default policy of not doing so); nothing here ranks or credits anyone.
+    top_author: str = ""
+    top_author_commits: int = 0
 
     @property
     def age_phrase(self) -> str:
@@ -672,6 +680,16 @@ class Biography:
     #: ``graphify/`` -> ``sprawl/``. ``None`` means no such rename was
     #: detected, and every era-level date gate this drives is a no-op.
     top_rename: "TopLevelRename | None" = None
+    #: F1: the remote name :attr:`repo_url` actually came from, set only when
+    #: it is a non-``origin`` fallback (see :class:`RemoteResolution`) — e.g.
+    #: ``"upstream"`` on a fork whose own ``origin`` does not resolve to a
+    #: forge this module knows. A second, independent provenance signal from
+    #: A1/A2's rename banner: not "this repo was renamed", but "citation
+    #: links on this page point at a *different* repository than the one
+    #: being narrated, and this checkout's own commits since any fork point
+    #: are not guaranteed to be on it" — see :func:`_fallback_remote_banner`.
+    #: Empty means :attr:`repo_url` is ``origin`` (or unset); no such gap.
+    fallback_remote_name: str = ""
 
 
 # --------------------------------------------------------------------------
@@ -679,12 +697,19 @@ class Biography:
 # --------------------------------------------------------------------------
 
 
-def _parse_iso(value: object) -> datetime | None:
-    """Parse git's ``%aI`` (and the ``%ai`` / bare-``Z`` shapes) to aware UTC.
+def _parse_iso_local(value: object) -> datetime | None:
+    """Parse git's ``%aI`` (and the ``%ai`` / bare-``Z`` shapes), own offset kept.
 
-    Mirrors ``excavate._parse_commit_date``'s contract — an offset-less stamp
-    is assumed UTC rather than local, so nothing here can depend on the laptop
-    the biography was generated on.
+    An offset-less stamp is assumed UTC rather than local (mirrors
+    ``excavate._parse_commit_date``'s contract, so nothing here can depend on
+    the laptop the biography was generated on) — but a stamp that *does*
+    carry an offset keeps it. Every ``Commit.date`` already carries the
+    author's own offset (``%aI`` in :data:`_HISTORY_FORMAT`), so this is what
+    a calendar-date *display* must read off directly (A20): converting to UTC
+    first, as :func:`_parse_iso` does for arithmetic, turns a commit made
+    ``2026-05-31 00:10 +0100`` into ``2026-05-30 23:10``, a day earlier than
+    what both the author and GitHub's UI show, for every commit made after
+    local midnight but before UTC midnight.
     """
     if not value:
         return None
@@ -707,7 +732,18 @@ def _parse_iso(value: object) -> datetime | None:
             return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    return parsed
+
+
+def _parse_iso(value: object) -> datetime | None:
+    """:func:`_parse_iso_local`, normalised to UTC — for arithmetic only.
+
+    Sorting, deltas and chart x-positions need every timestamp on one common
+    axis; a calendar-date *display* needs the opposite (see
+    :func:`_parse_iso_local`'s docstring) and must not call this.
+    """
+    parsed = _parse_iso_local(value)
+    return parsed.astimezone(timezone.utc) if parsed else None
 
 
 def _humanise_days(days: float) -> str:
@@ -723,12 +759,12 @@ def _humanise_days(days: float) -> str:
 
 
 def _short_date(value: object) -> str:
-    parsed = _parse_iso(value)
+    parsed = _parse_iso_local(value)
     return parsed.strftime("%Y-%m-%d") if parsed else _clean(value, 32)
 
 
 def _month(value: object) -> str:
-    parsed = _parse_iso(value)
+    parsed = _parse_iso_local(value)
     return parsed.strftime("%b %Y") if parsed else _clean(value, 32)
 
 
@@ -2207,6 +2243,11 @@ def build_graveyard(
         # single bulk rename produced "10 files, 20 commits of history
         # between them", which overstates what the number actually is (A2).
         touches = "commit touch" if life == 1 else "commit touches"
+        # A23: "(summed per file, not shared history)" was spec-speak inline
+        # in a sentence a reader meets six times on this repo's own
+        # biography — the clarification it makes now lives once, as a
+        # caption on the "Deleted" subsection itself (both formats), not
+        # repeated per entry.
         buried.append(
             (
                 life,
@@ -2215,8 +2256,8 @@ def build_graveyard(
                     title=shown,
                     detail=(
                         f"{len(paths)} file{plural} removed together, "
-                        f"{life:,} {touches} between them in total (summed per "
-                        f"file, not shared history): {_clean(commit.subject, 200)}"
+                        f"{life:,} {touches} between them in total: "
+                        f"{_clean(commit.subject, 200)}"
                     ),
                     citation=Citation(sha=commit.sha, date=commit.date),
                     subject=commit.subject,
@@ -3169,6 +3210,47 @@ def _majority_share(counts: Counter, total: int) -> str:
     return name if count >= COMMUNITY_LABEL_MAJORITY * total else ""
 
 
+#: A22: a file extension is 1-8 word characters after a dot at the very end
+#: of the string — long enough for anything real ("py", "tsx", "graphql"),
+#: short enough that it can never accidentally match a sentence.
+_PATH_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+
+
+def _is_path_shaped(name: str) -> bool:
+    """True when ``name`` reads as a path — has a "/" or a file extension —
+    rather than a bare code symbol (A22).
+
+    :func:`sprawl.cluster.label_communities_by_hub`'s structural-hub fallback
+    names a community after its highest-degree member's own display label,
+    which for a community with no single dominant file or directory is often
+    a class or function name (``UploadFile``, ``Depends``, ``Query``) — a
+    real, useful label in a graph report, but not something a reader can
+    place on a map of paths. Used only to gate that one fallback branch in
+    :func:`derive_community_labels`; a majority file/dir candidate is always
+    path-shaped by construction and never needs this check.
+    """
+    if not name:
+        return False
+    return "/" in name or bool(_PATH_EXT_RE.search(name))
+
+
+def _hub_source_file(G: nx.Graph, members: list[str]) -> str:
+    """The community's structural hub's own ``source_file`` (A22 fallback).
+
+    Same hub-selection tie-break as
+    :func:`sprawl.cluster.label_communities_by_hub` (highest degree, ties
+    broken by node id ascending) — deliberately re-run here rather than
+    calling that function, since it returns the hub's display *label*
+    (sometimes a bare symbol, the very thing :func:`_is_path_shaped` exists
+    to catch) and not its file.
+    """
+    present = [n for n in members if n in G]
+    if not present:
+        return ""
+    hub = min(present, key=lambda n: (-G.degree(n), str(n)))
+    return str((G.nodes[hub] or {}).get("source_file") or "").strip()
+
+
 def _distinguishing_suffix(base: str, files: Counter, dirs: Counter) -> str:
     """A human distinguisher for a community whose derived name collided with
     another community's, drawn from what *else* dominates this specific
@@ -3289,7 +3371,21 @@ def derive_community_labels(
             from sprawl.cluster import label_communities_by_hub
 
             hub_labels = label_communities_by_hub(G, communities)
-        derived[cid] = str(hub_labels.get(cid) or "").strip() or f"Community {cid}"
+        hub_label = str(hub_labels.get(cid) or "").strip()
+        # A22: label_communities_by_hub names a community after its
+        # structural hub's own display label, which for a community with no
+        # dominant file or directory is often a bare class/function name
+        # ("UploadFile", "Depends", "Query") — a real, useful label in a
+        # graph report, but not a path a reader can place on a map of paths.
+        # A path-shaped hub label (some file-type nodes' own `label` is
+        # already their filename) is kept as before; a non-path-shaped one
+        # falls back to that same hub's `source_file` — still deterministic,
+        # still real, just a path instead of a symbol — before giving up to
+        # the bare ordinal.
+        if hub_label and _is_path_shaped(hub_label):
+            derived[cid] = hub_label
+        else:
+            derived[cid] = _hub_source_file(G, members) or f"Community {cid}"
 
     # A16: a derived name that is already claimed — by an explicit label or
     # by another derived one — gets disambiguated rather than shipped as a
@@ -3564,6 +3660,13 @@ def build_biography(
         # repo-agnostic counterweight to a headline author count.
         by_author = Counter(c.author for c in commits if c.author)
         stats.single_commit_authors = sum(1 for n in by_author.values() if n == 1)
+        # A25: same Counter, no extra pass — ties break on the name itself
+        # (ascending) for the same run-to-run determinism every other
+        # tie-break in this module already keeps.
+        if by_author:
+            stats.top_author, stats.top_author_commits = min(
+                by_author.items(), key=lambda kv: (-kv[1], kv[0])
+            )
 
     deduped = dedupe_nodes_by_source(G)
     stats.excavated_nodes = sum(
@@ -3604,6 +3707,9 @@ def build_biography(
             else None
         ),
         top_rename=top_rename,
+        # F1: same condition as repo_url_reachable above, named for the
+        # banner rather than the citation-gating logic that already reads it.
+        fallback_remote_name=resolution.name if resolution.is_fallback else "",
     )
     bio.activity = build_activity(commits)
     # The single source of truth for "scar commits" anywhere on the page:
@@ -3632,7 +3738,24 @@ def build_biography(
         verbose=verbose,
     )
 
-    bio.oldest = rank_oldest(G, first_touch, present, counts, now=reference)
+    # A24: the header's "age" stat (`stats.age_days`, set above) measures
+    # "first commit to last commit" — the repo's own committed lifespan,
+    # deterministic and independent of when this page happens to be
+    # generated (its <abbr> already says so explicitly). `rank_oldest`'s
+    # per-entry "X ago" used to measure from wall-clock `reference` instead
+    # — so the *same* first-commit date could read "4.3 months old" in the
+    # header and "4.5 months ago" in the "60 seconds" section purely because
+    # the machine generating the page ran a few days after the repo's own
+    # last commit, not because the two sentences described different
+    # things. Anchoring both to the repo's own last commit (falling back to
+    # `reference` only when there is no commit history to anchor to) makes
+    # every age figure on the page describe the same "as of" point, and
+    # makes a re-render of an unchanged history reproduce the same ages the
+    # way this module's other deterministic passes already do — unlike
+    # `bio.generated_at` (set above, from `reference`), which is
+    # deliberately still the real wall-clock generation time, not this.
+    age_reference = commits[-1].when if commits and commits[-1].when else reference
+    bio.oldest = rank_oldest(G, first_touch, present, counts, now=age_reference)
     if not bio.oldest and commits:
         bio.gaps["oldest"] = (
             "no path in the current tree has more than one commit behind it — "
@@ -4507,7 +4630,14 @@ def _section(
         f'<span class="kicker">{kicker}</span>'
         f"<h2>{_esc(title, 200)}</h2></span></summary>"
         f'<div class="secbody">'
-        + (f'<p class="note">{_esc_with_code(note, 700)}</p>' if note else "")
+        # A23: 700 used to leave only ~130 chars of headroom above the
+        # "most scarred" intro's own base length for whatever
+        # `_scarred_test_skew_note` appends — comfortable for a short note,
+        # not for one naming a long path, and tighter still once A23 added a
+        # sentence explaining the "8 of N" narrated-incident cap to that same
+        # intro. 1000 restores real headroom without meaningfully lengthening
+        # any of this module's other, much shorter section notes.
+        + (f'<p class="note">{_esc_with_code(note, 1000)}</p>' if note else "")
         + inner
         + "</div></details></section>"
     )
@@ -4944,10 +5074,23 @@ def build_interactive_map(
 #: they render in this constant's own order, with the narrated repo's row
 #: always last — and the caption says plainly that this is scale/shape
 #: context against two small synthetic benchmarks, not a ranking.
-REFERENCE_GRAPHS: tuple[tuple[str, str, int, int, int], ...] = (
-    # (slug, label, nodes, edges, files)
-    ("httpx", "httpx (synthetic benchmark)", 144, 330, 6),
-    ("mixed-corpus", "mixed-corpus (synthetic benchmark)", 22, 38, 3),
+#: F2 (26-08-22 regen2 audit): A3 removed the two private/someone-else's-
+#: project corpora (``karpathy-repos``, ``rsl-siege-manager``) that used to
+#: be named here by hand, after the fact, once a published biography had
+#: already printed their names. This ``is_public`` field is the systemic
+#: guard against that recurring: a developer adding a new entry has to say
+#: so explicitly, not by omission. Deliberately not a network call
+#: (``gh repo view``) — this module's design is offline-first throughout
+#: (see docs/overview.md's "deterministic-first" note), and a *fixed,
+#: hand-curated* reference-corpus list is exactly the case where a
+#: maintained allowlist costs nothing: nobody adds a row here without
+#: reading this comment. ``_reference_graphs``/``_reference_scar_comparison``
+#: read this flag and never let a ``False`` row's real ``label``/``slug``
+#: reach a rendered row — see their own docstrings.
+REFERENCE_GRAPHS: tuple[tuple[str, str, int, int, int, bool], ...] = (
+    # (slug, label, nodes, edges, files, is_public)
+    ("httpx", "httpx (synthetic benchmark)", 144, 330, 6, True),
+    ("mixed-corpus", "mixed-corpus (synthetic benchmark)", 22, 38, 3, True),
 )
 
 
@@ -4983,19 +5126,47 @@ def _live_reference_stats(slug: str) -> tuple[int, int, int] | None:
     return (len(nodes), len(links), len(files))
 
 
+def _private_corpus_label(slug: str) -> str:
+    """A stable, name-free display label for a non-``is_public``
+    :data:`REFERENCE_GRAPHS` entry (F2).
+
+    Ordinal is the entry's position among *only* the private entries, fixed
+    by :data:`REFERENCE_GRAPHS`' own order — computed the same way from
+    every call site, so "a private corpus (2)" means the same corpus in the
+    comparison table and in the scar-density line beneath it, even though
+    those two are built by separate loops that may not visit the same rows
+    (a corpus can be missing live scar data and still appear in the table).
+    """
+    private_slugs = [s for s, _l, _n, _e, _f, is_public in REFERENCE_GRAPHS if not is_public]
+    try:
+        ordinal = private_slugs.index(slug) + 1
+    except ValueError:
+        ordinal = 0
+    return f"a private corpus ({ordinal})" if ordinal else "a private corpus"
+
+
 def _reference_graphs() -> list[tuple[str, int, int, int]]:
-    """``[(label, nodes, edges, files)]`` for the four shipped reference corpora.
+    """``[(label, nodes, edges, files)]`` for the shipped reference corpora.
 
     Live-measured from ``worked/<slug>/graph.json`` whenever that file is on
     disk (this repo's own checkout); falls back to :data:`REFERENCE_GRAPHS`'
     baked-in constants otherwise, row by row, so one missing corpus cannot
     blank the rest.
+
+    F2: a row whose :data:`REFERENCE_GRAPHS` entry is not ``is_public`` never
+    has its real ``label`` (or the ``slug`` it was built from) reach this
+    return value — only its graph-shape numbers do, under a generic,
+    numbered "a private corpus" label. The guard lives here, not only in the
+    constant's own comment, so a future row added without reading that
+    comment still cannot leak a name through this function.
     """
     rows = []
-    for slug, label, nodes, edges, files in REFERENCE_GRAPHS:
+    for slug, label, nodes, edges, files, is_public in REFERENCE_GRAPHS:
         live = _live_reference_stats(slug)
         if live is not None:
             nodes, edges, files = live
+        if not is_public:
+            label = _private_corpus_label(slug)
         rows.append((label, nodes, edges, files))
     return rows
 
@@ -5052,12 +5223,17 @@ def _reference_scar_comparison(bio: Biography) -> str:
     after :func:`dedupe_nodes_by_source`), so the two numbers are directly
     comparable. A corpus with no local source tree to excavate is silently
     absent from the line rather than shown as a fabricated zero.
+
+    F2: same anonymization as :func:`_reference_graphs` for a non-public
+    entry — its real ``label``/``slug`` never reaches this line either.
     """
     parts: list[str] = []
-    for slug, label, *_rest in REFERENCE_GRAPHS:
+    for slug, label, *_rest, is_public in REFERENCE_GRAPHS:
         live = _live_reference_scar_density(slug)
         if live is None:
             continue
+        if not is_public:
+            label = _private_corpus_label(slug)
         touches, excavated = live
         density = touches / max(1, excavated)
         parts.append(f"{label} {density:.2f}/file ({touches:,} across {excavated:,} files)")
@@ -5263,6 +5439,35 @@ def _top_rename_banner(top_rename: "TopLevelRename | None") -> str:
     )
 
 
+def _fallback_remote_banner(fallback_remote_name: str) -> str:
+    """F1: state a detected fork/fallback-remote discontinuity, same
+    placement rule as :func:`_top_rename_banner` (both stack, rename first,
+    when a page happens to have both — a rename is about the repo's own
+    identity, this is about where its *links* point).
+
+    A distinct provenance gap from A1/A2's rename detection: this repo's own
+    ``origin`` did not resolve to a forge, so every citation link on this
+    page targets a *different* repository (the fallback remote, typically
+    ``upstream`` on a fork) than the one being narrated — and that remote is
+    generally missing this checkout's own commits made after any fork point
+    (:func:`detect_repo_remote`'s own contract). :attr:`Biography.repo_url_reachable`
+    already gates individual citation links on this exact signal, silently;
+    this states it once, up front, instead of leaving a reader to notice a
+    scatter of unlinked citations and guess why. Empty string when
+    ``repo_url`` is ``origin`` (or unset) — most repositories never hit this.
+    """
+    if not fallback_remote_name:
+        return ""
+    return (
+        f"This checkout's own origin remote could not be resolved, so "
+        f"commit and PR links below point at its {fallback_remote_name} "
+        "remote instead — a different repository. Commits made in this "
+        "checkout since it last diverged from that remote may not be "
+        "reachable there; a citation whose commit is not found on it "
+        "renders as plain text rather than a broken link."
+    )
+
+
 def _scar_sentence(stats: RepoStats) -> str:
     """One definition of "scar commit" vs "narrated incident", stated once.
 
@@ -5316,6 +5521,18 @@ _AUTHOR_POLICY_SENTENCE = (
     "not reliably who started the project, so none is singled out here."
 )
 
+#: A25 (26-08-22 regen2 audit): the policy sentence above is the right
+#: default — "most commits" is a weak, sometimes-wrong proxy for "who
+#: started this" or "who deserves credit". But past a real majority, the
+#: caution flips into its own kind of misleading: a 60 KB biography of a
+#: project one person wrote well over half of, that still says "none is
+#: singled out here", reads as evasive rather than careful (the audit's own
+#: example: FastAPI, ~60%+ Sebastián Ramírez, never named). This is not
+#: "crowning a creator" — share of *this repo's own commit log*, a measured
+#: fact, not an inference about who started anything or who deserves credit
+#: for it.
+_DOMINANT_AUTHOR_SHARE = 0.5
+
 
 def _author_sentence(stats: RepoStats) -> str:
     """Why a four-month-old repository can honestly claim 199 authors.
@@ -5324,7 +5541,10 @@ def _author_sentence(stats: RepoStats) -> str:
     gap between them do the explaining. Nothing here knows or asks which
     repository it is describing, and it does not guess *why* the tail is long —
     it says what both readings look like and leaves the number honest. It also
-    never names a single author (see :data:`_AUTHOR_POLICY_SENTENCE`).
+    never names a single author (see :data:`_AUTHOR_POLICY_SENTENCE`) —
+    *unless* one holds a real majority of the log (see
+    :data:`_DOMINANT_AUTHOR_SHARE`), in which case the non-attribution
+    sentence is replaced, not appended to, by :func:`_dominant_author_note`.
     """
     if stats.author_count <= 1 or not stats.commit_count:
         return ""
@@ -5333,8 +5553,18 @@ def _author_sentence(stats: RepoStats) -> str:
         f"{stats.author_count:,} distinct names appear as commit authors in this "
         "history"
     )
+    share = (
+        stats.top_author_commits / stats.commit_count if stats.commit_count else 0.0
+    )
+    dominant = (
+        _dominant_author_note(
+            stats.top_author, stats.top_author_commits, stats.commit_count, share
+        )
+        if stats.top_author and share > _DOMINANT_AUTHOR_SHARE
+        else _AUTHOR_POLICY_SENTENCE
+    )
     if not tail:
-        return line + "." + _AUTHOR_POLICY_SENTENCE
+        return line + "." + dominant
     return (
         f"{line}, but {tail:,} of them "
         f"{'appears' if tail == 1 else 'appear'} on exactly one commit. A tail "
@@ -5342,7 +5572,18 @@ def _author_sentence(stats: RepoStats) -> str:
         "history imported, forked or squashed in from somewhere else looks "
         "like — either way, the headline number counts names in the log, not "
         "people working on this today."
-    ) + _AUTHOR_POLICY_SENTENCE
+    ) + dominant
+
+
+def _dominant_author_note(name: str, commits: int, total: int, share: float) -> str:
+    """A25: replaces :data:`_AUTHOR_POLICY_SENTENCE` when one name holds a
+    real majority of the commit log — see that constant's own note on why
+    this is a measured fact (share of this log), not a "creator" inference.
+    """
+    return (
+        f" One name accounts for most of it: {name} alone is {share:.0%} of "
+        f"these commits ({commits:,} of {total:,})."
+    )
 
 
 #: Three badge words a stranger cannot decode from context. Static markup, no
@@ -5426,13 +5667,21 @@ def _narrated_incidents_label(shown: int, total: int) -> str:
     """"8 narrated incidents" — or "8 of 42" once the cap actually cuts something.
 
     ``shown`` is ``len(node.stories)``/``len(lb.stories)``, itself bounded at
-    build time by :data:`MAX_STORIES_COLLAPSED`; the excavation's true scar
-    count (``node.scar_count``) can run well past that cap (A15: a card badged
-    "8 narrated incidents" sat on a file with 42 actual scar commits, and nine
-    other cards showing the identical "8" made it read as a coincidence rather
-    than the cap it was). The "of N" only appears when the cap actually
-    cut something — a file whose every scar was narrated keeps the plain
-    phrasing rather than gaining a redundant "of 8".
+    build time by :data:`MAX_STORIES_COLLAPSED` (14, this module's own render
+    cap) — but the number that actually binds almost every time is one this
+    module does not control: ``sprawl.distill.MAX_SCARS`` (8) caps how many
+    scar entries the excavation *stores per node in the first place*, so
+    ``node.scar_count`` (the real, uncapped commit count) can run well past
+    what ``node.stories`` will ever hold. A23 (26-08-22 regen2 audit)'s
+    finding (a card badged "8 narrated incidents" sat on a file with 42
+    actual scar commits, and six other cards on the same page showed the
+    identical "8") read as a stuck display counter; it is real, upstream
+    data scarcity, not a rendering
+    bug — the callers of this function say so once, in prose, rather than
+    leaving a reader to infer it from six identical "8"s. The "of N" only
+    appears when the cap actually cut something — a file whose every scar was
+    narrated (``total <= 8``) keeps the plain phrasing rather than gaining a
+    redundant "of 8".
     """
     if total > shown:
         return f"{shown:,} of {total:,} narrated incidents"
@@ -5482,6 +5731,59 @@ def _swatch(color: object) -> str:
     return f' style="background:{text}"' if _HEX_RE.match(text) else ""
 
 
+#: A22: the trailing disambiguator suffix `derive_community_labels`/
+#: `_distinguishing_suffix` add to a colliding derived name — `" (2)"`,
+#: `" (near fastapi/security/)"`, `" (with build.py)"` (that function's three
+#: possible shapes, in the same order it tries them). Real information about
+#: *why* a circle's caption differs from a sibling that would otherwise read
+#: identically; spec-speak in a legend row a reader meets with no docstring
+#: beside it.
+_REGION_SUFFIX_RE = re.compile(r"\s*\((?:near [^()]+|with [^()]+|\d+)\)\s*$")
+
+
+def _region_display_name(label: str) -> str:
+    """The reader-facing form of a derived region label (A22).
+
+    Strips :data:`_REGION_SUFFIX_RE`'s disambiguator suffix. Only ever used
+    for the *legend* (this function and :func:`_legend_region_groups`) — the
+    map's own per-circle identity (its ordinal, its hover ``<title>``, its
+    on-map text, :attr:`MiniMap.regions`'s source_file->ordinal jump
+    coupling) all read the original, undisambiguated-or-not label and are
+    untouched by this.
+    """
+    return _REGION_SUFFIX_RE.sub("", label).strip() or label
+
+
+def _legend_region_groups(
+    region_labels: list[tuple[int, str, int]],
+) -> list[tuple[tuple[int, ...], str, int]]:
+    """Group :attr:`MiniMap.region_labels` for legend display (A22).
+
+    Two real, distinct regions can each earn a name that differs from
+    another's only by :func:`_region_display_name`'s stripped suffix
+    (``"tests"`` / ``"tests (near fastapi/security/)"``) or by case
+    (``"FastAPI"`` / ``"fastapi"`` — one majority-named from a directory, the
+    other from a class its own community's structural hub happens to be) —
+    correct as distinct *map* labels, confusing as two separate *legend*
+    rows that read as the same subject. Groups by the case-folded, stripped
+    display name; a merged row keeps every underlying ordinal (so a hover or
+    a click can still reach any of them — see :func:`_hero_map_html`'s
+    ``data-regionkey``/``data-jump`` wiring) and sums the node counts. Order
+    is by summed count descending, the same rule the ungrouped list already
+    used, with the display name itself as a final, deterministic tiebreak.
+    """
+    groups: dict[str, list] = {}
+    for ordinal, label, count in region_labels:
+        display = _region_display_name(label)
+        key = display.casefold()
+        entry = groups.setdefault(key, [display, [], 0])
+        entry[1].append(ordinal)
+        entry[2] += count
+    merged = [(tuple(ordinals), display, count) for display, ordinals, count in groups.values()]
+    merged.sort(key=lambda row: (-row[2], row[1]))
+    return merged
+
+
 def _hero_map_html(bio: Biography, linked: set[int], *, has_interactive_map: bool = False) -> str:
     """The region map, as the page's primary visual, with a legend that decodes it.
 
@@ -5514,28 +5816,35 @@ def _hero_map_html(bio: Biography, linked: set[int], *, has_interactive_map: boo
     """
     if not bio.minimap.svg:
         return ""
+    # A22: legend rows are grouped/cleaned, not the raw per-region list — see
+    # _legend_region_groups. A merged row's `data-regionkey` carries every
+    # underlying ordinal, space-separated, so hovering it (or a circle
+    # belonging to any of them) still lights every circle in the group; its
+    # swatch and `data-jump` use the group's first (largest) ordinal, since
+    # a legend row can only show one colour and jump to one place.
+    groups = _legend_region_groups(bio.minimap.region_labels)
     rows = []
-    for ordinal, label, count in bio.minimap.region_labels[:MINIMAP_LEGEND_TILES]:
+    for ordinals, label, count in groups[:MINIMAP_LEGEND_TILES]:
+        lead = ordinals[0]
         inner = (
-            f'<span class="rdot"{_swatch(bio.minimap.region_colors.get(ordinal))}'
+            f'<span class="rdot"{_swatch(bio.minimap.region_colors.get(lead))}'
             ' aria-hidden="true"></span>'
             f'<span class="rname">{_esc(label, 120)}</span>'
             f'<span class="n">{count:,}</span>'
         )
-        if ordinal in linked:
+        keys = " ".join(str(int(o)) for o in ordinals)
+        jump = next((o for o in ordinals if o in linked), None)
+        if jump is not None:
             rows.append(
-                f'<li data-regionkey="{int(ordinal)}">'
-                f'<button type="button" class="rrow" data-jump="{int(ordinal)}">'
+                f'<li data-regionkey="{keys}">'
+                f'<button type="button" class="rrow" data-jump="{int(jump)}">'
                 f"{inner}</button></li>"
             )
         else:
-            rows.append(
-                f'<li data-regionkey="{int(ordinal)}">'
-                f'<span class="rrow">{inner}</span></li>'
-            )
+            rows.append(f'<li data-regionkey="{keys}"><span class="rrow">{inner}</span></li>')
     hidden = "".join(
         f"<li>{_esc(label, 120)} — {count:,} nodes</li>"
-        for _o, label, count in bio.minimap.region_labels[MINIMAP_LEGEND_TILES:40]
+        for _ords, label, count in groups[MINIMAP_LEGEND_TILES:40]
     )
     remaining = max(0, bio.stats.community_count - MINIMAP_LEGEND_TILES)
 
@@ -5805,9 +6114,15 @@ _SCRIPT = """<script>
     var r = el.getAttribute("data-region");
     (byRegion[r] = byRegion[r] || []).push(el);
   });
+  /* A22: a merged legend row's data-regionkey is a space-separated list of
+     every ordinal it groups (one row can now represent more than one real
+     region — see _legend_region_groups) — index the row under each one, so
+     hovering the row lights every circle in the group and hovering any one
+     of those circles lights the row back. */
   [].slice.call(d.querySelectorAll("[data-regionkey]")).forEach(function (el) {
-    var r = el.getAttribute("data-regionkey");
-    (keyRows[r] = keyRows[r] || []).push(el);
+    el.getAttribute("data-regionkey").split(/\\s+/).forEach(function (r) {
+      (keyRows[r] = keyRows[r] || []).push(el);
+    });
   });
   function light(r, on) {
     var c = d.getElementById("rg" + r);
@@ -6064,12 +6379,21 @@ def to_html(
     # in the body (`.graphifyignore`, `graphify/…`) makes sense to a reader —
     # right after the h1, before the orientation paragraph.
     rename_banner = _top_rename_banner(bio.top_rename)
+    # F1: a distinct provenance banner — see _fallback_remote_banner's own
+    # docstring for why this is not a near-duplicate of the rename banner
+    # above. Stacks after it (identity first, then where links point).
+    fallback_banner = _fallback_remote_banner(bio.fallback_remote_name)
 
     hero = (
         '<header class="hero">'
         '<p class="kicker">A repository biography</p>'
         f"<h1>{_esc(stats.name, 120)}</h1>"
         + (f'<p class="caption rename-note">{_esc(rename_banner)}</p>' if rename_banner else "")
+        + (
+            f'<p class="caption rename-note">{_esc(fallback_banner)}</p>'
+            if fallback_banner
+            else ""
+        )
         # The orientation sentence comes *before* the scar-count sub-line on
         # purpose: it is what tells the reader "sprawl" names the tool and
         # {name} names what got read, and it has to land before the next
@@ -6314,7 +6638,16 @@ def to_html(
             blocks.append(
                 f'<details class="grave" open><summary><b>{_esc(_grave_kind_title(kind), 30)}</b>'
                 f'<span class="kindcount">{len(entries)}</span></summary>'
-                f'<ul class="plain">{"".join(items)}</ul></details>'
+                # A23: stated once, on the subsection, not inline per entry —
+                # see build_graveyard's own comment on the same fix.
+                + (
+                    '<p class="caption">A multi-file entry below sums each '
+                    "file's own commit-touch count — not a measure of history "
+                    "the files share.</p>"
+                    if kind == "deleted"
+                    else ""
+                )
+                + f'<ul class="plain">{"".join(items)}</ul></details>'
             )
         grave_html = "".join(blocks)
 
@@ -6419,10 +6752,13 @@ def to_html(
         "reading. Every narrative below carries the commit that proves it. The "
         "scar-commit badge counts commits; the narrated-incident badge counts the "
         "ones the excavation could describe, and the rest of each file's "
-        "narratives sit behind its expander. Each one also carries a confidence "
-        "tag: EXTRACTED means the commit message or diff says so directly; "
-        "INFERRED means it is a reasonable read of what the diff does, with "
-        "nothing written down."
+        "narratives sit behind its expander. Excavation keeps at most 8 narrated "
+        "incidents per file no matter how many scar commits it has, so \"8 of N\" "
+        "is common and the 8 is that fixed ceiling, not a rendering choice — a "
+        "file with fewer than 8 scar commits shows its real, smaller count "
+        "instead. Each one also carries a confidence tag: EXTRACTED means the "
+        "commit message or diff says so directly; INFERRED means it is a "
+        "reasonable read of what the diff does, with nothing written down."
     )
     if bio.scarred_test_skew_note:
         scarred_note += " " + bio.scarred_test_skew_note
@@ -6835,11 +7171,24 @@ def to_markdown(bio: Biography) -> str:
     if repo_url:
         add(f"> {repo_url}")
     add("")
+    # A19: markdown has no hover tooltip, so the header's commit count gets
+    # its --no-merges disclosure as a short note instead of to_html's
+    # <abbr> (see the hero stat grid's "commits" cell).
+    add(
+        "*Commits above are counted with `git log --no-merges` — a merge "
+        "commit itself is never counted, only the commits merged into it.*"
+    )
+    add("")
     # A2: same placement rule as to_html — before any path reference in the
     # body makes sense to a reader.
     rename_banner = _top_rename_banner(bio.top_rename)
     if rename_banner:
         add(f"*{_md_esc(rename_banner, 400)}*")
+        add("")
+    # F1: distinct provenance banner — see _fallback_remote_banner.
+    fallback_banner = _fallback_remote_banner(bio.fallback_remote_name)
+    if fallback_banner:
+        add(f"*{_md_esc(fallback_banner, 400)}*")
         add("")
     add(_md_esc(_orientation(stats.name), 800))
     add("")
@@ -6880,11 +7229,13 @@ def to_markdown(bio: Biography) -> str:
             + ". The ten largest:"
         )
         add("")
-        top = bio.minimap.region_labels[:10]
+        # A22: grouped/cleaned the same way the HTML legend is — see
+        # _legend_region_groups.
+        top = _legend_region_groups(bio.minimap.region_labels)[:10]
         widest = max((count for _o, _l, count in top), default=1) or 1
         add("| Region | Nodes | |")
         add("| --- | ---: | --- |")
-        for _ordinal, label, count in top:
+        for _ordinals, label, count in top:
             bar = "█" * max(1, int(round(20.0 * count / widest)))
             add(f"| {_md_esc(label, 120)} | {count:,} | `{bar}` |")
         add("")
@@ -6980,9 +7331,13 @@ def to_markdown(bio: Biography) -> str:
         "— then by whether its recorded incidents are actually worth reading. Every "
         "narrative below carries the commit that proves it. The scar-commit count "
         "counts commits; the narrated count is how many of them the excavation "
-        "could describe. Each one also carries a confidence tag: EXTRACTED means "
-        "the commit message or diff says so directly; INFERRED means it is a "
-        "reasonable read of what the diff does, with nothing written down."
+        "could describe. Excavation keeps at most 8 narrated incidents per file no "
+        "matter how many scar commits it has, so \"8 of N\" is common and the 8 is "
+        "that fixed ceiling, not a rendering choice — a file with fewer than 8 "
+        "scar commits shows its real, smaller count instead. Each one also "
+        "carries a confidence tag: EXTRACTED means the commit message or diff "
+        "says so directly; INFERRED means it is a reasonable read of what the "
+        "diff does, with nothing written down."
     )
     add("")
     if bio.scarred_test_skew_note:
@@ -7034,6 +7389,14 @@ def to_markdown(bio: Biography) -> str:
                 continue
             add(f"### {_md_esc(_grave_kind_title(kind), 30)} ({len(entries)})")
             add("")
+            # A23: same once-stated caption as to_html, not repeated per entry.
+            if kind == "deleted":
+                add(
+                    "*A multi-file entry below sums each file's own "
+                    "commit-touch count — not a measure of history the files "
+                    "share.*"
+                )
+                add("")
             for entry in entries:
                 citation = _cite_md(entry.citation, "", repo_url, reachable)
                 suffix = f" — {citation}" if citation else ""
