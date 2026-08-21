@@ -650,6 +650,32 @@ def test_graveyard_abandonment_of_a_truly_gone_file_has_no_still_present_caveat(
     assert "did not survive, not the file itself" not in html
 
 
+def test_graveyard_abandoned_section_is_titled_as_approaches_not_files():
+    """A14: the "Abandoned" graveyard category used to include files still
+    in the tree (confirmed live: 3/10 sprawl entries, 2/10 fastapi), with
+    only a per-entry apology caption disclosing it — the category name
+    itself still read as "these files are dead". Both renderers now title
+    the section/badges "abandoned approach(es)", which is honest regardless
+    of whether the file happens to still exist."""
+    G = nx.Graph()
+    G.add_node("a", label="a.py", source_file="a.py", source_location="L1", scars=[
+        {"desc": "Forcing the parser to be strict was tried and reverted "
+                 "because it broke every legacy caller.",
+         "commit": "c" * 40},
+    ])
+    entries = build_graveyard(G, [], [], {"a.py"}, path_commit_counts([]))
+    bio = Biography(stats=RepoStats(name="x"), graveyard=entries)
+    html = to_html(bio)
+    md = to_markdown(bio)
+    assert "Abandoned approaches" in html
+    assert "Abandoned approaches" in md
+    assert ">Abandoned<" not in html
+    assert "### Abandoned (" not in md
+    # The per-entry badge/word also reads as a noun phrase, not the bare
+    # adjective "abandoned" that implied the file itself was gone.
+    assert "abandoned approach" in html.lower()
+
+
 def test_deleted_paths_and_graveyard_are_rename_aware(tmp_path: Path):
     """A2: a bulk `git mv` must never be presented as a death.
 
@@ -914,14 +940,38 @@ def test_load_bearing_skips_vendored_paths():
     assert entry is not None and entry.source_file == "real.py"
 
 
-def test_load_bearing_flags_a_test_file_winning_only_via_gotchas():
-    """A7: a test file must not silently look like the riskiest file in the
-    repo when a production file scores as high or higher on churn x
-    centrality — the two factors every candidate shares — and lost only
-    because it has no documented gotcha yet."""
+def test_load_bearing_a_near_tied_test_file_no_longer_wins_via_gotchas_alone():
+    """A12: this used to be exactly the A7 case below — a test file winning
+    the single load-bearing slot purely because, on this repo, only test
+    nodes carry any gotchas, with a production file scoring as high on churn
+    x centrality alone losing only for lacking one — and the page crowned
+    that test file and then disqualified it with a caveat in the same
+    breath. Selection now discounts a test file's score
+    (`TEST_FILE_SELECTION_PENALTY`), so a genuinely comparable production
+    file wins the slot outright instead of needing to be disclaimed."""
     G = nx.Graph()
     G.add_node("t", label="test_a.py", source_file="tests/test_a.py",
                source_location="L1", churn_score=0.9, gotchas=["watch this"])
+    G.add_node("p", label="core.py", source_file="core.py", source_location="L1",
+               churn_score=0.9)
+    G.add_edge("t", "p")
+    entry, reason = find_load_bearing(G)
+    assert entry is not None and entry.source_file == "core.py", reason
+    assert entry.test_skew_note == ""
+
+
+def test_load_bearing_still_flags_a_dominant_test_file_that_survives_the_discount():
+    """A12's discount is not a ban: a test file whose measured churn/gotcha
+    history genuinely, not marginally, dominates every production candidate
+    still wins the slot — and the A7 caveat still explains that on churn x
+    centrality alone (the factor every candidate shares) a production file
+    was comparable, so a reader is not left thinking test suites are
+    unconditionally this codebase's riskiest code."""
+    G = nx.Graph()
+    G.add_node(
+        "t", label="test_a.py", source_file="tests/test_a.py", source_location="L1",
+        churn_score=0.9, gotchas=[f"watch this {i}" for i in range(5)],
+    )
     G.add_node("p", label="core.py", source_file="core.py", source_location="L1",
                churn_score=0.9)
     G.add_edge("t", "p")
@@ -957,8 +1007,10 @@ def test_build_biography_load_bearing_test_skew_note_reaches_the_page(tmp_path: 
     `to_html`/`to_markdown`, which cannot see whether `build_biography`'s own
     orchestration — `find_load_bearing(G)` -> `bio.load_bearing = winner` —
     actually produces and threads that note in the first place. Runs the
-    full pipeline instead, on a small graph shaped so a test file wins the
-    load-bearing slot only via its gotchas."""
+    full pipeline instead, on a small graph shaped so a test file's measured
+    gotcha history genuinely (not just marginally — see A12's
+    `TEST_FILE_SELECTION_PENALTY`) dominates and it still wins the
+    load-bearing slot."""
     root = tmp_path / "skew"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
@@ -979,7 +1031,7 @@ def test_build_biography_load_bearing_test_skew_note_reaches_the_page(tmp_path: 
     G = nx.Graph()
     G.add_node("t", label="test_core.py", source_file="tests/test_core.py",
                source_location="L1", community=0, churn_score=0.9,
-               gotchas=["watch this"])
+               gotchas=[f"watch this {i}" for i in range(5)])
     G.add_node("p", label="core.py", source_file="core.py", source_location="L1",
                community=0, churn_score=0.9)
     G.add_edge("t", "p")
@@ -1003,6 +1055,75 @@ def test_build_biography_load_bearing_test_skew_note_reaches_the_page(tmp_path: 
     assert needle in html
     md = to_markdown(bio)
     assert needle in md
+
+
+# --------------------------------------------------------------------------
+# A13: cross-file scar-citation deduplication
+# --------------------------------------------------------------------------
+
+
+def test_dedupe_shared_scar_citations_prefers_the_production_file():
+    """A13: measured live on a real fastapi run — `tests/test_jsonable_encoder.py`
+    reprinted five incidents verbatim that `encoders.py`'s own card already
+    told in full, since a test file and the module it tests share commits by
+    construction. The production file keeps the story; the test file's
+    duplicate is pruned and replaced with a short cross-reference note —
+    regardless of which one sorts first in `bio.scarred` (display order is
+    by `scar_count`, not production-before-test)."""
+    shared = ScarStory(desc="a real regression in encoding", citation=Citation(sha="a" * 40))
+    own = ScarStory(desc="a test-only flake fixed", citation=Citation(sha="b" * 40))
+    scarred = [
+        # The test file sorts *first* here (higher scar_count) — the fix must
+        # not depend on page order.
+        ScarredNode(
+            node_id="t", label="test_jsonable_encoder.py",
+            source_file="tests/test_jsonable_encoder.py",
+            scar_count=5, churn_score=0.5, stories=[shared, own],
+        ),
+        ScarredNode(
+            node_id="p", label="encoders.py", source_file="encoders.py",
+            scar_count=3, churn_score=0.7, stories=[shared],
+        ),
+    ]
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred)
+    bio_mod._dedupe_shared_scar_citations(bio)
+
+    test_node = next(n for n in bio.scarred if n.source_file.startswith("tests/"))
+    prod_node = next(n for n in bio.scarred if n.source_file == "encoders.py")
+    # The production file's story survives untouched.
+    assert prod_node.stories == [shared]
+    assert prod_node.shared_scars_note == ""
+    # The test file keeps its own non-duplicate story and loses the shared
+    # one, with a note explaining where it is told in full.
+    assert test_node.stories == [own]
+    assert test_node.shared_scars_note
+    assert "encoders.py" in test_node.shared_scars_note
+
+    html = to_html(bio)
+    assert "already narrated in full above" in html
+    md = to_markdown(bio)
+    assert "already narrated in full above" in md
+    # The deduped commit's full description is not reprinted under the test
+    # file in either format.
+    assert html.count("a real regression in encoding") == 1
+    assert md.count("a real regression in encoding") == 1
+
+
+def test_dedupe_shared_scar_citations_leaves_two_production_files_alone():
+    """Two production files sharing a commit is not the A13 problem (no
+    file here is a test), so nothing should be pruned."""
+    shared = ScarStory(desc="a shared regression", citation=Citation(sha="c" * 40))
+    scarred = [
+        ScarredNode(node_id="a", label="a.py", source_file="a.py",
+                    scar_count=3, churn_score=0.5, stories=[shared]),
+        ScarredNode(node_id="b", label="b.py", source_file="b.py",
+                    scar_count=2, churn_score=0.4, stories=[shared]),
+    ]
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred)
+    bio_mod._dedupe_shared_scar_citations(bio)
+    assert bio.scarred[0].stories == [shared]
+    assert bio.scarred[1].stories == [shared]
+    assert bio.scarred[0].shared_scars_note == bio.scarred[1].shared_scars_note == ""
 
 
 # --------------------------------------------------------------------------
@@ -1036,7 +1157,7 @@ def test_dedupe_cross_section_narrative_prunes_a_load_bearing_duplicate_of_a_sca
     # rather than just vanishing — correct in both renderers with no
     # format-specific logic.
     assert bio.load_bearing.why == (
-        "See the most scarred code section above for why this file exists."
+        'See the most scarred code section above — "Why shared.py exists."'
     )
     assert bio.load_bearing.stories == [], (
         "both stories were already cited in the most-scarred card above"
@@ -1093,7 +1214,8 @@ def test_dedupe_cross_section_narrative_clears_a_repeated_oldest_blurb_in_a_late
     bio_mod._dedupe_cross_section_narrative(bio)
     assert bio.oldest[0].why == "x.py exists to do the one thing nothing else does."
     assert bio.scarred[0].why == (
-        "See the oldest surviving code section above for why this file exists."
+        'See the oldest surviving code section above — '
+        '"x.py exists to do the one thing nothing else does."'
     ), "the oldest section above already showed this exact text"
 
 
@@ -1162,9 +1284,12 @@ def test_build_biography_dedupes_cross_section_narrative_end_to_end(tmp_path: Pa
     # oldest, scarred, load-bearing), so that is the appearance every later
     # section's cross-reference points back to.
     assert bio.oldest and bio.oldest[0].source_file == "a.py"
-    assert bio.load_bearing.why == (
-        "See the oldest surviving code section above for why this file exists."
+    assert bio.load_bearing.why.startswith(
+        "See the oldest surviving code section above — "
     ), "duplicated an earlier card's own why text instead of pointing back to it"
+    # A8: the pointer now carries a real excerpt of what was already said,
+    # not a bare content-free stub.
+    assert bio.oldest[0].why[:20] in bio.load_bearing.why
     assert bio.load_bearing.stories == [], "duplicated the most-scarred card's own citation"
     # The page still cross-references the sections (note_appearance) — and,
     # since markdown has no equivalent chip, so does the plain-text note in
@@ -1262,6 +1387,61 @@ def test_split_eras_subdivides_a_disproportionately_large_era():
     # whole).
     assert [len(e) for e in eras[:5]] == [10, 10, 10, 10, 10]
     assert sum(len(e) for e in eras[5:]) == 200
+
+
+def test_subdivide_oversized_recurses_until_no_era_dominates_history():
+    """A15: on a real fastapi run, the A22 fix above gave a 71%-share era one
+    internal split, but the sparsest gap it found was lopsided (most of a
+    2.5-year steady-maintenance stretch has no standout lull) — one piece
+    of that split, ~4,297 commits, was still 56% of all history, and
+    `_subdivide_oversized`'s single flat pass never re-checked it.
+
+    This reproduces the same shape at unit-test scale: five small
+    well-separated eras (as in the A22 test above) plus one 350-commit block
+    whose only real internal lull sits right near one edge, so a single
+    split peels off a small piece and leaves one large (210-commit, 60%)
+    remainder. Without recursion that remainder stays one era; with it, the
+    remainder is itself oversized and gets split again (and again, as
+    needed) until no era exceeds ``OVERSIZE_ERA_FRACTION`` by more than a
+    small margin.
+    """
+    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    def block(start: datetime, n: int, cycle=(4, 5, 6)) -> tuple[list[datetime], datetime]:
+        stamps = []
+        t = start
+        for i in range(n):
+            stamps.append(t)
+            t += timedelta(hours=cycle[i % len(cycle)])
+        return stamps, t
+
+    when = base
+    stamps: list[datetime] = []
+    for _ in range(5):
+        chunk, when = block(when, 10)
+        stamps += chunk
+        when += timedelta(days=60)
+    # One 30-commit piece, a small internal lull near that edge, then a
+    # 270-commit near-uniform stretch with no standout lull of its own —
+    # the shape that produced an unbalanced first split live.
+    chunk, when = block(when, 30)
+    stamps += chunk
+    when += timedelta(days=3)
+    chunk, _when = block(when, 270)
+    stamps += chunk
+
+    commits = [
+        Commit(sha=f"{i:040x}", date=ts.isoformat(), author="a", subject="c")
+        for i, ts in enumerate(stamps)
+    ]
+    total = len(commits)
+    eras = split_eras(commits, max_eras=6)
+    assert sum(len(e) for e in eras) == total, "no commit lost or duplicated"
+    max_share = max(len(e) for e in eras) / total
+    assert max_share <= bio_mod.OVERSIZE_ERA_FRACTION + 0.05, (
+        f"an era still dominates history after subdivision: {max_share:.0%} "
+        f"(sizes={[len(e) for e in eras]})"
+    )
 
 
 def test_top_areas_orders_ties_deterministically_without_global_counts():
@@ -2359,6 +2539,16 @@ def test_every_populated_field_reaches_both_renderers(repo: Path, graph):
         if field_.name in ("minimap", "gaps", "activity"):
             continue  # rendered as SVG / as gap copy / as a chart, not as text
         for probe in probes(getattr(bio, field_.name)):
+            # A7: `Era.labelled_by`'s literal value is backend plumbing, not
+            # reader-facing prose — both renderers now deliberately transform
+            # it (HTML: an <abbr> tooltip reading "date range"; markdown: no
+            # marker at all for the deterministic default, a "generated by
+            # an LLM" dagger note for a real backend) instead of printing the
+            # raw string "deterministic"/"kimi" inline. This generic probe
+            # can't see through that transform, so it's excluded here the
+            # same way minimap/gaps/activity are above.
+            if field_.name == "eras" and probe == "deterministic":
+                continue
             flat = _html.unescape(re.sub(r"<[^>]+>", "", html))
             if probe not in flat and probe not in md.replace("\\", ""):
                 missing.append((field_.name, probe))
@@ -3253,9 +3443,15 @@ def test_the_era_provenance_chip_defines_itself(repo: Path, graph):
     assert det in to_html(bio)
     bio.eras[0].labelled_by = "kimi"
     assert kimi in to_html(bio)
-    # Markdown already read self-explanatorily ("labelled by kimi") before
-    # this fix and still must — the two renderers stay at parity.
-    assert "labelled by kimi" in to_markdown(bio)
+    # A7: markdown used to repeat "· labelled by kimi" as bare inline prose
+    # on every single era with no definition anywhere on the page — the
+    # markdown equivalent of the pre-fix HTML chip's problem. It now marks
+    # only the LLM-labelled era with a dagger and states the backend once,
+    # methodology-note style, after the section.
+    md = to_markdown(bio)
+    assert "· labelled by kimi" not in md
+    assert "title generated by an LLM †" in md
+    assert "`kimi`" in md
 
 
 def test_the_precis_reads_as_a_sentence_not_a_formula(repo: Path, graph):
@@ -3453,13 +3649,19 @@ def test_footer_uses_an_before_an_eight_leading_node_count():
 
 
 def test_grave_kind_phrase_pluralises_revert_but_not_the_adjective_kinds():
-    """A21: "4 revert" should read "4 reverts"; "deprecated"/"abandoned"/
-    "deleted" are adjectives standing in for an elided noun and never take a
-    trailing "s"."""
+    """A21: "4 revert" should read "4 reverts"; "deprecated"/"deleted" are
+    adjectives standing in for an elided noun and never take a trailing "s".
+
+    A14: "abandoned" used to be the same bare adjective, but on its own it
+    read as a claim about the *file* even though roughly a third of these
+    entries are still tracked (the approach died, not the file) — it is now
+    the full noun phrase "abandoned approach(es)" at every count.
+    """
     assert bio_mod._grave_kind_phrase(4, "revert") == "4 reverts"
     assert bio_mod._grave_kind_phrase(1, "revert") == "1 revert"
     assert bio_mod._grave_kind_phrase(3, "deprecated") == "3 deprecated"
-    assert bio_mod._grave_kind_phrase(2, "abandoned") == "2 abandoned"
+    assert bio_mod._grave_kind_phrase(2, "abandoned") == "2 abandoned approaches"
+    assert bio_mod._grave_kind_phrase(1, "abandoned") == "1 abandoned approach"
     assert bio_mod._grave_kind_phrase(5, "deleted") == "5 deleted"
 
 
@@ -3476,6 +3678,29 @@ def test_precis_graveyard_detail_pluralises_reverts():
     md_lines = bio_mod._precis_md(bio)
     md = "\n".join(md_lines)
     assert "4 reverts" in md
+
+
+def test_precis_graveyard_breakdown_sums_to_the_headline_count():
+    """A10: fastapi's own render said "Buried: 13 ... — 6 deleted, 4
+    reverts, 2 abandoned" = 12, because `kinds.most_common(3)` silently
+    dropped the rarest kind ("Deprecated (1)") from the breakdown while the
+    headline count still included it. There are only four possible kinds,
+    so the breakdown must always list all of them the graveyard actually
+    has, and the counts in it must sum to the headline."""
+    graveyard = (
+        [GraveEntry(kind="deleted", title=f"d{i}.py", detail="removed") for i in range(6)]
+        + [GraveEntry(kind="revert", title=f"r{i}.py", detail="reverted") for i in range(4)]
+        + [GraveEntry(kind="abandoned", title=f"a{i}.py", detail="abandoned") for i in range(2)]
+        + [GraveEntry(kind="deprecated", title="dep.py", detail="deprecated")]
+    )
+    bio = Biography(stats=RepoStats(name="demo"), graveyard=graveyard)
+    for text in (bio_mod._precis_html(bio), "\n".join(bio_mod._precis_md(bio))):
+        assert "6 deleted" in text
+        assert "4 reverts" in text
+        assert "2 abandoned" in text
+        assert "1 deprecated" in text
+        counts = [int(n) for n in re.findall(r"(\d+) (?:deleted|reverts?|abandoned|deprecated)", text)]
+        assert sum(counts) == len(graveyard) == 13
 
 
 def test_prose_collapses_an_accidental_double_slash_path_join():

@@ -1186,6 +1186,62 @@ def _implausible_dates(text: object, bundle: HistoryBundle) -> list[str]:
     return bad
 
 
+#: ── polarity/pre-existence contradiction (A11, 26-08-22 regen2 audit) ──────
+#:
+#: A scar cited a real commit that genuinely touched the file — the sha
+#: resolved fine, so the existence-only checks above (and `_overlap`'s
+#: bag-of-words confidence scoring) all pass — but the claim's own polarity
+#: contradicted what the commit's *own message* said. The narrated claim was
+#: "...until a shrink guard was added"; the cited commit's own message said
+#: the guard already existed (#479) and was fail-open, and that *this*
+#: commit made it fail-safe. `_claim_confidence`'s overlap check cannot catch
+#: this — it would score this claim *higher*, not lower ("guard", "fail",
+#: "safe" all appear in both the claim and the message).
+#:
+#: This is a narrow, lexical guard in the same spirit as
+#: `_implausible_counts`/`_implausible_dates`: it fires only on an explicit
+#: textual contradiction — an addition/creation claim ("X was added") against
+#: a cited commit message that explicitly says the thing already existed
+#: ("X already existed", "pre-existing", "existed before"). It will miss the
+#: same class of error phrased without one of these specific markers (this is
+#: not a general semantic/entailment check), but it catches the literal shape
+#: A11 found without false-positiving on a genuine "X was added" claim whose
+#: cited commit message says nothing about pre-existence.
+_ADDITION_CLAIM_RE = re.compile(
+    r"\b(?:was|is|got|being)\s+(?:first\s+)?added\b"
+    r"|\badded\s+(?:a|an|the)\b"
+    r"|\bintroduced\s+(?:a|an|the)\b"
+    r"|\bnewly\s+(?:added|introduced|created)\b"
+    r"|\bfor\s+the\s+first\s+time\b",
+    re.IGNORECASE,
+)
+_PRE_EXISTENCE_RE = re.compile(
+    r"\balready\s+(?:exist\w*|had|has|was|were|present|there)\b"
+    r"|\bpre-?exist\w*\b"
+    r"|\bexisted\s+(?:before|prior)\b",
+    re.IGNORECASE,
+)
+
+
+def _polarity_contradictions(text: object, commits: list) -> list[str]:
+    """Addition/creation phrases in *text* a cited commit's own message
+    explicitly contradicts by saying the thing already existed.
+
+    Returns the matched claim phrase(s) — for the same ``dropped_claims``
+    trail the version/count/date checks leave — or ``[]`` when either side
+    of the contradiction is absent. Only ``commits`` actually cited by this
+    claim are checked, never the whole bundle: a pre-existence phrase in some
+    *other* commit's message must not take down an unrelated claim.
+    """
+    claim_matches = [m.group(0) for m in _ADDITION_CLAIM_RE.finditer(str(text or ""))]
+    if not claim_matches:
+        return []
+    evidence = " ".join(str(getattr(c, "message", "") or "") for c in commits)
+    if not _PRE_EXISTENCE_RE.search(evidence):
+        return []
+    return claim_matches
+
+
 #: Matches a sentence-ending ``.``/``!``/``?`` that is actually followed by
 #: whitespace or the end of the (untruncated) string — not a decimal point or
 #: an abbreviation mid-run. Used only to *look for* a nearby boundary; see
@@ -1342,6 +1398,14 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
       cannot possibly overlap the bundle's own commit dates
       (:func:`_implausible_dates`). Both are deliberately conservative — see
       each function's own docstring for exactly what is and is not flagged.
+    * A11 (26-08-22 regen2 audit) adds a narrower fifth check, on ``why`` and
+      a scar's ``desc``: an addition/creation claim ("X was added") is
+      hard-dropped when the *cited* commit's own message explicitly says the
+      thing already existed (:func:`_polarity_contradictions`). Every check
+      above verifies a citation *exists* and is *plausible*; none of them
+      read whether the claim's own polarity matches what the cited commit
+      actually says happened — a real, resolvable sha with a message that
+      flatly contradicts the claim attached to it passed every prior check.
     """
     citations = _Citations(bundle)
     dropped = record.dropped_claims
@@ -1390,6 +1454,7 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
         bad_versions = _unverifiable_versions(why_text, evidence_versions)
         bad_counts = _implausible_counts(why_text, bundle)
         bad_dates = _implausible_dates(why_text, bundle)
+        bad_polarity = _polarity_contradictions(why_text, supporting)
         if not supporting:
             dropped.append(
                 f"why: no valid commit citation (cited {why.get('commits')!r}); claim dropped"
@@ -1400,6 +1465,10 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
             dropped.append(f"why: implausible count claim(s) {bad_counts!r}; claim dropped")
         elif bad_dates:
             dropped.append(f"why: implausible date claim(s) {bad_dates!r}; claim dropped")
+        elif bad_polarity:
+            dropped.append(
+                f"why: claim contradicts cited commit's own message {bad_polarity!r}; claim dropped"
+            )
         else:
             record.why = _clean(why_text, MAX_WHY_CHARS) or None
             why_confidence = _claim_confidence(why_text, why.get("confidence"), supporting)
@@ -1427,6 +1496,11 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
             bad_versions = _unverifiable_versions(desc, evidence_versions)
             bad_counts = _implausible_counts(desc, bundle)
             bad_dates = _implausible_dates(desc, bundle)
+            # A11 (26-08-22 regen2 audit): the sha-existence check above
+            # confirms `commit` genuinely touched this file — it says nothing
+            # about whether `desc`'s claim matches what `commit` itself says
+            # happened. See `_polarity_contradictions`.
+            bad_polarity = _polarity_contradictions(desc, [commit])
             if bad_versions:
                 dropped.append(
                     f"scar: unverifiable version token(s) {bad_versions!r} - {desc[:80]!r} dropped"
@@ -1440,6 +1514,12 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
             if bad_dates:
                 dropped.append(
                     f"scar: implausible date claim(s) {bad_dates!r} - {desc[:80]!r} dropped"
+                )
+                continue
+            if bad_polarity:
+                dropped.append(
+                    f"scar: claim contradicts cited commit's own message "
+                    f"{bad_polarity!r} - {desc[:80]!r} dropped"
                 )
                 continue
             cleaned = _clean(desc, MAX_SCAR_DESC_CHARS)

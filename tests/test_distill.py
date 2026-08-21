@@ -504,6 +504,103 @@ def test_an_unrelated_year_like_number_is_left_alone():
     assert record.summary == "Listens on port 2027 by default."
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# A11 (26-08-22 regen2 audit) — polarity/pre-existence contradiction. A scar
+# cited a real, resolvable commit (so every existence/version/count/date
+# check above passes), but the claim's own polarity contradicted what the
+# cited commit's own message said: the live finding was a claim reading
+# "...until a shrink guard was added" against a commit whose own message
+# said the guard already existed and this commit only changed how it failed.
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_scar_addition_claim_contradicted_by_its_own_commits_pre_existence_is_dropped():
+    bundle = make_bundle(commits=[
+        CommitInfo(
+            sha=SHA_A,
+            message="fix: make the shrink guard fail-safe instead of fail-open\n\n"
+                    "The guard already existed (#479) but silently allowed a shrink "
+                    "through on error; this makes it reject instead.",
+            author="Ada <ada@example.com>",
+            date="2026-01-15T10:00:00+00:00",
+            diff_excerpt="@@\n-    except Exception: pass\n+    except Exception: raise\n",
+        ),
+    ])
+    payload = full_payload(scars=[
+        {"desc": "test_export.py used to silently corrupt output until a shrink "
+                 "guard was added.", "commit": SHA_A, "confidence": "EXTRACTED"},
+    ])
+    record = distil(make_node(), bundle, payload)
+    assert record.scars == []
+    assert any(
+        d.startswith("scar:") and "contradicts" in d for d in record.dropped_claims
+    ), record.dropped_claims
+
+
+def test_a_why_addition_claim_contradicted_by_its_own_commits_pre_existence_is_dropped():
+    bundle = make_bundle(commits=[
+        CommitInfo(
+            sha=SHA_A,
+            message="The retry queue already existed before this change; it was "
+                    "only made to back off exponentially.",
+            author="Ada <ada@example.com>",
+            date="2026-01-15T10:00:00+00:00",
+            diff_excerpt="@@\n-    time.sleep(1)\n+    time.sleep(2 ** attempt)\n",
+        ),
+    ])
+    payload = full_payload(why={
+        "text": "A retry queue was added to smooth over flaky network calls.",
+        "commits": [SHA_A],
+        "confidence": "EXTRACTED",
+    })
+    record = distil(make_node(), bundle, payload)
+    assert record.why is None
+    assert any(
+        d.startswith("why:") and "contradicts" in d for d in record.dropped_claims
+    ), record.dropped_claims
+
+
+def test_an_addition_claim_with_no_pre_existence_language_in_the_commit_survives():
+    """The guard is narrow on purpose: it must not fire just because a claim
+    says "added" — only when the *cited* commit's own message explicitly
+    says the thing already existed."""
+    payload = full_payload(scars=[
+        {"desc": "A shrink guard was added after a report shrunk to zero bytes.",
+         "commit": SHA_A, "confidence": "EXTRACTED"},
+    ])
+    record = distil(make_node(), make_bundle(), payload)
+    assert record.scars[0]["desc"] == (
+        "A shrink guard was added after a report shrunk to zero bytes."
+    )
+
+
+def test_pre_existence_language_in_an_unrelated_commit_does_not_taint_the_claim():
+    """A pre-existence phrase must only be checked against the commit(s) the
+    claim itself cites — not the whole bundle."""
+    bundle = make_bundle(commits=[
+        CommitInfo(
+            sha=SHA_A,
+            message="feat: add a shrink guard to the exporter.",
+            author="Ada <ada@example.com>",
+            date="2026-01-15T10:00:00+00:00",
+            diff_excerpt="@@\n+def guard(): ...\n",
+        ),
+        CommitInfo(
+            sha=SHA_B,
+            message="fix: an unrelated cache already existed for this; tightened it.",
+            author="Bob <bob@example.com>",
+            date="2025-11-01T09:30:00+00:00",
+            diff_excerpt="@@\n-    cache = {}\n+    cache = LRUCache()\n",
+        ),
+    ])
+    payload = full_payload(scars=[
+        {"desc": "A shrink guard was added to the exporter.", "commit": SHA_A,
+         "confidence": "EXTRACTED"},
+    ])
+    record = distil(make_node(), bundle, payload)
+    assert record.scars[0]["desc"] == "A shrink guard was added to the exporter."
+
+
 # ── source_confidence ────────────────────────────────────────────────────────
 
 

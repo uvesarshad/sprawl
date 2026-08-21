@@ -226,6 +226,45 @@ _JUNK_RE = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|\.idea|\.vscode)(/|$)")
 # --------------------------------------------------------------------------
 
 
+#: A9/F5: every site in this module that shortens text to fit a budget
+#: routes through :func:`_boundary_truncate` rather than slicing at a raw
+#: character index. A blind ``text[:limit]`` lands mid-word about as often as
+#: not ("differing between mac…", "replace_code_includes_with_placeholders…"
+#: mid-identifier) and reads as a rendering bug in a launch artifact, not a
+#: deliberate cut. Backing up to the nearest boundary character is always
+#: preferred; a hard cut only happens when no boundary character appears
+#: anywhere before the limit (one token longer than the budget itself), which
+#: is rare enough in real prose/identifiers that it is an acceptable last
+#: resort rather than something worth a separate code path.
+def _boundary_truncate(text: str, limit: int, boundary_chars: str = " ") -> str:
+    """Cut ``text`` to at most ``limit`` characters at the nearest boundary.
+
+    Every occurrence of every character in ``boundary_chars`` is considered
+    — the rightmost one, closest to (but not past) ``limit``, wins. For
+    running prose that is just ``" "``; for path-like/identifier-like labels
+    (the minimap's on-map text) it also includes ``/ . _ -`` so
+    ``replace_code_includes_with_placeholders`` still backs up to a sensible
+    break even though it has no spaces.
+    """
+    if len(text) <= limit:
+        return text
+    cut = text[: max(1, limit - 1)]
+    best = -1
+    for ch in boundary_chars:
+        idx = cut.rfind(ch)
+        if idx > best:
+            best = idx
+    if best > 0:
+        cut = cut[:best]
+    return cut.rstrip(" ,;:-—([./_") + "…"
+
+
+#: Sentence-ending punctuation `_clean` prefers over a bare word boundary when
+#: it falls late enough in the cut to still keep most of the budget — trimming
+#: to a finished sentence reads as a deliberate excerpt, not a cut.
+_SENTENCE_END_RE = re.compile(r'[.!?]["\')\]]?\s')
+
+
 def _clean(value: object, limit: int = MAX_TEXT_CHARS) -> str:
     """Strip control characters and bound the length. **Not** HTML-safe alone."""
     if value is None:
@@ -246,19 +285,23 @@ def _clean(value: object, limit: int = MAX_TEXT_CHARS) -> str:
     if text.endswith("…") and len(text) > 40:
         stem = text[:-1].rstrip()
         space = stem.rfind(" ")
-        if space >= len(stem) - 24 and space > int(len(stem) * 0.5):
+        if space > 0:
             text = stem[:space].rstrip(" ,;:-—([") + "…"
     if len(text) > limit:
-        # Break on the last word boundary rather than mid-word. "differing
-        # between mac…" reads as a bug in a launch artifact; "differing
-        # between…" reads as a cut. Only back up when a space is reasonably
-        # close to the limit, so a 1200-character run of one token still
-        # truncates rather than vanishing.
-        cut = text[: limit - 1]
-        space = cut.rfind(" ")
-        if space >= int(limit * 0.6):
-            cut = cut[:space]
-        text = cut.rstrip(" ,;:-—") + "…"
+        # A9/F5: prefer a finished sentence over a bare word boundary when one
+        # falls in roughly the back half of the budget — "a ~4.1x speedup." is
+        # a complete thought; "a ~4.1x…" teases a number and stops. Only
+        # sentence-final punctuation counts (a mid-sentence "e.g." or "v3.5"
+        # would otherwise trigger a premature cut).
+        window = text[:limit]
+        best_sentence_end = -1
+        for match in _SENTENCE_END_RE.finditer(window):
+            if match.start() >= int(limit * 0.4):
+                best_sentence_end = match.start() + 1
+        if best_sentence_end > 0:
+            text = window[:best_sentence_end].rstrip()
+        else:
+            text = _boundary_truncate(text, limit, " ")
     return text
 
 
@@ -394,6 +437,11 @@ class ScarredNode:
     why: str = ""
     stories: list[ScarStory] = field(default_factory=list)
     rank_score: float = 0.0
+    #: A13: set when one or more of this node's stories were pruned because
+    #: another scarred node (its production module, in the common case) is
+    #: already narrating the same commit — see
+    #: :func:`_dedupe_shared_scar_citations`.
+    shared_scars_note: str = ""
 
 
 @dataclass
@@ -708,10 +756,18 @@ def _is_metadata_path(path: str) -> bool:
 
 #: Test-suite paths, in any of the shapes this tool's own supported languages
 #: use: a ``tests/``/``__tests__/``/``spec/`` directory, or a ``test_x.py`` /
-#: ``x_test.go`` / ``x.test.js`` / ``x.spec.ts`` filename. Used only to *caveat*
-#: a test-file-dominated "most scarred"/"load-bearing" result (A7) — never to
-#: filter or re-rank either section, and never to change what qualifies for
-#: :func:`rank_scarred` or :func:`find_load_bearing`.
+#: ``x_test.go`` / ``x.test.js`` / ``x.spec.ts`` filename.
+#:
+#: A12 (26-08-22 regen2 audit): this used to be read only to *caveat* a
+#: test-file-dominated "most scarred"/"load-bearing" result (A7 from the
+#: prior round) — never to change membership. Measured live: with selection
+#: untouched, ~45% of "most scarred" and the single "load-bearing hack"
+#: winner were test files, and the page ended up disclosing this via two
+#: separate disclaimers ("Every file below is a test file...",
+#: "X is a test file, not production code...") rather than the selection
+#: itself favouring production code. :data:`TEST_FILE_SELECTION_PENALTY`
+#: below now *does* feed selection — see :func:`rank_scarred` and
+#: :func:`find_load_bearing`.
 _TEST_DIR_RE = re.compile(r"(^|/)(tests?|__tests__|spec|specs)/")
 _TEST_FILE_RE = re.compile(r"(^|/)test_[^/]+\.\w+$|_test\.\w+$|\.test\.\w+$|\.spec\.\w+$")
 
@@ -721,6 +777,25 @@ def _is_test_path(path: str) -> bool:
     if not path:
         return False
     return bool(_TEST_DIR_RE.search(path) or _TEST_FILE_RE.search(path))
+
+
+#: A12: the discount applied to a test file's *selection* score in
+#: :func:`rank_scarred` and :func:`find_load_bearing` — never to its
+#: displayed churn/scar-count/gotcha numbers, which stay the honest measured
+#: values. On this repo (and plausibly many), only test-suite nodes tend to
+#: accumulate documented gotchas/narrated scars, so an unweighted score
+#: reliably let test files crowd out comparable production files rather than
+#: lose to them. Halving a test file's selection score means a production
+#: file needs only roughly comparable underlying signal to win the slot; a
+#: test file still wins when its lead survives the discount, i.e. its
+#: measured churn/scar/gotcha history is genuinely, not marginally, ahead.
+TEST_FILE_SELECTION_PENALTY = 0.5
+
+
+def _selection_score(raw_score: float, source_file: str) -> float:
+    """``raw_score``, discounted for ranking purposes only if ``source_file``
+    is a test path (A12) — see :data:`TEST_FILE_SELECTION_PENALTY`."""
+    return raw_score * TEST_FILE_SELECTION_PENALTY if _is_test_path(source_file) else raw_score
 
 
 def _display_label(data: dict, source_file: str) -> str:
@@ -1709,10 +1784,16 @@ def rank_scarred(G: nx.Graph, *, limit: int = MAX_SCARRED_NODES) -> list[Scarred
     # Two orderings, deliberately. `rank_score` decides *membership* of the
     # top-N — that is where the story-quality signal belongs, so a node whose
     # only narrative is a docstring typo loses its slot to one that shipped a
-    # data-loss bug. Display order is then plain `scar_count` descending,
-    # because a section titled "the most scarred" whose second entry has more
-    # scars than its first reads as a bug however well-justified the ranking.
-    ranked.sort(key=lambda n: (-n.rank_score, -n.scar_count, n.source_file))
+    # data-loss bug. A12: membership sorts on the *discounted* score
+    # (`_selection_score`), not the raw one — a test file needs a genuinely,
+    # not marginally, better story to keep a slot a comparable production
+    # file could have. Display order is then plain `scar_count` descending
+    # (on the entries actually selected), because a section titled "the most
+    # scarred" whose second entry has more scars than its first reads as a
+    # bug however well-justified the selection.
+    ranked.sort(
+        key=lambda n: (-_selection_score(n.rank_score, n.source_file), -n.scar_count, n.source_file)
+    )
     selected = ranked[:limit]
     selected.sort(key=lambda n: (-n.scar_count, -n.rank_score, n.source_file))
     return selected
@@ -1847,16 +1928,22 @@ def find_load_bearing(G: nx.Graph) -> tuple[LoadBearing | None, str]:
             "no node carries both a churn_score and a graph connection — run "
             "`sprawl excavate` to measure churn."
         )
-    scored.sort(key=lambda item: (-item[0], item[1]))
+    # A12: the winner is chosen on the *discounted* score (`_selection_score`)
+    # — see its docstring. `LoadBearing.score`/`runners_up` still carry the
+    # honest, undiscounted churn x centrality x (1 + gotchas) numbers; only
+    # which entry wins the single slot is affected.
+    scored.sort(key=lambda item: (-_selection_score(item[0], item[1]), item[1]))
     winner = scored[0][2]
     winner.runners_up = [(entry.source_file, score) for score, _s, entry in scored[1:5]]
 
-    # A7: a test file can win this purely because, on this repo, only test
-    # nodes carry any gotchas — and the formula multiplies by (1 + gotchas).
-    # When a production file has a comparable-or-higher churn x centrality
-    # reading (the two factors every candidate shares) but lost only for
-    # lacking a documented gotcha, say so rather than let the page imply test
-    # suites are this codebase's riskiest files. This never changes `winner`.
+    # A7/A12: even with the selection discount above, a test file can still
+    # win outright when its churn x centrality x gotcha reading genuinely,
+    # not marginally, leads every production candidate — a real result, not
+    # a bug, but one worth a caveat rather than silently implying test
+    # suites are this codebase's riskiest files. This never changes `winner`;
+    # after the A12 discount this should fire far less often than before,
+    # since a "just barely ahead on gotchas alone" case now goes to the
+    # production file instead of needing to be disclaimed here.
     if _is_test_path(winner.source_file):
         winner_base = winner.churn_score * winner.centrality
         best_prod_source = ""
@@ -2232,6 +2319,26 @@ def _subdivide_oversized(
     an ordinarily-shaped history and firing only on a genuine outlier like
     fastapi's — an era that is both a large fraction of everything and many
     times the size of a typical era next to it.
+
+    A15: this used to be a single flat pass — one call to
+    :func:`_split_by_lulls` per oversized era, its result taken as final
+    regardless of whether one of the *new* pieces was itself still
+    disproportionate. Measured live on a real fastapi run: the 71%-share era
+    the A22 fix above was built against did get one internal split, but the
+    sparsest internal gap it found was itself lopsided (most of a 2.5-year
+    steady-maintenance stretch has no standout lull at all), leaving one
+    ~4,297-commit / 56%-of-history piece as one of the "sub-eras" — still
+    well past ``OVERSIZE_ERA_FRACTION`` — with nothing to re-check it. This
+    is now recursive: every piece a split produces is run back through this
+    same function, so a still-oversized remainder keeps getting split (with
+    the same unchanged ``min_size`` floor and ``total`` denominator
+    throughout, never a relaxed invariant) until either no piece exceeds the
+    threshold or ``_split_by_lulls`` genuinely finds no further internal
+    boundary that respects ``min_size`` (a real, lull-free block — accepted
+    as unavoidable rather than manufacturing a fake boundary). Recursion
+    terminates because each split strictly shrinks its pieces against a
+    fixed floor (``oversized`` requires ``size >= 2 * min_size``), so depth
+    is bounded by ``log2(total / min_size)``.
     """
     if not eras:
         return eras
@@ -2248,7 +2355,11 @@ def _subdivide_oversized(
                 era, max_eras=MAX_SUBERAS_PER_OVERSIZED_ERA, min_size=min_size
             )
             if len(sub) > 1:
-                result.extend(sub)
+                # Recurse: a piece this split produced may itself still be
+                # oversized (see the A15 docstring note above) — keep
+                # splitting until every piece is under threshold or genuinely
+                # unsplittable, not just once per originally-oversized era.
+                result.extend(_subdivide_oversized(sub, min_size=min_size, total=total))
                 continue
         result.append(era)
     return result
@@ -2989,8 +3100,13 @@ def build_minimap(
             placed[anchor].append(ty)
             text = _clean(tile["label"], 90)
             short = text.rsplit("/", 1)[-1] if "/" in text else text
+            # A9/F5: a raw `short[:23]` sliced mid-identifier ("this repo's
+            # own module rendered `replace_code_includes_with_placeholders…`
+            # cut off inside a word). Region labels are usually paths/symbol
+            # names with no spaces, so the boundary set includes the
+            # punctuation identifiers actually break on.
             if len(short) > 24:
-                short = short[:23] + "…"
+                short = _boundary_truncate(short, 24, " /._-")
             parts.append(
                 f'<text x="{round(tx, 2)}" y="{round(ty, 2)}" '
                 f'text-anchor="{anchor}" class="mm-label"'
@@ -3213,6 +3329,73 @@ def _prose_key(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
+def _dedupe_shared_scar_citations(bio: Biography) -> None:
+    """A13: two scarred *files* can legitimately cite the same commit — most
+    often a test file and the production module it tests, which share
+    commits by construction (a commit touching both ``encoders.py`` and
+    ``test_jsonable_encoder.py`` shows up in both files' excavated
+    ``scars[]``). Unlike :func:`_dedupe_cross_section_narrative` (one file
+    reappearing across *sections*), this is one commit reappearing across
+    *files* within the single "most scarred" section — measured live on a
+    real fastapi run: ``tests/test_jsonable_encoder.py`` reprinted five
+    incidents verbatim that ``encoders.py``'s own card already told in full.
+
+    The production file's version wins regardless of page position — section
+    order is by ``scar_count`` (:func:`rank_scarred`'s own display rule), not
+    production-before-test, so the test file can easily sort first. A test
+    file that loses a story this way keeps its remaining (non-duplicate)
+    stories and gets a short cross-reference note instead of silently having
+    fewer stories with no explanation.
+    """
+    if not bio.scarred:
+        return
+    owner_by_sha: dict[str, ScarredNode] = {}
+    for node in bio.scarred:
+        for story in node.stories:
+            sha = story.citation.sha
+            if not sha:
+                continue
+            current = owner_by_sha.get(sha)
+            if current is None:
+                owner_by_sha[sha] = node
+                continue
+            current_is_test = _is_test_path(current.source_file)
+            node_is_test = _is_test_path(node.source_file)
+            if current_is_test and not node_is_test:
+                # A production file always displaces a test file as the
+                # owner, regardless of display order or scar_count.
+                owner_by_sha[sha] = node
+            elif current_is_test == node_is_test:
+                # Deterministic tie-break only among same-kind candidates —
+                # never lets which came first in `bio.scarred` decide.
+                if (node.scar_count, node.source_file) > (
+                    current.scar_count,
+                    current.source_file,
+                ):
+                    owner_by_sha[sha] = node
+
+    for node in bio.scarred:
+        if not _is_test_path(node.source_file):
+            continue
+        kept: list[ScarStory] = []
+        shared_with: set[str] = set()
+        for story in node.stories:
+            owner = owner_by_sha.get(story.citation.sha) if story.citation.sha else None
+            if owner is not None and owner is not node:
+                shared_with.add(owner.source_file)
+                continue
+            kept.append(story)
+        if shared_with:
+            removed = len(node.stories) - len(kept)
+            node.stories = kept
+            others = ", ".join(sorted(shared_with))
+            node.shared_scars_note = (
+                f"{_plural(removed, 'commit')} behind this file's scar count "
+                f"{'is' if removed == 1 else 'are'} already narrated in full "
+                f"above, under {others} — shown here as a count, not reprinted."
+            )
+
+
 def _dedupe_cross_section_narrative(bio: Biography) -> None:
     """A12: don't reprint what an earlier section on the page already showed.
 
@@ -3243,8 +3426,16 @@ def _dedupe_cross_section_narrative(bio: Biography) -> None:
     the exact same file gets the cross-reference instead. This never removes
     a file from a section — only a duplicate sentence or a duplicate
     citation within a section it is still shown in.
+
+    A8: the cross-reference used to be a bare pointer with zero information
+    ("See the oldest surviving code section above for why this file
+    exists.") — six of ten scarred-file entries on this module's own render
+    said literally nothing. It now carries a short excerpt of what the first
+    section actually said, truncated at a word boundary via
+    :func:`_boundary_truncate` (never mid-word), so the pointer is still
+    useful to a reader who does not want to scroll back up.
     """
-    prose_shown: dict[str, tuple[str, str]] = {}  # source_file -> (key, section name)
+    prose_shown: dict[str, tuple[str, str, str]] = {}  # source_file -> (key, section name, text)
     sha_shown: dict[str, set[str]] = defaultdict(set)
 
     def dedupe_prose(source_file: str, why: str, summary: str, section: str) -> tuple[str, str]:
@@ -3254,8 +3445,9 @@ def _dedupe_cross_section_narrative(bio: Biography) -> None:
             return why, summary
         prior = prose_shown.get(source_file)
         if prior is not None and prior[0] == key:
-            return f"See {prior[1]} above for why this file exists.", ""
-        prose_shown.setdefault(source_file, (key, section))
+            excerpt = _boundary_truncate(prior[2].strip(), 140, " ")
+            return f'See {prior[1]} above — "{excerpt}"', ""
+        prose_shown.setdefault(source_file, (key, section, text))
         return why, summary
 
     for entry in bio.oldest:
@@ -3469,6 +3661,13 @@ def build_biography(
     bio.load_bearing, reason = find_load_bearing(G)
     if bio.load_bearing is None:
         bio.gaps["load_bearing"] = reason
+
+    # A13: a commit shared between a production file and a test file (they
+    # touch it "together" by construction) used to be narrated in full under
+    # both — see _dedupe_shared_scar_citations. Runs before the cross-section
+    # pass below so the latter's own sha_shown tracking sees each scarred
+    # file's true remaining citations, not its pre-dedup ones.
+    _dedupe_shared_scar_citations(bio)
 
     # A12: a file that qualifies for more than one section (oldest, most
     # scarred, the graveyard, load-bearing) had its blurb or its cited
@@ -4034,16 +4233,37 @@ def _indef_article(n: int) -> str:
 
 
 #: Only ``GraveEntry.kind == "revert"`` is a countable noun ("4 reverts").
-#: "deprecated"/"abandoned"/"deleted" are adjectives standing in for an
-#: elided noun ("N deprecated [approaches]") and do not take a trailing "s"
-#: at any count, so :func:`_plural`'s default (``singular + "s"``) is wrong
-#: for three of the four kinds — only "revert" gets an explicit plural form.
-_GRAVE_KIND_PLURALS = {"revert": "reverts"}
+#: "deprecated"/"deleted" are adjectives standing in for an elided noun ("N
+#: deprecated [approaches]") and do not take a trailing "s" at any count, so
+#: :func:`_plural`'s default (``singular + "s"``) is wrong for them — only
+#: "revert" gets an explicit plural form here.
+#:
+#: A14: "abandoned" used to be the same kind of bare adjective, and the bare
+#: word — plus the section title "Abandoned" — reads as a claim about the
+#: *file*. But roughly a third of these entries are a scar narrating an
+#: approach that died inside a file that is still very much in the tree
+#: (``GraveEntry.still_present``; the entry already carries an explicit
+#: "still in the tree" caption for those, see :func:`to_html`/:func:`to_markdown`
+#: below). "abandoned approach[es]" is honest at either liveness: the
+#: *approach* was abandoned, whether or not the file survived it.
+_GRAVE_KIND_PLURALS = {"revert": "reverts", "abandoned": "abandoned approaches"}
+_GRAVE_KIND_SINGULARS = {"abandoned": "abandoned approach"}
 
 
 def _grave_kind_phrase(count: int, kind: str) -> str:
-    """``4 reverts`` / ``1 revert`` / ``3 deprecated`` — see :data:`_GRAVE_KIND_PLURALS`."""
-    return _plural(count, kind, _GRAVE_KIND_PLURALS.get(kind, kind))
+    """``4 reverts`` / ``1 revert`` / ``3 deprecated`` / ``2 abandoned
+    approaches`` — see :data:`_GRAVE_KIND_PLURALS`."""
+    singular = _GRAVE_KIND_SINGULARS.get(kind, kind)
+    return _plural(count, singular, _GRAVE_KIND_PLURALS.get(kind, kind))
+
+
+def _grave_kind_title(kind: str) -> str:
+    """Section/subsection display title per graveyard kind.
+
+    Not just ``kind.title()`` for "abandoned" — see the A14 note on
+    :data:`_GRAVE_KIND_PLURALS`.
+    """
+    return "Abandoned approaches" if kind == "abandoned" else kind.title()
 
 
 def _path_html(label: str, source_file: str) -> str:
@@ -5452,13 +5672,21 @@ def _precis_html(bio: Biography) -> str:
             + _esc(_load_bearing_sentence(lb))
         )
     if bio.graveyard:
+        # A10: `most_common(3)` used to silently drop whichever kind was
+        # rarest — on fastapi's own render, "Deprecated (1)" was cut from
+        # this breakdown while the headline count ("13 approaches") still
+        # included it, so "6 deleted, 4 reverts, 2 abandoned" summed to 12,
+        # not 13. There are only four possible kinds
+        # (deprecated/abandoned/revert/deleted), so listing all of them is
+        # never actually long; the point of `most_common` here is a stable,
+        # highest-first order, not a cap.
         kinds = Counter(entry.kind for entry in bio.graveyard)
         detail = ", ".join(
-            _grave_kind_phrase(count, kind) for kind, count in kinds.most_common(3)
+            _grave_kind_phrase(count, kind) for kind, count in kinds.most_common()
         )
         bullets.append(
             f"<b>Buried:</b> {_esc(_plural(len(bio.graveyard), 'approach', 'approaches'))}"
-            f" tried and gone — {_esc(detail, 120)}."
+            f" tried and gone — {_esc(detail, 200)}."
         )
     if bio.eras:
         bullets.append(
@@ -6007,13 +6235,24 @@ def to_html(
                 if (node.why or node.summary) and not collapsed
                 else ""
             )
+            # A13: the commit(s) this card's stories would have reprinted are
+            # already told in full under a sibling production file — see
+            # _dedupe_shared_scar_citations.
+            + (
+                f'<p class="caption">{_esc(node.shared_scars_note)}</p>'
+                if node.shared_scars_note
+                else ""
+            )
             + _stories_html(node.stories, repo_url, reachable)
         )
         attrs = f'id="{_esc(anchor, 90)}"' + _region_attr(bio, node.source_file)
         if not collapsed:
             scarred_cards.append(f'<article class="card hot" {attrs}>{head}{body}</article>')
         else:
-            teaser = _clean(_prose(node.why or node.summary or node.stories[0].desc), 150)
+            teaser_source = node.why or node.summary or (
+                node.stories[0].desc if node.stories else node.shared_scars_note
+            )
+            teaser = _clean(_prose(teaser_source), 150)
             scarred_cards.append(
                 f'<details class="card hot" {attrs}><summary>{head}'
                 f'<p class="sumline">{_esc(teaser)}</p></summary>{body}</details>'
@@ -6043,11 +6282,17 @@ def to_html(
                 # HEAD:<path>` succeeding, so a still-present file gets its
                 # own permalink word and an explicit caption instead.
                 alive = kind == "abandoned" and entry.still_present
+                # A14: the per-entry badge used the bare kind word
+                # ("abandoned"), which alone reads as a claim about the file
+                # — the CSS class stays keyed on the raw kind (`k-abandoned`)
+                # but the visible text uses the same honest noun phrase as
+                # the section title and précis breakdown.
+                kind_label = _GRAVE_KIND_SINGULARS.get(kind, kind)
                 items.append(
                     f'<li class="entry" id="{_esc(anchor, 90)}"'
                     + _region_attr(bio, entry.title)
                     + "><h3>"
-                    f'<span class="kind k-{_esc(kind, 20)}">{_esc(kind, 30)}</span>'
+                    f'<span class="kind k-{_esc(kind, 20)}">{_esc(kind_label, 30)}</span>'
                     f'<span class="path">{_esc(entry.title, 300)}</span>'
                     f"{_anchor_html(anchor, 'approach' if alive else 'headstone')}</h3>"
                     f'<p class="why">{_esc(detail)}</p>'
@@ -6067,7 +6312,7 @@ def to_html(
                     + "</li>"
                 )
             blocks.append(
-                f'<details class="grave" open><summary><b>{_esc(kind.title(), 30)}</b>'
+                f'<details class="grave" open><summary><b>{_esc(_grave_kind_title(kind), 30)}</b>'
                 f'<span class="kindcount">{len(entries)}</span></summary>'
                 f'<ul class="plain">{"".join(items)}</ul></details>'
             )
@@ -6502,13 +6747,15 @@ def _precis_md(bio: Biography) -> list[str]:
             + _md_esc(_load_bearing_sentence(lb), 500)
         )
     if bio.graveyard:
+        # A10: same fix as to_html's precis — list every kind so the
+        # breakdown always sums to the headline count (see comment there).
         kinds = Counter(entry.kind for entry in bio.graveyard)
         detail = ", ".join(
-            _grave_kind_phrase(count, kind) for kind, count in kinds.most_common(3)
+            _grave_kind_phrase(count, kind) for kind, count in kinds.most_common()
         )
         lines.append(
             f"- **Buried:** {_plural(len(bio.graveyard), 'approach', 'approaches')} "
-            f"tried and gone — {_md_esc(detail, 120)}."
+            f"tried and gone — {_md_esc(detail, 200)}."
         )
     if bio.eras:
         lines.append(
@@ -6754,6 +7001,11 @@ def to_markdown(bio: Biography) -> str:
             if node.why or node.summary:
                 add(f"{_md_esc(_prose(node.why or node.summary))}")
                 add("")
+            # A13: see _dedupe_shared_scar_citations — the same caption
+            # to_html shows above this card's (now shorter) story list.
+            if node.shared_scars_note:
+                add(f"*{_md_esc(node.shared_scars_note, 300)}*")
+                add("")
             _stories_md(node.stories, repo_url, add, reachable)
             add("")
     else:
@@ -6780,7 +7032,7 @@ def to_markdown(bio: Biography) -> str:
             entries = grouped.get(kind)
             if not entries:
                 continue
-            add(f"### {_md_esc(kind.title(), 30)} ({len(entries)})")
+            add(f"### {_md_esc(_grave_kind_title(kind), 30)} ({len(entries)})")
             add("")
             for entry in entries:
                 citation = _cite_md(entry.citation, "", repo_url, reachable)
@@ -6868,6 +7120,16 @@ def to_markdown(bio: Biography) -> str:
     add("")
     _activity_md()
     if bio.eras:
+        # A7: `era.labelled_by` used to render as bare inline prose
+        # ("· labelled by claude-cli") on every era, repeated once per era
+        # with no definition anywhere on the page — backend plumbing dressed
+        # up as reader-facing text. to_html already solved this with an
+        # <abbr> tooltip (_prov_chip_html); markdown has no hover affordance,
+        # so instead of repeating the backend name on every era this marks
+        # only the LLM-labelled eras with a single dagger and explains the
+        # marker once, after the section, methodology-note style — the
+        # backend name is stated once, not N times.
+        era_backends: set[str] = set()
         for era in bio.eras:
             add(
                 f"### {_md_esc(era.label, 120)} "
@@ -6880,10 +7142,13 @@ def to_markdown(bio: Biography) -> str:
             areas = _format_era_areas(
                 era.top_paths, wrap=lambda p: _md_code(p, 120)
             )
+            is_llm_labelled = bool(era.labelled_by and era.labelled_by != "deterministic")
+            if is_llm_labelled:
+                era_backends.add(era.labelled_by)
             add(
                 f"{_plural(era.commit_count, 'commit')} · {_plural(era.author_count, 'author')}"
                 + (f" · mostly {areas}" if areas else "")
-                + f" · labelled by {_md_esc(era.labelled_by or 'deterministic', 40)}"
+                + (" · title generated by an LLM †" if is_llm_labelled else "")
             )
             add("")
             # A1: same hedge logic as to_html — an era predating a detected
@@ -6905,6 +7170,15 @@ def to_markdown(bio: Biography) -> str:
                 add("")
                 add("</details>")
                 add("")
+        if era_backends:
+            backend_list = ", ".join(f"`{_md_esc(b, 40)}`" for b in sorted(era_backends))
+            add(
+                f"† Title and summary generated by an LLM ({backend_list}) reading "
+                "the commits inside that era, not extracted from the history "
+                "directly. Eras without the dagger keep their deterministic "
+                "date-range title — no LLM ran."
+            )
+            add("")
     else:
         gap(
             "timeline",
