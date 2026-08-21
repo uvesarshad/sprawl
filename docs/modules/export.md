@@ -1,6 +1,6 @@
 # Export
 
-> Scope: Every sprawl export <format> subcommand and the writers behind them, including sprawl export module-docs which generated this documentation set. Rendering context: N/A (writes static files) Project tier: 3 Last updated: 2026-08-10
+> Scope: Every sprawl export <format> subcommand and the writers behind them, including sprawl export module-docs which generated this documentation set. Rendering context: N/A (writes static files) Project tier: 3 Last updated: 2026-08-14
 
 ## Overview
 
@@ -20,7 +20,20 @@ sprawl export takes the in-memory nx.Graph (loaded from sprawl-out/graph.json) a
 
 ## How module-docs differs
 
-Every other exporter above is graph-structure-driven (nodes, edges, communities). module-docs is intent-driven: sprawl/wiki.py's _module_page(...) groups nodes by their source_file's parent directory (_module_key), keeps only the richest node per file (_best_node_per_file, picking the node carrying the most excavated-intent fields), and renders sections conditionally — "What's in here" from each file's summary, "Why these files exist" from why, "Gotchas" from gotchas, "Incident history" from scars, "Deprecated" from the deprecated field — omitting any section with nothing to say. A directory excavated with --no-llm only ever populates "What's in here"; the prose sections need an LLM distillation pass (see docs/modules/intent-mining.md). This doc set (docs/) was produced by curating that raw module-docs output, not by shipping it as-is — see docs/maintenance.md's note on that process.
+Every other exporter above is graph-structure-driven (nodes, edges, communities). module-docs is intent-driven: sprawl/wiki.py's _module_page(...) groups nodes by their source_file's parent directory (_module_key), keeps only the richest node per file (_best_node_per_file, picking the node carrying the most excavated-intent fields), and renders sections conditionally — "Overview" (always present), "What's in here" from each file's summary, "Why these files exist" from why, "Gotchas" from gotchas, "Incident history" from scars, "Deprecated" from the deprecated field, plus two always-present sections, "Update Triggers" and "Related Docs" — omitting any conditional section with nothing to say. A directory excavated with --no-llm only ever populates "What's in here"; the prose sections need an LLM distillation pass (see docs/modules/intent-mining.md). This doc set (docs/) was produced by curating that raw module-docs output, not by shipping it as-is — see docs/maintenance.md's note on that process.
+
+### F4: my-documentation-prompt.md conventions (2026-08-14)
+
+module-docs pages adopted docs/plan/my-documentation-prompt.md's output format and annotation conventions, without requiring an LLM or network call anywhere in the (still fully deterministic) path:
+
+- **Header line** — every page opens with `> Scope: ... Rendering context: ... Project tier: ... Last updated: ...`, matching the spec's file-format template. `Scope` is a one-sentence derivation of the existing file-count summary (`_module_scope_sentence`). `Rendering context` is `Client`/`Server`/`Isomorphic`/`N/A` from directory/filename shape alone (`_module_rendering_context`) — `N/A` is the honest default for the common case (sprawl itself included) where a directory has no client/server split at all, not a placeholder standing in for missing effort. `Last updated` is the render's own date, via a `now: datetime | None = None` parameter on `to_module_docs` mirroring `sprawl.exporters.biography.build_biography`'s own `now` convention.
+- **Project tier** — a whole-project, not per-module, concept. `_assess_tier(G)` runs once per `to_module_docs()` call (never per page) and returns a `TierAssessment` (tier 1-4, a rationale, and up to 5 "driving" module keys). It is a deterministic path-pattern heuristic over every node's `source_file` (test/fixture paths excluded via `_is_test_or_fixture_path`, so a test suite's own `auth.py`/`models.py` exemplar fixtures can't make the host project misclassify itself) — auth/database-ORM/payments/background-jobs/multi-environment-config path shapes drive tier 4 (requiring **two or more** of those five categories, not one, to avoid a single generic filename like `models.py` false-positiving — confirmed live against this repo's own `sprawl/extractors/models.py`, a plain dataclass module, not an ORM model), an API/route-handler shape alone drives tier 3, a frontend-framework config file alone drives tier 2, otherwise tier 1. The full rationale is reported once, in `index.md`; every module page just carries the bare tier number in its header line. Explicitly documented as a heuristic, not authoritative — false negatives (under-classifying a real SaaS app) are expected and accepted; the design goal is avoiding false positives, not perfect recall.
+- **AGENT NOTE:** — every gotcha and every `deprecated` entry now renders as `AGENT NOTE: **`file`** — <text>` instead of a bare bullet, using the exact tag prefix so it is grep-able the way docs/ tree files already are.
+- **AGENT SEE: / Related Docs** — computed once for the whole graph (`_all_module_cross_links`, an O(nodes + edges) pass counting real edges between nodes whose `source_file`s fall in different modules), then rendered per page as a capped (`_MAX_AGENT_SEE` = 5), ranked `## Related Docs` section whose bullets carry the literal `AGENT SEE:` tag and a real link to the sibling module's page. `index.md`'s tier line also carries `AGENT SEE:` back-references to whichever modules drove a non-tier-1 classification, when any did.
+- **AGENT UPDATE: / Update Triggers** — every page's `## Update Triggers` section states plainly that the page is generated, not hand-maintained, and names the exact command (`sprawl export module-docs`) to re-run — this doc's own "decision tree" is trivial by design, unlike docs/maintenance.md's rules for the project's own hand-maintained docs/ tree. `index.md` states the same thing once, project-wide, under "How these pages stay current".
+- **200-line splits** — a page whose content would exceed 200 lines (my-documentation-prompt.md's global cap) splits into `<slug>-part1.md`, `<slug>-part2.md`, ... at a section/item boundary (never mid-bullet, mid-why-blurb, or mid-heading — see `_flatten_chunks`/`_paginate`), each part repeating the title/header block and, at every split point but the last, an `AGENT SEE: <slug>-partN.md — continued` marker. `index.md` always links to `-part1.md` as the entry point. Because a cross-module `AGENT SEE` link's *target filename* can itself depend on whether the target module split (`slug.md` vs `slug-part1.md`), `to_module_docs` renders every module twice — a line-count-only dry run to learn each module's true entry slug, then the real render using those resolved entry slugs — since a Related Docs bullet's *link text* never changes its own *line count*, the two passes are guaranteed to agree on where every module's content actually splits.
+
+Verified live against this repo's own graph: tier comes out 1 (TIER 1 - STATIC / SIMPLE) — not 4, despite `sprawl/extractors/models.py` and a SQL fixture both existing — and the `tests/` directory (192 files) genuinely splits into `tests-part1.md`..`tests-part4.md`, with every generated page, split or not, staying at or under 200 lines.
 
 ## Key files
 
@@ -29,18 +42,20 @@ Every other exporter above is graph-structure-driven (nodes, edges, communities)
 - sprawl/exporters/html.py, sprawl/exporters/webgl_html.py — the two interactive-viewer renderers.
 - sprawl/exporters/graphdb.py — Neo4j/FalkorDB push, moved verbatim out of export.py per its own header comment.
 - sprawl/exporters/vendor/ — vendored third-party exporter code, not sprawl-authored.
-- sprawl/wiki.py — to_module_docs(...) and to_wiki(...), the two intent-driven exporters.
+- sprawl/wiki.py — to_module_docs(...) and to_wiki(...), the two intent-driven exporters. to_module_docs's F4 machinery (`_assess_tier`, `TierAssessment`, `_is_test_or_fixture_path`, `_module_rendering_context`, `_all_module_cross_links`, `_Section`/`_flatten_chunks`/`_paginate`) all live here, alongside the original section-rendering logic.
 - sprawl/callflow_html.py, sprawl/tree_html.py — the two diagram-style HTML views outside the export subcommand namespace.
 
 ## Known edge cases / constraints
 
 AGENT NOTE: module-docs and wiki both depend on data sprawl excavate writes, not on graph.json alone — running export module-docs against a freshly sprawl extract-only graph (no excavation) yields directory-shape-only pages unless --all is passed, and even then with empty "What's in here" sections.
 
-AGENT AVOID: don't hand-edit generated output under sprawl-out/module-docs/ or sprawl-out/obsidian/ expecting it to persist — a rerun of the export command overwrites the directory (backup_if_protected only protects the core graph artifacts listed in sprawl/export.py's _BACKUP_ARTIFACTS, not export output folders).
+AGENT NOTE: `_assess_tier`'s tier-4 detection deliberately requires signals from at least two of its five categories, not one — see the F4 section above for why a single generic filename (`models.py`, `schema.sql`) is not enough alone. Do not lower that threshold without re-checking it against this repo's own graph (a known false-positive trap: `sprawl/extractors/models.py`).
+
+AGENT AVOID: don't hand-edit generated output under sprawl-out/module-docs/ or sprawl-out/obsidian/ expecting it to persist — a rerun of the export command overwrites the directory (backup_if_protected only protects the core graph artifacts listed in sprawl/export.py's _BACKUP_ARTIFACTS, not export output folders). This now also applies per-part to a split module-docs page (`<slug>-part2.md` etc.) — the whole set is regenerated, not merged, on every run.
 
 ## Update Triggers
 
-Update this file when an export format is added/removed, when to_module_docs's section-rendering logic changes, or when an exporter's data dependency (graph-structure vs. excavated-intent) changes.
+Update this file when an export format is added/removed, when to_module_docs's section-rendering logic changes, when the F4 tier heuristic's signal categories or threshold change, or when an exporter's data dependency (graph-structure vs. excavated-intent) changes.
 
 ## Related Docs
 

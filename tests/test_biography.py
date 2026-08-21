@@ -1936,6 +1936,183 @@ def test_to_wiki_is_unchanged_by_the_module_docs_addition(tmp_path: Path):
 
 
 # --------------------------------------------------------------------------
+# F4: my-documentation-prompt.md conventions in `sprawl export module-docs`
+# --------------------------------------------------------------------------
+
+
+def test_assess_tier_plain_cli_library_is_tier_1():
+    """A tier-1-shaped fixture: ordinary source files, no SaaS-shaped naming."""
+    from sprawl.wiki import _assess_tier
+
+    G = nx.Graph()
+    G.add_node("a", source_file="mypkg/cli.py")
+    G.add_node("b", source_file="mypkg/util.py")
+    G.add_node("c", source_file="mypkg/extractors/models.py")  # a false-positive trap
+    assessment = _assess_tier(G)
+    assert assessment.tier == 1
+    assert assessment.driving_modules == []
+
+
+def test_assess_tier_single_generic_filename_does_not_alone_trigger_tier_4():
+    """A lone 'models.py'/'schema.sql' is not enough on its own for tier 4 —
+    this is the exact false positive sprawl/extractors/models.py would be."""
+    from sprawl.wiki import _assess_tier
+
+    G = nx.Graph()
+    G.add_node("a", source_file="sprawl/extractors/models.py")
+    G.add_node("b", source_file="tests/fixtures/sample_schema.sql")
+    assessment = _assess_tier(G)
+    assert assessment.tier < 4
+
+
+def test_assess_tier_saas_shaped_repo_is_tier_4():
+    """A tier-4-shaped fixture: auth + database + payments + background jobs
+    + multi-environment config, corroborating each other across categories."""
+    from sprawl.wiki import _assess_tier
+
+    G = nx.Graph()
+    G.add_node("a", source_file="app/auth/login.py")
+    G.add_node("b", source_file="app/models/user.py")
+    G.add_node("c", source_file="app/billing/stripe_webhook.py")
+    G.add_node("d", source_file="app/tasks/worker.py")
+    G.add_node("e", source_file="docker-compose.production.yml")
+    assessment = _assess_tier(G)
+    assert assessment.tier == 4
+    assert len(assessment.signals) >= 2
+    assert assessment.driving_modules  # at least one module named as a driver
+
+
+def test_assess_tier_excludes_test_and_fixture_paths():
+    """Signals only under tests/fixtures directories must not count — a test
+    suite plants synthetic auth.py/models.py/etc. fixtures for every
+    ecosystem, and that must not make the host project read as tier 4."""
+    from sprawl.wiki import _assess_tier
+
+    G = nx.Graph()
+    G.add_node("a", source_file="tests/fixtures/auth/login.py")
+    G.add_node("b", source_file="tests/fixtures/models/user.py")
+    G.add_node("c", source_file="tests/fixtures/billing/stripe_webhook.py")
+    assessment = _assess_tier(G)
+    assert assessment.tier == 1
+
+
+def test_assess_tier_api_routes_without_saas_signals_is_tier_3():
+    from sprawl.wiki import _assess_tier
+
+    G = nx.Graph()
+    G.add_node("a", source_file="app/routes/health.py")
+    G.add_node("b", source_file="app/handlers/ping.py")
+    assessment = _assess_tier(G)
+    assert assessment.tier == 3
+
+
+def test_module_docs_header_has_scope_rendering_context_tier_last_updated(tmp_path: Path):
+    from sprawl.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", source_file="pkg/a.py", summary="Does A.")
+    when = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    to_module_docs(G, tmp_path, now=when)
+    page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
+    assert "> Scope:" in page
+    assert "Rendering context:" in page
+    assert "Project tier:" in page
+    assert "Last updated: 2026-03-01" in page
+
+
+def test_module_docs_gotchas_and_deprecated_carry_agent_note_tag(tmp_path: Path):
+    from sprawl.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", source_file="pkg/a.py", summary="Does A.", gotchas=["Careful with X."])
+    G.add_node("b", source_file="pkg/b.py", summary="Does B.",
+               deprecated={"is": True, "replacement": "pkg/a.py"})
+    to_module_docs(G, tmp_path, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
+    assert "AGENT NOTE: **`a.py`** — Careful with X." in page
+    assert "AGENT NOTE: **`b.py`**" in page and "use pkg/a.py instead" in page
+
+
+def test_module_docs_update_triggers_and_related_docs_sections_present(tmp_path: Path):
+    from sprawl.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", source_file="pkg/a.py", summary="Does A.")
+    to_module_docs(G, tmp_path, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
+    assert "## Update Triggers" in page
+    assert "AGENT UPDATE:" in page
+    assert "sprawl export module-docs" in page
+
+
+def test_module_docs_agent_see_cross_references_real_graph_edges(tmp_path: Path):
+    """A cross-module graph edge produces an AGENT SEE / Related Docs
+    reference on both sides — not a guess, a real edge count."""
+    from sprawl.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", source_file="pkg_a/x.py", summary="Does X.")
+    G.add_node("b", source_file="pkg_b/y.py", summary="Does Y.")
+    G.add_edge("a", "b")
+    to_module_docs(G, tmp_path, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    page_a = (tmp_path / "pkg_a.md").read_text(encoding="utf-8")
+    page_b = (tmp_path / "pkg_b.md").read_text(encoding="utf-8")
+    assert "## Related Docs" in page_a
+    assert "AGENT SEE:" in page_a and "pkg_b.md" in page_a
+    assert "## Related Docs" in page_b
+    assert "AGENT SEE:" in page_b and "pkg_a.md" in page_b
+
+
+def test_module_docs_index_reports_tier_once(tmp_path: Path):
+    from sprawl.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", source_file="pkg/a.py", summary="Does A.")
+    to_module_docs(G, tmp_path, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    index = (tmp_path / "index.md").read_text(encoding="utf-8")
+    assert index.count("Project tier:") == 1
+    assert "How these pages stay current" in index
+    assert "sprawl export module-docs" in index
+
+
+def test_module_docs_splits_pages_over_200_lines(tmp_path: Path):
+    """A directory with enough excavated content to blow past 200 lines must
+    split into <slug>-part1.md, -part2.md, ..., each under the cap, with an
+    AGENT SEE continuation marker at each split point and index.md linking to
+    part1 as the entry point."""
+    from sprawl.wiki import to_module_docs
+
+    G = nx.Graph()
+    for i in range(90):
+        G.add_node(
+            f"n{i}",
+            source_file=f"bigpkg/file_{i:03d}.py",
+            summary=f"File {i} does a moderately long and descriptive thing, number {i}.",
+            gotchas=[f"Gotcha number {i} about file {i}: do not call it twice."],
+        )
+    written = to_module_docs(G, tmp_path, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert written == 1
+
+    part1 = tmp_path / "bigpkg-part1.md"
+    part2 = tmp_path / "bigpkg-part2.md"
+    assert part1.exists()
+    assert part2.exists()
+    assert not (tmp_path / "bigpkg.md").exists()
+
+    for part_file in sorted(tmp_path.glob("bigpkg-part*.md")):
+        n_lines = len(part_file.read_text(encoding="utf-8").splitlines())
+        assert n_lines <= 200, f"{part_file.name} has {n_lines} lines"
+
+    part1_text = part1.read_text(encoding="utf-8")
+    assert "AGENT SEE: bigpkg-part2.md" in part1_text
+    assert "(part 1 of" in part1_text
+
+    index = (tmp_path / "index.md").read_text(encoding="utf-8")
+    assert "bigpkg-part1.md" in index
+    assert "](bigpkg.md)" not in index
+
+
+# --------------------------------------------------------------------------
 # Record-level helpers
 # --------------------------------------------------------------------------
 

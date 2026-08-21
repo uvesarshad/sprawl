@@ -1,7 +1,10 @@
 # Wiki export - Wikipedia-style markdown articles from the knowledge graph
 # Generates an agent-crawlable wiki: index.md + one article per community + god node articles
 from __future__ import annotations
+import re
 from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 import networkx as nx
@@ -209,7 +212,8 @@ def _index_md(
 
 
 # ---------------------------------------------------------------------------
-# Module overviews from excavated intent (PRD M5 / T5.3)
+# Module overviews from excavated intent (PRD M5 / T5.3; upgraded for F4
+# toward docs/plan/my-documentation-prompt.md's output conventions)
 # ---------------------------------------------------------------------------
 #
 # The wiki above is organised the way the *graph* is — one article per detected
@@ -221,6 +225,17 @@ def _index_md(
 # M2 intent fields (`summary`, `why`, `gotchas`, `scars`, `deprecated`) rather
 # than degree and edge confidence. Directory in, one page out, plus an index —
 # the "hand your client a generated docs folder" output of 5W §2.2.
+#
+# F4 adapted docs/plan/my-documentation-prompt.md's *output format and
+# conventions* into these pages, without requiring an LLM or network access
+# anywhere in this path (the prompt itself is written for one-off, human/LLM
+# driven first-time doc generation on someone else's repo — this exporter
+# stays deterministic and re-runnable): a `> Scope: ... Rendering context:
+# ... Project tier: ... Last updated: ...` header per the spec's file format,
+# real `AGENT NOTE:` / `AGENT SEE:` / `AGENT UPDATE:` tags, `## Update
+# Triggers` / `## Related Docs` sections, a once-per-run project-tier
+# heuristic, and 200-line page splits. See _assess_tier, _module_page, and
+# _paginate below.
 
 
 #: Intent fields a node must have at least one of to appear in a module page.
@@ -233,6 +248,18 @@ _INTENT_FIELDS = ("summary", "why", "gotchas", "scars", "deprecated")
 #: module is a changelog, not an overview.
 _MAX_MODULE_GOTCHAS = 12
 _MAX_MODULE_SCARS = 10
+
+#: my-documentation-prompt.md's global rule 2: no generated file exceeds 200
+#: lines; split into `-part1.md`/`-part2.md`/... at the boundary. The packer
+#: (_paginate) targets a *content* budget below the hard cap, leaving room for
+#: the per-part title/header/continuation-marker/footer overhead added back on
+#: top in _module_page — see that function's own accounting.
+_MAX_PAGE_LINES = 200
+_PAGE_LINE_BUDGET = 168
+
+#: AGENT SEE cross-references rendered per module page — a pointer to the
+#: most-connected sibling modules, not an exhaustive dump.
+_MAX_AGENT_SEE = 5
 
 
 def _module_key(source_file: str) -> str:
@@ -266,67 +293,398 @@ def _best_node_per_file(G: nx.Graph) -> dict[str, dict]:
     return {source: data for source, (_score, data) in best.items()}
 
 
-def _module_page(module: str, rows: list[tuple[str, dict]]) -> str:
-    """One directory's overview page."""
-    documented = [(path, data) for path, data in rows
-                  if any(data.get(key) for key in _INTENT_FIELDS)]
+# ---------------------------------------------------------------------------
+# Project-tier heuristic (my-documentation-prompt.md STEP 0, adapted)
+# ---------------------------------------------------------------------------
 
-    lines: list[str] = [f"# {module}", ""]
+#: Directory segments that mark a path as test/fixture data rather than real
+#: project source, for the tier heuristic only (module pages are still
+#: generated for these directories as normal — this exclusion is scoped to
+#: _assess_tier's signal scan).
+_TEST_DIR_NAMES = {"test", "tests", "fixture", "fixtures", "__fixtures__", "spec", "specs"}
+
+
+def _is_test_or_fixture_path(path: str) -> bool:
+    """True when *path* has a tests/fixtures/spec-style directory segment.
+
+    Test suites deliberately plant synthetic exemplars of every domain the
+    tier heuristic below looks for (an ``auth.py`` fixture, a ``models.py``
+    fixture, a ``sample_schema.sql``) to exercise the extractor across
+    ecosystems. Counting those toward *this* project's own tier would make
+    sprawl's own docs render classify itself SaaS-shaped off its own test
+    fixtures — confirmed live: without this exclusion, sprawl's own graph
+    trips a "views" match purely from
+    ``tests/fixtures/xaml_viewmodel/Views/*.xaml`` (a WPF UI test fixture,
+    not a route handler) and a "schema" match from
+    ``tests/fixtures/sample_schema_qualified.sql`` (a SQL-parsing fixture,
+    not a database this project owns).
+    """
+    segments = str(path or "").replace("\\", "/").split("/")
+    return any(seg.lower() in _TEST_DIR_NAMES for seg in segments)
+
+
+_TIER4_SIGNALS: dict[str, re.Pattern] = {
+    "auth": re.compile(r'(?:^|[/_.-])(auth|login|session|jwt|oauth)(?:[/_.-]|$)', re.I),
+    "database/ORM": re.compile(r'(?:^|[/_.-])(models?|orm|schema|migrations?|database)(?:[/_.-]|$)', re.I),
+    "payments": re.compile(r'(?:^|[/_.-])(stripe|payment|billing|paypal|checkout)(?:[/_.-]|$)', re.I),
+    "background jobs/queue": re.compile(r'(?:^|[/_.-])(tasks?|worker|jobs?|celery|queue|sidekiq|bullmq)(?:[/_.-]|$)', re.I),
+    "multi-environment config": re.compile(r'docker-compose\.(prod|production|staging|dev)\.|\.env\.(prod|production|staging)', re.I),
+}
+
+_TIER3_API_RE = re.compile(r'(?:^|[/_.-])(routes?|urls?|views?|handlers?|controllers?|api)(?:[/_.-]|$)', re.I)
+
+_TIER2_FRONTEND_RE = re.compile(
+    r'(?:^|/)(package\.json|next\.config\.\w+|nuxt\.config\.\w+|vite\.config\.\w+|svelte\.config\.\w+)$', re.I
+)
+
+_TIER_LABELS = {
+    1: "TIER 1 - STATIC / SIMPLE",
+    2: "TIER 2 - FRONTEND APP / SPA",
+    3: "TIER 3 - FULL-STACK / API-DRIVEN",
+    4: "TIER 4 - SAAS / PRODUCTION APP",
+}
+
+#: Driving-module back-references listed in index.md, capped for the same
+#: reason _MAX_AGENT_SEE is.
+_MAX_DRIVING_MODULES = 5
+
+
+@dataclass
+class TierAssessment:
+    """Result of :func:`_assess_tier` — a whole-project, not per-module, call."""
+
+    tier: int
+    label: str
+    rationale: str
+    signals: list[str]  #: matched tier-4 category names, when tier is 4
+    driving_modules: list[str]  #: module keys (see _module_key) that drove the call, capped
+
+
+def _driving_modules(paths: list[str]) -> list[str]:
+    seen: list[str] = []
+    for p in paths:
+        m = _module_key(p)
+        if m not in seen:
+            seen.append(m)
+        if len(seen) >= _MAX_DRIVING_MODULES:
+            break
+    return seen
+
+
+def _assess_tier(G: nx.Graph) -> TierAssessment:
+    """Heuristic, deterministic, no-LLM project-tier classifier.
+
+    docs/plan/my-documentation-prompt.md's STEP 0 asks a human or LLM to read
+    the whole project and classify it TIER 1-4 before generating docs. This is
+    the closest a non-LLM, no-network exporter can get to that judgment call:
+    a filename/path-pattern sweep over every node's ``source_file`` (test and
+    fixture paths excluded — see :func:`_is_test_or_fixture_path`). It runs
+    ONCE per :func:`to_module_docs` call, not once per module — project tier
+    is a whole-project concept — and the result is reported once, in
+    ``index.md``, never repeated with its full rationale on every module page.
+
+    Signals checked:
+
+    * **tier 4 (SaaS/production)** — five categories: auth
+      (auth/login/session/jwt/oauth), database/ORM
+      (models/orm/schema/migrations/database), payments
+      (stripe/payment/billing/paypal/checkout), background jobs
+      (tasks/worker/jobs/celery/queue/sidekiq/bullmq), and multi-environment
+      config (a ``docker-compose.prod.*``/``.env.production``-shaped
+      filename). Tier 4 requires signals from **at least two** of those five
+      categories, not just one — a single generic filename (a data
+      ``models.py`` that is not actually an ORM model — this repo's own
+      ``sprawl/extractors/models.py`` is exactly that case) is common enough
+      alone that treating it as "this is a SaaS app" would be a false
+      positive on sprawl itself.
+    * **tier 3 (full-stack/API-driven)** — any API/route-handler-shaped path
+      (routes/urls/views/handlers/controllers/api) with no tier-4 signal.
+    * **tier 2 (frontend app/SPA)** — a frontend framework config file
+      (package.json, next/nuxt/vite/svelte config) with no tier-3 or tier-4
+      signal.
+    * otherwise **tier 1 (static/simple)**.
+
+    This is a heuristic, not authoritative. False *negatives* are expected and
+    accepted (a real SaaS app with unconventional naming can still read as
+    tier 1) — the design goal is avoiding false *positives* (a small CLI or
+    library reading as tier 4), not perfect recall. Do not treat the returned
+    tier as a verdict; it is a starting point for a human or an agent to
+    confirm or correct.
+    """
+    tier4_hits: dict[str, list[str]] = {}
+    tier3_hits: list[str] = []
+    tier2_hits: list[str] = []
+
+    for _node_id, data in G.nodes(data=True):
+        source = str(data.get("source_file") or "")
+        if not source or _is_test_or_fixture_path(source):
+            continue
+        for category, pattern in _TIER4_SIGNALS.items():
+            if pattern.search(source):
+                tier4_hits.setdefault(category, []).append(source)
+        if _TIER3_API_RE.search(source):
+            tier3_hits.append(source)
+        if _TIER2_FRONTEND_RE.search(source):
+            tier2_hits.append(source)
+
+    if len(tier4_hits) >= 2:
+        matched_paths = sorted({p for paths in tier4_hits.values() for p in paths})
+        cats = ", ".join(sorted(tier4_hits))
+        return TierAssessment(
+            tier=4, label=_TIER_LABELS[4],
+            rationale=f"multiple SaaS-shaped signals detected ({cats})",
+            signals=sorted(tier4_hits), driving_modules=_driving_modules(matched_paths),
+        )
+
+    if tier3_hits:
+        return TierAssessment(
+            tier=3, label=_TIER_LABELS[3],
+            rationale="API/route-handler-shaped path(s) detected, no corroborated "
+                      "auth/database/payment/queue/multi-env signal",
+            signals=["API/route-handler"], driving_modules=_driving_modules(tier3_hits),
+        )
+
+    if tier2_hits:
+        return TierAssessment(
+            tier=2, label=_TIER_LABELS[2],
+            rationale="frontend framework config detected, no API/route-handler layer found",
+            signals=["frontend framework config"], driving_modules=_driving_modules(tier2_hits),
+        )
+
+    weak = sorted(tier4_hits)
+    extra = f"; one uncorroborated signal seen: {weak[0]}" if weak else ""
+    return TierAssessment(
+        tier=1, label=_TIER_LABELS[1],
+        rationale="no corroborated auth/database/payment/queue/multi-env/API/frontend "
+                  f"signal found in source_file paths{extra}",
+        signals=weak, driving_modules=[],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Per-module rendering context, scope sentence, and cross-module references
+# ---------------------------------------------------------------------------
+
+_CLIENT_HINT_RE = re.compile(r'\.(jsx|tsx)$|(?:^|/)(client|components|pages)(?:/|$)', re.I)
+_SERVER_HINT_RE = re.compile(r'(?:^|/)(server|api|routes|handlers|controllers)(?:/|$)', re.I)
+
+
+def _module_rendering_context(rows: list[tuple[str, dict]]) -> str:
+    """``Client`` | ``Server`` | ``Isomorphic`` | ``N/A``, from path shape alone.
+
+    sprawl targets arbitrary codebases, most of which — including sprawl
+    itself, a Python CLI with no client/server split — have no rendering
+    context in the web-app sense at all. ``N/A`` is the correct, honest
+    default, not a placeholder standing in for missing effort; this only
+    fires when a directory's own file paths carry an actual framework-shaped
+    naming signal, per the my-documentation-prompt.md convention of writing
+    ``[PLACEHOLDER: ...]`` rather than guessing when no signal exists (here,
+    the equivalent honest value is the literal ``N/A`` the spec itself lists
+    as one of this field's four valid values).
+    """
+    paths = [p for p, _d in rows]
+    has_client = any(_CLIENT_HINT_RE.search(p) for p in paths)
+    has_server = any(_SERVER_HINT_RE.search(p) for p in paths)
+    if has_client and has_server:
+        return "Isomorphic"
+    if has_client:
+        return "Client"
+    if has_server:
+        return "Server"
+    return "N/A"
+
+
+def _module_scope_sentence(module: str, rows: list, documented: list) -> str:
+    """One-sentence ``Scope:`` header value, derived from the existing count logic."""
+    where = "the repository root" if module == "(root)" else f"`{module}/`"
+    if not documented:
+        return f"Source files at {where} — none excavated yet."
+    return (
+        f"Source files at {where} — {len(rows)} file(s), "
+        f"{len(documented)} with intent recovered from git history."
+    )
+
+
+def _all_module_cross_links(G: nx.Graph) -> dict[str, Counter]:
+    """``{module: Counter({other_module: shared_edge_count})}``, computed once.
+
+    Backs the ``AGENT SEE`` / ``Related Docs`` cross-references — real graph
+    edges between nodes whose ``source_file`` falls in different modules, not
+    a guess. Computed in one O(nodes + edges) pass over the whole graph,
+    independent of how many module pages end up getting rendered.
+    """
+    node_module: dict[str, str] = {}
+    for node_id, data in G.nodes(data=True):
+        source = str(data.get("source_file") or "")
+        if source:
+            node_module[node_id] = _module_key(source)
+    result: dict[str, Counter] = {}
+    for u, v in G.edges():
+        mu = node_module.get(u)
+        mv = node_module.get(v)
+        if not mu or not mv or mu == mv:
+            continue
+        result.setdefault(mu, Counter())[mv] += 1
+        result.setdefault(mv, Counter())[mu] += 1
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Page assembly + 200-line pagination
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Section:
+    """One ``## Heading`` worth of module-page content, pre-pagination."""
+
+    heading: str
+    intro: list[str]
+    items: list[list[str]]
+
+
+def _flatten_chunks(sections: list[_Section]) -> list[tuple[bool, list[str]]]:
+    """*sections* -> a flat list of ``(glue_to_next, lines)`` pagination chunks.
+
+    A section with an intro but no items (``## Overview``, or the "nothing
+    excavated yet" message) becomes one atomic chunk — never split. A section
+    with items becomes a heading chunk glued to its first item (so a heading
+    never lands alone at the bottom of a page with nothing under it), plus one
+    chunk per remaining item, so a long bullet list can still split across
+    parts at an item boundary — never mid-bullet, mid-why-blurb, or
+    mid-heading.
+    """
+    chunks: list[tuple[bool, list[str]]] = []
+    for section in sections:
+        if not section.intro and not section.items:
+            continue
+        if section.intro and not section.items:
+            chunks.append((False, [section.heading, ""] + section.intro + [""]))
+            continue
+        heading_lines = [section.heading, ""] + (section.intro + [""] if section.intro else [])
+        chunks.append((True, heading_lines))
+        for item in section.items:
+            chunks.append((False, list(item) + [""]))
+    return chunks
+
+
+def _paginate(chunks: list[tuple[bool, list[str]]], budget: int = _PAGE_LINE_BUDGET) -> list[list[str]]:
+    """Greedy line-budget packer over pagination chunks.
+
+    Splits only *between* chunks, never inside one, so a bullet, a
+    why-blurb, or a heading-plus-its-first-item always stays together on one
+    page — the my-documentation-prompt.md rule ("split at the boundary, not
+    mid-list") applied at the granularity this exporter actually has. A
+    single chunk larger than *budget* on its own (a very long ``why`` blurb)
+    still gets its own page rather than being torn apart.
+    """
+    pages: list[list[str]] = []
+    current: list[str] = []
+    current_len = 0
+    i = 0
+    while i < len(chunks):
+        glue, lines = chunks[i]
+        needed = len(lines)
+        if glue and i + 1 < len(chunks):
+            needed += len(chunks[i + 1][1])
+        if current and current_len + needed > budget:
+            pages.append(current)
+            current = []
+            current_len = 0
+        current.extend(lines)
+        current_len += len(lines)
+        i += 1
+    if current:
+        pages.append(current)
+    return pages or [[]]
+
+
+def _module_header(
+    module: str, *, tier: int, rendering_context: str, last_updated: str,
+    rows: list, documented: list, part: int, total_parts: int,
+) -> list[str]:
+    """The spec's ``# Title`` + ``> Scope: ... Rendering context: ... Project
+    tier: ... Last updated: ...`` block, repeated at the top of every part of
+    a split page so each part is self-contained for a reader who lands on it
+    directly."""
+    scope = _module_scope_sentence(module, rows, documented)
+    suffix = f" (part {part} of {total_parts})" if total_parts > 1 else ""
+    lines = [f"# {module}{suffix}", ""]
     lines += [
-        f"> {len(rows)} file(s), {len(documented)} with recovered intent. "
-        "Generated by sprawl from git history — not hand-written.",
+        f"> Scope: {scope} Rendering context: {rendering_context} "
+        f"Project tier: {tier} Last updated: {last_updated}",
         "",
     ]
+    return lines
 
+
+def _build_module_sections(module: str, rows: list, *, related: list[tuple[str, str, int]]) -> list[_Section]:
+    """The page's content as an ordered list of :class:`_Section`, before pagination."""
+    documented = [(path, data) for path, data in rows
+                  if any(data.get(key) for key in _INTENT_FIELDS)]
     deprecated = [(p, d) for p, d in documented
                   if isinstance(d.get("deprecated"), dict) and d["deprecated"].get("is")]
-    if deprecated:
-        lines += ["> ⚠️ This module contains deprecated files — see **Deprecated** below.", ""]
+    where = "The repository root" if module == "(root)" else f"`{module}/`"
+    where_lower = "the repository root" if module == "(root)" else f"`{module}/`"
 
-    lines += ["## What's in here", ""]
+    sections: list[_Section] = []
+
+    overview = [
+        f"{where} has {len(rows)} file(s) tracked in the graph, {len(documented)} with "
+        "intent recovered from git history via `sprawl excavate`. This page is "
+        "generated by `sprawl export module-docs`, not hand-written."
+    ]
+    if deprecated:
+        overview.append("⚠️ This module contains deprecated files — see **Deprecated** below.")
+    sections.append(_Section("## Overview", overview, []))
+
+    whats_in_here_intro: list[str] = []
+    whats_in_here_items: list[list[str]] = []
     if documented:
         for path, data in documented:
             name = path.rsplit("/", 1)[-1]
             summary = str(data.get("summary") or "").strip()
-            lines.append(f"- **`{name}`** — {summary}" if summary else f"- **`{name}`**")
-        lines.append("")
+            line = f"- **`{name}`** — {summary}" if summary else f"- **`{name}`**"
+            whats_in_here_items.append([line])
     else:
-        lines += [
+        whats_in_here_intro = [
             "*No file in this directory has been excavated yet. Run "
-            "`sprawl excavate <path>` to recover intent from git history.*",
-            "",
+            "`sprawl excavate <path>` to recover intent from git history.*"
         ]
+    sections.append(_Section("## What's in here", whats_in_here_intro, whats_in_here_items))
 
-    why_rows = [(p, d) for p, d in documented if str(d.get("why") or "").strip()]
-    if why_rows:
-        lines += ["## Why these files exist", ""]
-        for path, data in why_rows:
-            lines.append(f"### `{path.rsplit('/', 1)[-1]}`")
-            lines.append("")
-            lines.append(str(data["why"]).strip())
-            lines.append("")
-
-    gotchas: list[tuple[str, str]] = []
+    why_items = []
     for path, data in documented:
+        why = str(data.get("why") or "").strip()
+        if why:
+            why_items.append([f"### `{path.rsplit('/', 1)[-1]}`", "", why])
+    if why_items:
+        sections.append(_Section("## Why these files exist", [], why_items))
+
+    gotcha_rows: list[tuple[str, str]] = []
+    for path, data in documented:
+        name = path.rsplit("/", 1)[-1]
         for item in data.get("gotchas") or ():
             text = str(item).strip()
             if text:
-                gotchas.append((path.rsplit("/", 1)[-1], text))
-    if gotchas:
-        lines += [
+                gotcha_rows.append((name, text))
+    if gotcha_rows:
+        # AGENT NOTE: every gotcha is a non-obvious constraint an editing
+        # agent must respect, so each one is tagged with the literal
+        # AGENT NOTE: prefix per docs/plan/my-documentation-prompt.md's
+        # annotation system — not just a plain bullet.
+        items = [[f"- AGENT NOTE: **`{name}`** — {text}"] for name, text in gotcha_rows[:_MAX_MODULE_GOTCHAS]]
+        if len(gotcha_rows) > _MAX_MODULE_GOTCHAS:
+            items.append([f"- *… and {len(gotcha_rows) - _MAX_MODULE_GOTCHAS} more*"])
+        sections.append(_Section(
             "## Gotchas",
-            "",
-            "Non-obvious behaviour a maintainer would otherwise be bitten by.",
-            "",
-        ]
-        for name, text in gotchas[:_MAX_MODULE_GOTCHAS]:
-            lines.append(f"- **`{name}`** — {text}")
-        if len(gotchas) > _MAX_MODULE_GOTCHAS:
-            lines.append(f"- *… and {len(gotchas) - _MAX_MODULE_GOTCHAS} more*")
-        lines.append("")
+            ["Non-obvious behaviour a maintainer would otherwise be bitten by."],
+            items,
+        ))
 
-    scars: list[tuple[str, str, str]] = []
+    scar_rows: list[tuple[str, str, str]] = []
     for path, data in documented:
+        name = path.rsplit("/", 1)[-1]
         for scar in data.get("scars") or ():
             if not isinstance(scar, dict):
                 continue
@@ -334,24 +692,25 @@ def _module_page(module: str, rows: list[tuple[str, dict]]) -> str:
             if not desc:
                 continue
             sha = str(scar.get("commit") or "")[:9]
-            scars.append((path.rsplit("/", 1)[-1], desc, sha))
-    if scars:
-        lines += [
-            "## Incident history",
-            "",
-            "Bugs, reverts and defensive changes this module has been through. "
-            "Each is cited to the commit it came from.",
-            "",
-        ]
-        for name, desc, sha in scars[:_MAX_MODULE_SCARS]:
+            scar_rows.append((name, desc, sha))
+    if scar_rows:
+        items = []
+        for name, desc, sha in scar_rows[:_MAX_MODULE_SCARS]:
             citation = f" (`{sha}`)" if sha else ""
-            lines.append(f"- **`{name}`** — {desc}{citation}")
-        if len(scars) > _MAX_MODULE_SCARS:
-            lines.append(f"- *… and {len(scars) - _MAX_MODULE_SCARS} more*")
-        lines.append("")
+            items.append([f"- **`{name}`** — {desc}{citation}"])
+        if len(scar_rows) > _MAX_MODULE_SCARS:
+            items.append([f"- *… and {len(scar_rows) - _MAX_MODULE_SCARS} more*"])
+        sections.append(_Section(
+            "## Incident history",
+            ["Bugs, reverts and defensive changes this module has been through. "
+             "Each is cited to the commit it came from."],
+            items,
+        ))
 
     if deprecated:
-        lines += ["## Deprecated", ""]
+        # AGENT NOTE: a deprecated file is exactly the kind of non-obvious
+        # constraint (don't build new work on this) the tag exists for.
+        items = []
         for path, data in deprecated:
             dep = data["deprecated"]
             replacement = str(dep.get("replacement") or "").strip()
@@ -362,15 +721,74 @@ def _module_page(module: str, rows: list[tuple[str, dict]]) -> str:
             if since:
                 detail.append(f"since {since}")
             suffix = f" — {'; '.join(detail)}" if detail else ""
-            lines.append(f"- **`{path.rsplit('/', 1)[-1]}`**{suffix}")
-        lines.append("")
+            items.append([f"- AGENT NOTE: **`{path.rsplit('/', 1)[-1]}`**{suffix}"])
+        sections.append(_Section("## Deprecated", [], items))
 
-    lines += ["---", "", "*Generated by `sprawl export module-docs`.*"]
-    return "\n".join(lines)
+    sections.append(_Section(
+        "## Update Triggers",
+        [f"AGENT UPDATE: this page is generated, not hand-maintained — re-run "
+         f"`sprawl export module-docs` after any change under {where_lower} "
+         "rather than editing this file directly."],
+        [],
+    ))
+
+    if related:
+        items = [[f"- AGENT SEE: [{name}]({quote(f'{slug}.md')}) — {count} shared graph reference(s)"]
+                  for name, slug, count in related]
+        sections.append(_Section("## Related Docs", [], items))
+
+    return sections
 
 
-def _module_index(pages: list[tuple[str, str, int, int]]) -> str:
-    """``pages`` is ``(module, slug, file_count, documented_count)``."""
+def _module_page(
+    module: str, rows: list[tuple[str, dict]], *, slug: str, tier: int,
+    last_updated: str, related: list[tuple[str, str, int]],
+) -> list[str]:
+    """Render one directory's overview page(s).
+
+    Returns a list of complete file bodies: one entry when the page fits
+    under 200 lines, more when :func:`_paginate` had to split it. The caller
+    (:func:`to_module_docs`) decides filenames — a bare ``{slug}.md`` for a
+    single page, ``{slug}-part1.md``/``{slug}-part2.md``/... for a split one.
+    """
+    rendering_context = _module_rendering_context(rows)
+    documented = [(path, data) for path, data in rows
+                  if any(data.get(key) for key in _INTENT_FIELDS)]
+    sections = _build_module_sections(module, rows, related=related)
+    body_pages = _paginate(_flatten_chunks(sections))
+    total = len(body_pages)
+
+    footer = ["---", "", "*Generated by `sprawl export module-docs`.*"]
+
+    out: list[str] = []
+    for i, body in enumerate(body_pages):
+        lines = _module_header(
+            module, tier=tier, rendering_context=rendering_context,
+            last_updated=last_updated, rows=rows, documented=documented,
+            part=i + 1, total_parts=total,
+        )
+        if i > 0:
+            lines += [f"> Continued from `{slug}-part{i}.md`.", ""]
+        lines += body
+        if i < total - 1:
+            # my-documentation-prompt.md's split rule: "At the split point,
+            # add: AGENT SEE: <name>-part2.md" — this is that line.
+            lines += [f"AGENT SEE: {slug}-part{i + 2}.md — continued", ""]
+        else:
+            lines += footer
+        out.append("\n".join(lines))
+    return out
+
+
+def _module_index(
+    pages: list[tuple[str, str, int, int]],
+    tier_assessment: TierAssessment,
+    driving_slugs: list[tuple[str, str | None]],
+) -> str:
+    """``pages`` is ``(module, entry_slug, file_count, documented_count)``,
+    where ``entry_slug`` is the file that actually exists on disk — ``slug``
+    for a single-page module, ``slug-part1`` for one that had to split.
+    """
     total_files = sum(item[2] for item in pages)
     total_documented = sum(item[3] for item in pages)
     lines = [
@@ -380,11 +798,33 @@ def _module_index(pages: list[tuple[str, str, int, int]]) -> str:
         f"{len(pages)} module(s), {total_files} file(s), "
         f"{total_documented} with recovered intent.",
         "",
+        f"**Project tier: {tier_assessment.tier} — {tier_assessment.label}** "
+        f"({tier_assessment.rationale})",
+    ]
+    for name, slug in driving_slugs:
+        if slug:
+            lines.append(f"AGENT SEE: [{name}]({quote(f'{slug}.md')}) — flagged a tier signal")
+        else:
+            lines.append(f"AGENT SEE: `{name}` — flagged a tier signal (not itself a documented page)")
+    lines += [
+        "",
+        "This is a heuristic classification (`_assess_tier` in `sprawl/wiki.py`), "
+        "not authoritative — a starting point to confirm or correct, not a verdict.",
+        "",
+        "## How these pages stay current",
+        "",
+        "Every page in this set, including this index, is fully auto-regenerated "
+        "from the graph — there is no hand-maintained decision tree for them, "
+        "unlike docs/maintenance.md's rules for the project's own docs/ tree. "
+        "If a directory's files change, re-run `sprawl export module-docs` to "
+        "bring these pages back in sync; do not hand-edit a page here, a rerun "
+        "overwrites it.",
+        "",
         "| Module | Files | With intent |",
         "| --- | ---: | ---: |",
     ]
-    for module, slug, files, documented in pages:
-        lines.append(f"| [{module}]({quote(f'{slug}.md')}) | {files} | {documented} |")
+    for module, entry_slug, files, documented in pages:
+        lines.append(f"| [{module}]({quote(f'{entry_slug}.md')}) | {files} | {documented} |")
     lines += [
         "",
         "---",
@@ -401,6 +841,7 @@ def to_module_docs(
     *,
     min_files: int = 1,
     include_undocumented: bool = False,
+    now: datetime | None = None,
 ) -> int:
     """Write one ``docs/``-style overview per source directory. Returns the count.
 
@@ -411,6 +852,18 @@ def to_module_docs(
     skipped, so an un-excavated graph produces an index that honestly says so
     rather than a hundred empty pages.
 
+    Each page follows docs/plan/my-documentation-prompt.md's file-format
+    conventions (F4): a ``Scope``/``Rendering context``/``Project tier``/
+    ``Last updated`` header, real ``AGENT NOTE:``/``AGENT SEE:``/
+    ``AGENT UPDATE:`` tags, and ``## Update Triggers``/``## Related Docs``
+    sections. *now* pins ``Last updated`` for reproducible tests, matching the
+    ``now``-parameter convention :func:`sprawl.exporters.biography.build_biography`
+    uses (default: the real current UTC date). Project tier is a whole-project
+    heuristic (:func:`_assess_tier`) computed once and reported in ``index.md``,
+    not repeated with its rationale on every page. A page over 200 lines
+    splits into ``<slug>-part1.md``, ``<slug>-part2.md``, ...; ``index.md``
+    always links to the first part.
+
     Unlike :func:`to_wiki`, this does **not** clear the output directory. A
     module doc set is something a user commits next to their own docs, and
     silently deleting neighbouring ``.md`` files there would be hostile.
@@ -418,33 +871,88 @@ def to_module_docs(
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
+    reference = now or datetime.now(timezone.utc)
+    last_updated = reference.strftime("%Y-%m-%d")
+    tier_assessment = _assess_tier(G)
+
     by_module: dict[str, list[tuple[str, dict]]] = {}
     for source, data in _best_node_per_file(G).items():
         by_module.setdefault(_module_key(source), []).append((source, data))
 
-    used: set[str] = set()
-    pages: list[tuple[str, str, int, int]] = []
-    written = 0
+    # Pass 1: which modules actually get a page (same filter as before), in
+    # the same deterministic (sorted) order slugs have always been assigned
+    # in.
+    included: list[tuple[str, list[tuple[str, dict]]]] = []
     for module in sorted(by_module):
         rows = sorted(by_module[module], key=lambda item: item[0])
         if len(rows) < min_files:
             continue
-        documented = sum(
-            1 for _p, d in rows if any(d.get(key) for key in _INTENT_FIELDS)
-        )
+        documented = sum(1 for _p, d in rows if any(d.get(key) for key in _INTENT_FIELDS))
         if not documented and not include_undocumented:
             continue
+        included.append((module, rows))
+
+    # Pass 2: assign every included module's slug up front (mirrors to_wiki's
+    # two-pass slug-then-render structure) so Related Docs / AGENT SEE
+    # cross-references can link to a sibling module before that sibling's own
+    # page has been rendered.
+    used: set[str] = set()
+    module_slug: dict[str, str] = {}
+    for module, _rows in included:
         slug = _safe_filename(module.replace("/", "."))
         base, n = slug, 2
         while slug.lower() in used:
             slug = f"{base}_{n}"
             n += 1
         used.add(slug.lower())
-        (out / f"{slug}.md").write_text(_module_page(module, rows), encoding="utf-8")
-        pages.append((module, slug, len(rows), documented))
+        module_slug[module] = slug
+
+    cross_links = _all_module_cross_links(G)
+
+    def _related_for(module: str, target_entry_slug: dict[str, str]) -> list[tuple[str, str, int]]:
+        counts = [(other, count) for other, count in cross_links.get(module, Counter()).most_common()
+                  if other in module_slug][:_MAX_AGENT_SEE]
+        return [(other, target_entry_slug[other], count) for other, count in counts]
+
+    # Pass 3 (dry run): a Related Docs item's *link text* depends on whether
+    # its target module ended up split (`slug` vs `slug-part1`), but its
+    # *line count* does not — one bullet either way. So a module's own part
+    # count can be decided using bare-slug placeholder links, entirely
+    # independent of any other module's real split status, and re-pagination
+    # in the real pass below is guaranteed to agree with this dry run.
+    provisional_entry_slug: dict[str, str] = {}
+    for module, rows in included:
+        slug = module_slug[module]
+        bodies = _module_page(module, rows, slug=slug, tier=tier_assessment.tier,
+                               last_updated=last_updated, related=_related_for(module, module_slug))
+        provisional_entry_slug[module] = slug if len(bodies) == 1 else f"{slug}-part1"
+
+    pages: list[tuple[str, str, int, int]] = []
+    written = 0
+    for module, rows in included:
+        documented = sum(1 for _p, d in rows if any(d.get(key) for key in _INTENT_FIELDS))
+        slug = module_slug[module]
+
+        bodies = _module_page(module, rows, slug=slug, tier=tier_assessment.tier,
+                               last_updated=last_updated,
+                               related=_related_for(module, provisional_entry_slug))
+        if len(bodies) == 1:
+            (out / f"{slug}.md").write_text(bodies[0], encoding="utf-8")
+            entry_slug = slug
+        else:
+            for i, body in enumerate(bodies):
+                (out / f"{slug}-part{i + 1}.md").write_text(body, encoding="utf-8")
+            entry_slug = f"{slug}-part1"
+        assert entry_slug == provisional_entry_slug[module], (
+            "module-docs pagination diverged between the dry run and the real "
+            f"render for {module!r} — Related Docs link text must never change a "
+            "page's own line count"
+        )
+        pages.append((module, entry_slug, len(rows), documented))
         written += 1
 
-    (out / "index.md").write_text(_module_index(pages), encoding="utf-8")
+    driving_slugs = [(m, module_slug.get(m)) for m in tier_assessment.driving_modules]
+    (out / "index.md").write_text(_module_index(pages, tier_assessment, driving_slugs), encoding="utf-8")
     return written
 
 
