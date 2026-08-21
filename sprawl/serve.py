@@ -1998,7 +1998,11 @@ def _build_server(graph_path: str):
 
         try:
             from importlib.metadata import version as _pkg_version
-            _version = _pkg_version("sprawl")
+            # The CLI command/importable module is "sprawl", but the installed
+            # PyPI *distribution* is "sprawl-graph" ("sprawl" itself was
+            # already taken) — importlib.metadata looks up installed package
+            # metadata by distribution name, not module name.
+            _version = _pkg_version("sprawl-graph")
         except Exception:
             _version = "0"
         server = Server(

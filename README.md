@@ -39,7 +39,7 @@ Type `/sprawl` in your AI coding assistant and it maps your entire project (code
 >
 > ```text
 > Install and set up "sprawl" (a code-to-knowledge-graph tool) for this project: run
-> `uv tool install sprawl` (or `pipx install sprawl`), then `sprawl install` to
+> `uv tool install sprawl-graph` (or `pipx install sprawl-graph`), then `sprawl install` to
 > register its skill with yourself, then `/sprawl .` to map this project into
 > sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and summarize what you find. From now
 > on, prefer `sprawl query "<question>"` or `sprawl ask "<question>"` over grepping
@@ -62,7 +62,7 @@ Type `/sprawl` in your AI coding assistant and it maps your entire project (code
 **Get started** (30 seconds):
 
 ```bash
-uv tool install sprawl      # install the CLI (or: pipx install sprawl)
+uv tool install sprawl-graph      # install the CLI (or: pipx install sprawl-graph)
 sprawl install               # register the skill with your AI assistant
 ```
 
@@ -90,7 +90,7 @@ sprawl-out/
 If a user has pointed you (an AI coding assistant) at this repository, or pasted the
 block from the top of this file, and asked you to set sprawl up or use it, do this:
 
-1. **Install the CLI.** `uv tool install sprawl` (or `pipx install sprawl`) — see
+1. **Install the CLI.** `uv tool install sprawl-graph` (or `pipx install sprawl-graph`) — see
    [Install](#install) for platform-specific notes and troubleshooting.
 2. **Register the skill with yourself.** `sprawl install` — this makes `/sprawl`
    available as a slash command in Claude Code, Cursor, Codex, and the [15+ other
@@ -113,7 +113,7 @@ repository yourself:
 
 ```text
 Install and set up "sprawl" (a code-to-knowledge-graph tool) for this project: run
-`uv tool install sprawl` (or `pipx install sprawl`), then `sprawl install` to
+`uv tool install sprawl-graph` (or `pipx install sprawl-graph`), then `sprawl install` to
 register its skill with yourself, then `/sprawl .` to map this project into
 sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and summarize what you find. From now
 on, prefer `sprawl query "<question>"` or `sprawl ask "<question>"` over grepping
@@ -235,17 +235,17 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## Install
 
-> **Official package:** The PyPI package is `sprawl`. Other `sprawl*` packages on PyPI are not affiliated. The CLI command is still `sprawl`.
+> **Official package:** The PyPI distribution is `sprawl-graph` (the name `sprawl` was already taken on PyPI by an unrelated package). The CLI command it installs is still `sprawl`. Other `sprawl*`/`sprawl-*` packages on PyPI are not affiliated.
 
 **Step 1 — install the package:**
 
 ```bash
 # Recommended (isolated env; if 'sprawl' isn't found after, run: uv tool update-shell):
-uv tool install sprawl
+uv tool install sprawl-graph
 
 # Alternatives:
-pipx install sprawl
-pip install sprawl  # may need PATH setup — see note below
+pipx install sprawl-graph
+pip install sprawl-graph  # may need PATH setup — see note below
 ```
 
 **Step 2 — register the skill with your AI assistant:**
@@ -275,7 +275,7 @@ for example `sprawl claude install --project` or `sprawl codex install --project
 
 > **`sprawl: command not found`?** `uv tool install` / `pipx install` put the `sprawl` command in their tool bin dir (`~/.local/bin`). If your shell can't find it right after install — common on a fresh macOS + zsh setup — that dir isn't on your `PATH` yet: run `uv tool update-shell` (or `pipx ensurepath`), then open a new terminal. With plain `pip`, add `~/.local/bin` (Linux) or `~/Library/Python/3.x/bin` (Mac) to your PATH, or run `python -m sprawl`.
 
-> **Running with `uvx` / `uv tool run` instead of installing?** Name the package, not the command: `uvx --from sprawl sprawl install`. Plain `uvx sprawl …` fails (`No solution found … no versions of sprawl`) because `uv tool run` reads the first word as a *package*, and the package is `sprawl` — the `sprawl` command lives inside it.
+> **Running with `uvx` / `uv tool run` instead of installing?** Name the package, not the command: `uvx --from sprawl-graph sprawl install`. Plain `uvx sprawl …` fails (`No solution found … no versions of sprawl`) because `uv tool run` reads the first word as a *package*, and the package is `sprawl-graph` — the `sprawl` command lives inside it.
 
 > **Avoid `pip install` on Mac/Windows** if possible. The skill resolves Python at runtime from `sprawl-out/.sprawl_python`; if that points to a different environment than where `pip` installed the package, you'll get `ModuleNotFoundError: No module named 'sprawl'`. `uv tool install` and `pipx install` isolate the package in their own env and avoid this entirely.
 
@@ -325,28 +325,28 @@ Codex users also need `multi_agent = true` under `[features]` in `~/.codex/confi
 
 | Extra | What it adds | Install |
 |---|---|---|
-| `pdf` | PDF extraction | `uv tool install "sprawl[pdf]"` |
-| `office` | `.docx` and `.xlsx` support | `uv tool install "sprawl[office]"` |
-| `google` | Google Sheets rendering | `uv tool install "sprawl[google]"` |
-| `video` | Video/audio transcription (faster-whisper + yt-dlp) | `uv tool install "sprawl[video]"` |
-| `mcp` | MCP stdio server | `uv tool install "sprawl[mcp]"` |
-| `neo4j` | Neo4j push support | `uv tool install "sprawl[neo4j]"` |
-| `falkordb` | FalkorDB push support | `uv tool install "sprawl[falkordb]"` |
-| `svg` | SVG graph export | `uv tool install "sprawl[svg]"` |
-| `leiden` | Leiden community detection (Python < 3.13 only) | `uv tool install "sprawl[leiden]"` |
-| `ollama` | Ollama local inference | `uv tool install "sprawl[ollama]"` |
-| `openai` | OpenAI / OpenAI-compatible APIs | `uv tool install "sprawl[openai]"` |
-| `gemini` | Google Gemini API | `uv tool install "sprawl[gemini]"` |
-| `anthropic` | Anthropic Claude API (`--backend claude`, uses `ANTHROPIC_API_KEY`) | `uv tool install "sprawl[anthropic]"` |
-| `bedrock` | AWS Bedrock (uses IAM, no API key) | `uv tool install "sprawl[bedrock]"` |
-| `azure` | Azure OpenAI Service (`--backend azure`, uses `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT`) | `uv tool install "sprawl[openai]"` |
-| `sql` | SQL schema extraction | `uv tool install "sprawl[sql]"` |
-| `postgres` | Live PostgreSQL introspection (`--postgres DSN`) | `uv tool install "sprawl[postgres]"` |
-| `dm` | BYOND DreamMaker `.dm`/`.dme` AST extraction (may need a C compiler + `python3-dev` if no wheel matches your platform) | `uv tool install "sprawl[dm]"` |
-| `terraform` | Terraform / HCL `.tf`/`.tfvars`/`.hcl` AST extraction | `uv tool install "sprawl[terraform]"` |
-| `pascal` | Pascal / Delphi `.pas`/`.dpr`/`.dpk`/`.inc` AST extraction (more accurate `calls`/`inherits` edges; falls back to a regex extractor when absent) | `uv tool install "sprawl[pascal]"` |
-| `chinese` | Chinese query segmentation (jieba) | `uv tool install "sprawl[chinese]"` |
-| `all` | Everything above | `uv tool install "sprawl[all]"` |
+| `pdf` | PDF extraction | `uv tool install "sprawl-graph[pdf]"` |
+| `office` | `.docx` and `.xlsx` support | `uv tool install "sprawl-graph[office]"` |
+| `google` | Google Sheets rendering | `uv tool install "sprawl-graph[google]"` |
+| `video` | Video/audio transcription (faster-whisper + yt-dlp) | `uv tool install "sprawl-graph[video]"` |
+| `mcp` | MCP stdio server | `uv tool install "sprawl-graph[mcp]"` |
+| `neo4j` | Neo4j push support | `uv tool install "sprawl-graph[neo4j]"` |
+| `falkordb` | FalkorDB push support | `uv tool install "sprawl-graph[falkordb]"` |
+| `svg` | SVG graph export | `uv tool install "sprawl-graph[svg]"` |
+| `leiden` | Leiden community detection (Python < 3.13 only) | `uv tool install "sprawl-graph[leiden]"` |
+| `ollama` | Ollama local inference | `uv tool install "sprawl-graph[ollama]"` |
+| `openai` | OpenAI / OpenAI-compatible APIs | `uv tool install "sprawl-graph[openai]"` |
+| `gemini` | Google Gemini API | `uv tool install "sprawl-graph[gemini]"` |
+| `anthropic` | Anthropic Claude API (`--backend claude`, uses `ANTHROPIC_API_KEY`) | `uv tool install "sprawl-graph[anthropic]"` |
+| `bedrock` | AWS Bedrock (uses IAM, no API key) | `uv tool install "sprawl-graph[bedrock]"` |
+| `azure` | Azure OpenAI Service (`--backend azure`, uses `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT`) | `uv tool install "sprawl-graph[openai]"` |
+| `sql` | SQL schema extraction | `uv tool install "sprawl-graph[sql]"` |
+| `postgres` | Live PostgreSQL introspection (`--postgres DSN`) | `uv tool install "sprawl-graph[postgres]"` |
+| `dm` | BYOND DreamMaker `.dm`/`.dme` AST extraction (may need a C compiler + `python3-dev` if no wheel matches your platform) | `uv tool install "sprawl-graph[dm]"` |
+| `terraform` | Terraform / HCL `.tf`/`.tfvars`/`.hcl` AST extraction | `uv tool install "sprawl-graph[terraform]"` |
+| `pascal` | Pascal / Delphi `.pas`/`.dpr`/`.dpk`/`.inc` AST extraction (more accurate `calls`/`inherits` edges; falls back to a regex extractor when absent) | `uv tool install "sprawl-graph[pascal]"` |
+| `chinese` | Chinese query segmentation (jieba) | `uv tool install "sprawl-graph[chinese]"` |
+| `all` | Everything above | `uv tool install "sprawl-graph[all]"` |
 
 </details>
 
@@ -414,18 +414,18 @@ To remove sprawl from all platforms at once: `sprawl uninstall` (add `--purge` t
 
 | Type | Extensions |
 |------|-----------|
-| Code (36 tree-sitter grammars) | `.py .ts .mts .cts .js .jsx .tsx .mjs .go .rs .java .c .cpp .cc .cxx .h .hpp .cu .cuh .metal .rb .cs .kt .kts .scala .php .swift .lua .luau .toc .zig .ps1 .psm1 .psd1 .ex .exs .m .mm .jl .vue .svelte .astro .groovy .gradle .dart .v .sv .svh .sql .f .f90 .f95 .f03 .f08 .pas .pp .dpr .dpk .lpr .inc .dfm .lfm .lpk .sh .bash .json .dm .dme .dmi .dmm .dmf .sln .slnx .csproj .fsproj .vbproj .xaml .razor .cshtml` (`.dm`/`.dme` requires `uv tool install sprawl[dm]`; `.mts`/`.cts` reuse the TypeScript grammar, `.cc`/`.cxx` and CUDA `.cu`/`.cuh` and Metal `.metal` reuse the C++ grammar) |
+| Code (36 tree-sitter grammars) | `.py .ts .mts .cts .js .jsx .tsx .mjs .go .rs .java .c .cpp .cc .cxx .h .hpp .cu .cuh .metal .rb .cs .kt .kts .scala .php .swift .lua .luau .toc .zig .ps1 .psm1 .psd1 .ex .exs .m .mm .jl .vue .svelte .astro .groovy .gradle .dart .v .sv .svh .sql .f .f90 .f95 .f03 .f08 .pas .pp .dpr .dpk .lpr .inc .dfm .lfm .lpk .sh .bash .json .dm .dme .dmi .dmm .dmf .sln .slnx .csproj .fsproj .vbproj .xaml .razor .cshtml` (`.dm`/`.dme` requires `uv tool install sprawl-graph[dm]`; `.mts`/`.cts` reuse the TypeScript grammar, `.cc`/`.cxx` and CUDA `.cu`/`.cuh` and Metal `.metal` reuse the C++ grammar) |
 | Salesforce Apex | `.cls .trigger` (regex-based; classes, interfaces, enums, methods, triggers, SOQL/DML edges) |
-| Terraform / HCL | `.tf .tfvars .hcl` (requires `uv tool install sprawl[terraform]`) |
+| Terraform / HCL | `.tf .tfvars .hcl` (requires `uv tool install sprawl-graph[terraform]`) |
 | MCP configs | `.mcp.json` `mcp.json` `mcp_servers.json` `claude_desktop_config.json` — extracts server nodes, package refs, env var requirements |
 | Package manifests | `apm.yml` `pyproject.toml` `go.mod` `pom.xml` — one canonical package node per package (by name) plus `depends_on` edges, so a package referenced from many manifests is a single hub |
 | Docs | `.md .mdx .qmd .html .txt .rst .yaml .yml` (markdown `[text](./other.md)` links and `[[wikilinks]]` become `references` edges between docs) |
-| Office | `.docx .xlsx` (requires `uv tool install sprawl[office]`) |
-| Google Workspace | `.gdoc .gsheet .gslides` (opt-in; requires `gws` auth and `--google-workspace`; Sheets need `uv tool install sprawl[google]`) |
+| Office | `.docx .xlsx` (requires `uv tool install sprawl-graph[office]`) |
+| Google Workspace | `.gdoc .gsheet .gslides` (opt-in; requires `gws` auth and `--google-workspace`; Sheets need `uv tool install sprawl-graph[google]`) |
 | PDFs | `.pdf` |
 | Images | `.png .jpg .webp .gif` |
-| Video / Audio | `.mp4 .mov .mp3 .wav` and more (requires `uv tool install sprawl[video]`) |
-| YouTube / URLs | any video URL (requires `uv tool install sprawl[video]`) |
+| Video / Audio | `.mp4 .mov .mp3 .wav` and more (requires `uv tool install sprawl-graph[video]`) |
+| YouTube / URLs | any video URL (requires `uv tool install sprawl-graph[video]`) |
 
 Code is extracted **locally with no API calls** (AST via tree-sitter). Everything else goes through your AI assistant's model API.
 
@@ -435,7 +435,7 @@ in a headless extraction, install and authenticate the
 [`gws` CLI](https://github.com/googleworkspace/cli), then run:
 
 ```bash
-uv tool install "sprawl[google]"  # needed for Google Sheets table rendering
+uv tool install "sprawl-graph[google]"  # needed for Google Sheets table rendering
 gws auth login -s drive
 sprawl extract ./docs --google-workspace
 ```
@@ -589,7 +589,7 @@ docker run -p 8080:8080 -v "$(pwd)/sprawl-out:/data" sprawl \
 
 > **WSL / Linux note:** Ubuntu ships `python3`, not `python`. Use a venv to avoid conflicts:
 > ```bash
-> python3 -m venv .venv && .venv/bin/pip install "sprawl[mcp]"
+> python3 -m venv .venv && .venv/bin/pip install "sprawl-graph[mcp]"
 > ```
 
 ---
@@ -678,22 +678,22 @@ These are only needed for **headless / CI extraction** (`sprawl extract`). When 
 
 **`sprawl: command not found` after installing**
 The CLI is installed but its bin directory isn't on your shell's `PATH`. Pick the fix for how you installed:
-- **uv** (`uv tool install sprawl`): the command lands in uv's tool bin dir (`~/.local/bin`), which a fresh macOS/zsh setup often doesn't have on `PATH`. Run `uv tool update-shell`, then open a new terminal. (Find the dir with `uv tool dir --bin`.)
-- **pipx** (`pipx install sprawl`): run `pipx ensurepath`, then open a new terminal.
-- **pip** (`pip install sprawl`): pip installs scripts to a user bin dir that may not be on `PATH` — add `~/Library/Python/3.x/bin` (macOS) or `~/.local/bin` (Linux) to your `PATH` in `~/.zshrc`/`~/.bashrc`, or just run `python -m sprawl`.
+- **uv** (`uv tool install sprawl-graph`): the command lands in uv's tool bin dir (`~/.local/bin`), which a fresh macOS/zsh setup often doesn't have on `PATH`. Run `uv tool update-shell`, then open a new terminal. (Find the dir with `uv tool dir --bin`.)
+- **pipx** (`pipx install sprawl-graph`): run `pipx ensurepath`, then open a new terminal.
+- **pip** (`pip install sprawl-graph`): pip installs scripts to a user bin dir that may not be on `PATH` — add `~/Library/Python/3.x/bin` (macOS) or `~/.local/bin` (Linux) to your `PATH` in `~/.zshrc`/`~/.bashrc`, or just run `python -m sprawl`.
 
 **`uvx sprawl …` or `uv tool run sprawl …` fails to resolve `sprawl`**
-The PyPI package is `sprawl`; `sprawl` is only the command it provides. `uv tool run` treats the first word as a *package name*, so it looks for a package called `sprawl` and reports `No solution found … no versions of sprawl`. Name the package explicitly: `uvx --from sprawl sprawl install` (same as `uv tool run --from sprawl sprawl install`). Or `uv tool install sprawl` once and then call `sprawl` directly.
+The PyPI package is `sprawl-graph`; `sprawl` is only the command it provides. `uv tool run` treats the first word as a *package name*, so plain `uvx sprawl …` looks for a package literally called `sprawl` — which is someone else's unrelated package, not this one. Name the package explicitly: `uvx --from sprawl-graph sprawl install` (same as `uv tool run --from sprawl-graph sprawl install`). Or `uv tool install sprawl-graph` once and then call `sprawl` directly.
 
-**`uv run --with sprawl python -m sprawl` silently runs an older install**
-`uv run` uses your *system* Python, so if an older `sprawl` also lives there (e.g. a past `pip install sprawl`), Python can find that copy first on `sys.path` and `--with sprawl` won't override it. It runs with no error, but you get the *old* version's behavior — e.g. env overrides like `OPENAI_BASE_URL` are silently ignored, so requests hit the default endpoint and fail with a 401 that looks like a bad key. The fingerprint is a `warning: skill is from sprawl <newer>, package is <older>` line — that means a different install was loaded, not just a stale skill. Check which copy actually loaded:
+**`uv run --with sprawl-graph python -m sprawl` silently runs an older install**
+`uv run` uses your *system* Python, so if an older `sprawl` also lives there (e.g. a past `pip install sprawl-graph`), Python can find that copy first on `sys.path` and `--with sprawl-graph` won't override it. It runs with no error, but you get the *old* version's behavior — e.g. env overrides like `OPENAI_BASE_URL` are silently ignored, so requests hit the default endpoint and fail with a 401 that looks like a bad key. The fingerprint is a `warning: skill is from sprawl <newer>, package is <older>` line — that means a different install was loaded, not just a stale skill. Check which copy actually loaded:
 ```bash
 python -c "import sprawl; print(sprawl.__file__)"
 ```
 Then run the installed command directly (it uses the uv-managed copy), or drop the stale system copy:
 ```bash
-uvx --from sprawl sprawl extract . --backend openai   # names the package explicitly
-pip uninstall sprawl                                    # or remove the old system install
+uvx --from sprawl-graph sprawl extract . --backend openai   # names the package explicitly
+pip uninstall sprawl-graph                                   # or remove the old system install
 ```
 
 **`python -m sprawl` works but `sprawl` command doesn't**

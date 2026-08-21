@@ -29,7 +29,11 @@ from sprawl.paths import SPRAWL_OUT as _SPRAWL_OUT
 try:
     from importlib.metadata import version as _pkg_version
 
-    _EXTRACTOR_VERSION = _pkg_version("sprawl")
+    # The importable module/CLI command is "sprawl", but the installed PyPI
+    # *distribution* is "sprawl-graph" ("sprawl" itself was already taken) —
+    # importlib.metadata looks up installed package metadata by distribution
+    # name, not module name, so it must be queried as "sprawl-graph".
+    _EXTRACTOR_VERSION = _pkg_version("sprawl-graph")
 except Exception:
     _EXTRACTOR_VERSION = "unknown"
 

@@ -64,7 +64,9 @@ def wheel_namelist(tmp_path_factory) -> set[str]:
     )
     if proc.returncode != 0:
         pytest.skip(f"wheel build failed in this env:\n{proc.stderr[-800:]}")
-    wheels = list(out.glob("sprawl-*.whl"))
+    # Wheel filenames normalise the distribution name's "-" to "_"
+    # (PyPI dist is "sprawl-graph"; the CLI/importable module stays "sprawl").
+    wheels = list(out.glob("sprawl_graph-*.whl"))
     assert wheels, "no wheel produced"
     with zipfile.ZipFile(max(wheels, key=lambda p: p.stat().st_mtime)) as z:
         return set(z.namelist())

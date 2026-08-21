@@ -6,10 +6,12 @@ name: Publish to PyPI
 # package version matches the release tag, then uploads with an OIDC token.
 #
 # One-time PyPI setup (Manage project -> Publishing -> Add a GitHub publisher):
-#   Owner:            <the GitHub owner of the sprawl repo — set at launch>
-#   Repository:       sprawl
-#   Workflow name:    publish.yml
-#   Environment name: pypi
+#   PyPI project name: sprawl-graph (the CLI/package's own name, "sprawl", was
+#                       already taken on PyPI by an unrelated project)
+#   Owner:              <the GitHub owner of the sprawl repo — set at launch>
+#   Repository:         sprawl
+#   Workflow name:      publish.yml
+#   Environment name:   pypi
 on:
   release:
     types: [published]
@@ -25,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/sprawl/
+      url: https://pypi.org/project/sprawl-graph/
     permissions:
       id-token: write   # REQUIRED: mint the OIDC token PyPI verifies. Nothing else.
     steps:

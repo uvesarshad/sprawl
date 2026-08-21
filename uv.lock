@@ -3954,7 +3954,7 @@ wheels = [
 ]
 
 [[package]]
-name = "sprawl"
+name = "sprawl-graph"
 version = "0.9.32"
 source = { editable = "." }
 dependencies = [

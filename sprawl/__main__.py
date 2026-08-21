@@ -14,7 +14,11 @@ from pathlib import Path
 try:
     from importlib.metadata import version as _pkg_version
 
-    __version__ = _pkg_version("sprawl")
+    # The CLI command/importable module is "sprawl", but the installed PyPI
+    # *distribution* is "sprawl-graph" ("sprawl" itself was already taken) —
+    # importlib.metadata looks up installed package metadata by distribution
+    # name, not module name, so it must be queried as "sprawl-graph".
+    __version__ = _pkg_version("sprawl-graph")
 except Exception:
     __version__ = "unknown"
 

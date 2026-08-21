@@ -973,6 +973,32 @@ def _is_uv_from_interpreter_fix_line(line: str) -> bool:
     return "uv tool run" in line and "sprawl python" in line
 
 
+_PYPI_DISTRIBUTION_RENAME_RE = re.compile(
+    r"(uv tool run --from sprawl(-graph)? python\b"
+    r"|uv tool install --upgrade sprawl(-graph)? -q\b"
+    r'|pip install sprawl(-graph)? -q\b)'
+)
+
+
+def _is_pypi_distribution_rename_line(line: str) -> bool:
+    """Whether a line is part of the sprawl -> sprawl-graph PyPI rename.
+
+    The PyPI *distribution* name ``sprawl`` was already registered by an
+    unrelated, unaffiliated package, so the project's own distribution was
+    renamed to ``sprawl-graph`` (the ``sprawl`` CLI command, the importable
+    module, and the console-script entry point in ``[project.scripts]`` are
+    unaffected and stay ``sprawl``). Every self-heal install line in the
+    Step 1 bootstrap block that names the *package* to a tool that resolves
+    packages by name (``uv tool run --from``, ``uv tool install --upgrade``,
+    ``pip install``) had to swap its argument accordingly. Both the old
+    ``sprawl`` form (removed) and the new ``sprawl-graph`` form (added) match
+    here; ``pip install`` lines match with or without the
+    ``--break-system-packages`` fallback suffix since the regex only anchors
+    the command's own start.
+    """
+    return bool(_PYPI_DISTRIBUTION_RENAME_RE.search(line))
+
+
 def _is_sponsor_cta_removal_line(line: str) -> bool:
     """Whether a line is the removed sponsor call-to-action (TL.3 license/attribution review).
 
@@ -1026,6 +1052,7 @@ _SANCTIONED_MONOLITH_DIFFS = (
     _is_uv_from_interpreter_fix_line,
     _is_semantic_cache_scope_fix_line,
     _is_sponsor_cta_removal_line,
+    _is_pypi_distribution_rename_line,
 )
 
 
@@ -1044,7 +1071,8 @@ def monolith_roundtrip(platform: Platform) -> list[str]:
     unification, the unified frontmatter description, the chunk-cleanup rewrite
     (#1172), the four #1392 runbook fixes (directed propagation, content-only
     semantic scope, stale-cache unlink, and the zero-node/shrink-guard ordering),
-    semantic-cache source scoping (#1757), and the sponsor-CTA removal (TL.3).
+    semantic-cache source scoping (#1757), the sponsor-CTA removal (TL.3), and
+    the sprawl -> sprawl-graph PyPI distribution rename's install-line updates.
 
     The comparison is a multiset diff, not a positional zip: a line whose text is
     unchanged but merely *moved* (the report-write line shifted below ``to_json``

@@ -8,7 +8,7 @@ function Find-SprawlPython {
     if (Get-Command uv -ErrorAction SilentlyContinue) {
         $uvDir = (uv tool dir 2>$null).Trim()
         if ($uvDir) {
-            $py = Join-Path $uvDir "sprawl\Scripts\python.exe"
+            $py = Join-Path $uvDir "sprawl-graph\Scripts\python.exe"
             if (Test-Path $py) {
                 & $py -c "import sprawl" 2>$null
                 if ($LASTEXITCODE -eq 0) { return $py }
@@ -19,7 +19,7 @@ function Find-SprawlPython {
     if (Get-Command pipx -ErrorAction SilentlyContinue) {
         $venvs = (pipx environment --value PIPX_LOCAL_VENVS 2>$null).Trim()
         if ($venvs) {
-            $py = Join-Path $venvs "sprawl\Scripts\python.exe"
+            $py = Join-Path $venvs "sprawl-graph\Scripts\python.exe"
             if (Test-Path $py) {
                 & $py -c "import sprawl" 2>$null
                 if ($LASTEXITCODE -eq 0) { return $py }
@@ -43,9 +43,9 @@ $SPRAWL_PYTHON = Find-SprawlPython
 # Not found — install then re-detect
 if (-not $SPRAWL_PYTHON) {
     if (Get-Command uv -ErrorAction SilentlyContinue) {
-        uv tool install --upgrade sprawl -q 2>&1 | Select-Object -Last 3
+        uv tool install --upgrade sprawl-graph -q 2>&1 | Select-Object -Last 3
     } else {
-        pip install sprawl -q 2>&1 | Select-Object -Last 3
+        pip install sprawl-graph -q 2>&1 | Select-Object -Last 3
     }
     $SPRAWL_PYTHON = Find-SprawlPython
 }

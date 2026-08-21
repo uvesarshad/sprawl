@@ -74,7 +74,7 @@ function Find-SprawlPython {
     if (Get-Command uv -ErrorAction SilentlyContinue) {
         $uvDir = (uv tool dir 2>$null).Trim()
         if ($uvDir) {
-            $py = Join-Path $uvDir "sprawl\Scripts\python.exe"
+            $py = Join-Path $uvDir "sprawl-graph\Scripts\python.exe"
             if (Test-Path $py) {
                 & $py -c "import sprawl" 2>$null
                 if ($LASTEXITCODE -eq 0) { return $py }
@@ -85,7 +85,7 @@ function Find-SprawlPython {
     if (Get-Command pipx -ErrorAction SilentlyContinue) {
         $venvs = (pipx environment --value PIPX_LOCAL_VENVS 2>$null).Trim()
         if ($venvs) {
-            $py = Join-Path $venvs "sprawl\Scripts\python.exe"
+            $py = Join-Path $venvs "sprawl-graph\Scripts\python.exe"
             if (Test-Path $py) {
                 & $py -c "import sprawl" 2>$null
                 if ($LASTEXITCODE -eq 0) { return $py }
@@ -109,9 +109,9 @@ $SPRAWL_PYTHON = Find-SprawlPython
 # Not found — install then re-detect
 if (-not $SPRAWL_PYTHON) {
     if (Get-Command uv -ErrorAction SilentlyContinue) {
-        uv tool install --upgrade sprawl -q 2>&1 | Select-Object -Last 3
+        uv tool install --upgrade sprawl-graph -q 2>&1 | Select-Object -Last 3
     } else {
-        pip install sprawl -q 2>&1 | Select-Object -Last 3
+        pip install sprawl-graph -q 2>&1 | Select-Object -Last 3
     }
     $SPRAWL_PYTHON = Find-SprawlPython
 }
@@ -176,7 +176,7 @@ This step has two parts: **structural extraction** (deterministic, free) and **s
 > **sprawl needs no API key. Never ask the user for one, and never block on one.** Code is extracted structurally (AST) with no LLM and no key at all — a code-only corpus (the common `/sprawl .` on a repo) skips semantic extraction entirely, so it needs nothing here: go straight to Part A and skip Part B. Semantic extraction (only for docs, papers, and images) uses Gemini **only if** `GEMINI_API_KEY`/`GOOGLE_API_KEY` is already set; otherwise the host agent itself is the LLM. sprawl does **not** read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or any other provider key. If you catch yourself about to prompt for, wait on, or stop because of a missing API key, that is a misread of this skill — proceed without one.
 
 **Before semantic extraction:** check whether `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set. If neither is set, print this one-liner to the user:
-> Tip: set `GEMINI_API_KEY` or `GOOGLE_API_KEY` to use Gemini for semantic extraction (`pip install 'sprawl[gemini]'`).
+> Tip: set `GEMINI_API_KEY` or `GOOGLE_API_KEY` to use Gemini for semantic extraction (`pip install 'sprawl-graph[gemini]'`).
 
 Print it once, then continue — do not wait for the user to supply a key. If `GEMINI_API_KEY` or `GOOGLE_API_KEY` IS set, use `sprawl.llm.extract_corpus_parallel(files, backend="gemini")` for semantic extraction instead of dispatching subagents. The default Gemini model is `gemini-3-flash-preview`; set `SPRAWL_GEMINI_MODEL` or pass `--model` in headless CLI flows to override it.
 
