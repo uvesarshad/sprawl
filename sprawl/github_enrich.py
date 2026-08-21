@@ -148,6 +148,15 @@ RATE_LIMIT_RESERVE = 20
 
 _RETRY_STATUSES = frozenset({403, 429, 500, 502, 503, 504})
 
+#: Statuses GitHub returns for an identifier that will never resolve: 404/410
+#: are the generic "not found"/"gone", and 422 is what
+#: ``/commits/{sha}/pulls`` (and other commit-addressed endpoints) return for
+#: a well-formed sha GitHub has simply never seen — most commonly a local
+#: commit not yet pushed to the remote being queried. All three are permanent
+#: answers for an immutable resource, so :meth:`GitHubClient.get` caches them
+#: exactly like a 404 rather than re-asking on every run.
+_DURABLE_ABSENCE_STATUSES = frozenset({404, 410, 422})
+
 # ── parsing ──────────────────────────────────────────────────────────────────
 
 #: ``owner/name`` components GitHub actually permits. Strict, because these are
@@ -787,8 +796,8 @@ class GitHubClient:
        the structural answer to "AVOID: unbounded API usage".
     3. **Backoff.** 403/429/5xx are retried with exponential backoff, honouring
        ``retry-after`` and ``x-ratelimit-reset`` when present and clamping the
-       wait to :data:`MAX_BACKOFF_SECONDS`. A 404 is *not* retried — it is a
-       durable answer and is cached as one.
+       wait to :data:`MAX_BACKOFF_SECONDS`. A 404, 410 or 422 is *not*
+       retried — each is a durable answer and is cached as one.
 
     ``sleep`` is injectable so the retry path is testable without wall-clock
     time; ``transport`` is injectable so it is testable without a network.
@@ -878,9 +887,14 @@ class GitHubClient:
             if response.ok:
                 self._cache_save(repo, endpoint, response.status, response.data)
                 return response.data
-            if response.status == 404 or response.status == 410:
+            if response.status in _DURABLE_ABSENCE_STATUSES:
                 # A durable absence: a private/deleted issue, a fork with
-                # issues disabled. Cached so it is asked exactly once, ever.
+                # issues disabled, or (422) a commit sha GitHub has never seen
+                # — e.g. ``/commits/{sha}/pulls`` for a commit that exists
+                # locally but has not been pushed to this remote yet. The sha
+                # is immutable and the identifier will never resolve on a
+                # retry, so this is cached exactly like a 404: asked once,
+                # ever, rather than reissued on every future run.
                 self._cache_save(repo, endpoint, response.status, None)
                 return None
             if response.status not in _RETRY_STATUSES and response.status != 0:

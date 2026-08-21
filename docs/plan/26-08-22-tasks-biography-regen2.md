@@ -1,5 +1,5 @@
 > Source audit: [26-08-22-audit-biography-regen2](./26-08-22-audit-biography-regen2.md)
-> Updated: 26-08-22 · 2/35 done
+> Updated: 26-08-22 · 3/35 done
 
 - [ ] **(A1, P0)** Sprawl bio: strip or contextualise the "38k stars / 400k+ downloads / 1900+ waitlist" commit quote and the "78 contributors" / "Enterprise rebrand" narration in §5 Era 2; carry the intro's imported-history hedge into every era.
 - [ ] **(A2, P0)** Sprawl bio: resolve the graphify/sprawl naming collapse — render the top-level rename (`cb9704bca`, 2026-08-09) explicitly before header line 3, and stop renaming `graphify/` → `sprawl/` forward in eras where `sprawl/` did not exist.
@@ -16,7 +16,7 @@
 - [ ] **(A13, P1)** FastAPI bio: dedupe `tests/test_jsonable_encoder.py` against `encoders.py` — the five repeated commits (`aadfcce76`, `2dc769b12`, `d4608a00c`, `eb2e18336`, `20f40b29c`).
 - [ ] **(A14, P1)** Generator: stop filing files-still-in-tree under "Abandoned" with the identical apology (3× sprawl, 2× fastapi) — rename the category or move them to scars.
 - [ ] **(A15, P1)** FastAPI bio: split `Steady-State Maintenance` (4,297 commits / 56% of history / 2.5 years) into 2–3 real eras.
-- [ ] **(A16, P1)** Product: fix `test_github_enrichment.py::test_live_a_second_pass_over_the_same_node_makes_no_requests` (`assert 1 == 0` — one uncached request on a warm pass).
+- [x] **(A16, P1)** Product: fix `test_github_enrichment.py::test_live_a_second_pass_over_the_same_node_makes_no_requests` (`assert 1 == 0` — one uncached request on a warm pass).
 - [x] **(A17, P1)** Product: re-lead README with the why-mining wedge and "`git blame` tells you who. This tells you why."; move archaeology above line 540.
 - [ ] **(A18, P1)** Product: re-run the `ask` gate (T3.5) against the 3,464-file project the criterion names, and get one outside maintainer to confirm at least one fastapi scar story before calling R1 passed.
 - [ ] **(A19, P2)** Generator: footnote the `--no-merges` commit-count rule (fastapi 7,644 vs 7,657; sprawl 1,335 vs 1,396).
