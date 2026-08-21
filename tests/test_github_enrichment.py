@@ -891,6 +891,10 @@ def test_github_intent_attrs_writes_pr_backed_scars(tmp_path):
             "desc": "Harden HTML output against U+2028 XSS",
             "commit": sha,
             "pr": 1357,
+            # A5 (26-08-22 regen2 audit): the repo the PR actually lives in,
+            # so biography.py can build a PR link that resolves even when
+            # this repo's own remote is a fork.
+            "pr_repo": "o/n",
             "date": "2026-06-17T09:46:19Z",
             "confidence": "EXTRACTED",
         }

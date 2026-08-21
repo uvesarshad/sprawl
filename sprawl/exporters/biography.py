@@ -353,6 +353,15 @@ class Citation:
     sha: str = ""
     pr: int | None = None
     date: str = ""
+    #: A5 (26-08-22 regen2 audit): the ``owner/repo`` :attr:`pr` actually
+    #: lives in, when GitHub enrichment recorded one (``scars[].pr_repo``,
+    #: from :func:`sprawl.github_enrich.github_intent_attrs`/``distill.py``'s
+    #: citation filter — both already resolve a fork's PR/issue *detail*
+    #: from its canonical parent, see ``GitHubEnricher.canonical_repo``).
+    #: Empty means build the PR link against the narrated repo's own
+    #: :attr:`Biography.repo_url`, the previous (and still correct, for a
+    #: non-fork) behaviour.
+    pr_repo: str = ""
 
     @property
     def label(self) -> str:
@@ -448,6 +457,12 @@ class Era:
     top_paths: list[tuple[str, int]] = field(default_factory=list)
     sample_subjects: list[str] = field(default_factory=list)
     labelled_by: str = "deterministic"
+    #: A1: set (once, in ``_era_records``/``build_biography``, not re-derived
+    #: per renderer) when this era predates a detected top-level rename
+    #: (:data:`Biography.top_rename`) — the era's own quoted subjects/blurb
+    #: describe the *old* name/identity, not this repository as it stands
+    #: today. Empty string means no such caveat applies.
+    imported_hedge: str = ""
 
 
 @dataclass
@@ -604,6 +619,11 @@ class Biography:
     #: a narrative (A7) — see :func:`_scarred_test_skew_note`. Empty means
     #: nothing worth flagging.
     scarred_test_skew_note: str = ""
+    #: Set only when :func:`top_level_rename` found a bulk top-level
+    #: directory rename in the whole history (A2) — e.g. this repo's own
+    #: ``graphify/`` -> ``sprawl/``. ``None`` means no such rename was
+    #: detected, and every era-level date gate this drives is a no-op.
+    top_rename: "TopLevelRename | None" = None
 
 
 # --------------------------------------------------------------------------
@@ -1239,6 +1259,127 @@ def _follow_rename_forward(
     return path
 
 
+@dataclass
+class TopLevelRename:
+    """One bulk top-level-directory rename detected in the whole history.
+
+    ``old``/``new`` are the first path segment before/after the rename (never
+    ``"(root)"`` — a bulk rename always names a real directory). ``commit`` is
+    the *latest* commit git attributes any part of the rename to, so
+    ``commit.when`` marks the point after which the new name genuinely
+    existed in the tree — the boundary A2 needs to stop forward-rendering the
+    new directory name into eras that predate it.
+    """
+
+    old: str
+    new: str
+    commit: Commit
+    file_count: int
+
+
+#: A bulk top-level-directory rename (this repo's own ``graphify/`` ->
+#: ``sprawl/`` is one) has to move more than a couple of stray files, and has
+#: to be most of what a commit renamed, to count as "the" repo identity
+#: change rather than two unrelated file-level renames that happen to share a
+#: leading path segment (e.g. an ordinary refactor moving a handful of files
+#: between two already-existing top-level directories).
+_TOP_RENAME_MIN_FILES = 5
+_TOP_RENAME_MIN_SHARE = 0.5
+
+
+def _rename_top_segment(path: str) -> str:
+    return path.split("/", 1)[0] if "/" in path else ""
+
+
+def top_level_rename(repo_root: str | Path) -> TopLevelRename | None:
+    """Detect a single bulk top-level-directory rename, with its commit (A2).
+
+    :func:`rename_chains` already answers "was this specific path renamed" —
+    what it needs to feed :func:`first_touch_index`/:func:`path_commit_counts`
+    — but it deliberately collapses every individual rename into one flat
+    ``{new: old}`` map with no commit attached. A2 needs something
+    :func:`rename_chains` does not provide: *which* commit, on *what* date,
+    renamed the project's own top-level directory, so that eras entirely
+    before it can stop being rendered as though the new name already existed
+    (``sprawl/`` genuinely did not exist in April on this repo's own history).
+    This is a second, narrow pass over the same ``--diff-filter=R -M
+    --name-status`` data rather than a change to :func:`rename_chains`'s own
+    return shape or its callers.
+
+    Returns ``None`` when no single ``(old top dir, new top dir)`` pair
+    accounts for at least :data:`_TOP_RENAME_MIN_FILES` renamed paths *and*
+    at least :data:`_TOP_RENAME_MIN_SHARE` of the renames in whichever
+    commit(s) contributed to it — an ordinary handful of files moved between
+    two already-existing directories is not a repo identity change and must
+    not be reported as one.
+    """
+    result = _run_git(
+        [
+            "log",
+            "--no-merges",
+            "--diff-filter=R",
+            "-M",
+            f"--format={_HISTORY_FORMAT}",
+            "--name-status",
+        ],
+        Path(repo_root),
+        max_bytes=HISTORY_MAX_BYTES,
+        timeout=HISTORY_TIMEOUT_SECONDS,
+    )
+    if not result.ok or not result.stdout:
+        return None
+
+    pair_counts: Counter = Counter()
+    pair_commits: dict[tuple[str, str], list[Commit]] = defaultdict(list)
+
+    for chunk in result.stdout.split(_REC):
+        if not chunk.strip():
+            continue
+        fields = chunk.split(_FLD)
+        if len(fields) < 5:
+            continue
+        commit = Commit(
+            sha=_clean(fields[0], 40),
+            date=_clean(fields[1], 40),
+            author=_clean(fields[2], 120),
+            subject=_clean(fields[3], 300),
+            body=_clean(fields[4], 2000),
+        )
+        tail = fields[5] if len(fields) > 5 else ""
+        commit_pairs: Counter = Counter()
+        for line in tail.splitlines():
+            line = line.strip()
+            if not line.startswith("R"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            old_top = _rename_top_segment(parts[1].strip())
+            new_top = _rename_top_segment(parts[2].strip())
+            if not old_top or not new_top or old_top == new_top:
+                continue
+            commit_pairs[(old_top, new_top)] += 1
+        commit_total = sum(commit_pairs.values())
+        if not commit_total:
+            continue
+        for pair, n in commit_pairs.items():
+            if n / commit_total < _TOP_RENAME_MIN_SHARE:
+                continue
+            pair_counts[pair] += n
+            pair_commits[pair].append(commit)
+
+    if not pair_counts:
+        return None
+    (old, new), file_count = pair_counts.most_common(1)[0]
+    if file_count < _TOP_RENAME_MIN_FILES:
+        return None
+    dated = [c for c in pair_commits[(old, new)] if c.when is not None]
+    if not dated:
+        return None
+    latest = max(dated, key=lambda c: c.when)  # type: ignore[arg-type,return-value]
+    return TopLevelRename(old=old, new=new, commit=latest, file_count=file_count)
+
+
 def first_touch_index(
     commits: list[Commit], chains: dict[str, str] | None = None
 ) -> dict[str, Commit]:
@@ -1481,6 +1622,7 @@ def _citation_from_scar(scar: dict) -> Citation:
         sha=_clean(scar.get("commit"), 40),
         pr=_as_int(scar.get("pr")),
         date=_clean(scar.get("date"), 40),
+        pr_repo=_clean(scar.get("pr_repo"), 200),
     )
 
 
@@ -2257,6 +2399,55 @@ def _format_era_areas(
     return ", ".join(parts)
 
 
+#: A1: an era's sample commit subjects and (when an LLM ran) its blurb are
+#: quoted close to verbatim from the commit log. A subject or blurb stating a
+#: growth/user/rebrand figure — a magnitude next to "stars"/"downloads", a
+#: waitlist count, the word "rebrand" — is that commit's *own* claim about
+#: itself at the time, not something this module has verified, and unlike
+#: ordinary commit prose, quoting exactly this kind of claim with no hedge is
+#: what makes a biography read as fabrication (verified false on this repo's
+#: own public remote: 0 stars against a commit claiming "38k stars"). This is
+#: deliberately narrow — it matches the specific shapes seen, not every
+#: number in a commit message — so it doesn't fire on ordinary counts like
+#: "fix 8 bugs" or "78 authors".
+_PROMO_CLAIM_RE = re.compile(
+    r"\d[\d,]*\+?\s*[kKmM]\+?\s*(?:stars?|downloads?|users?)"
+    r"|waitlist"
+    r"|re-?brand\w*",
+    re.IGNORECASE,
+)
+
+
+def _era_has_promo_claim(era: "Era") -> bool:
+    """Whether this era's own quoted text states a growth/rebrand figure.
+
+    Checked against exactly what a reader sees for this era — the blurb (if
+    an LLM wrote one) and the sample subjects up to :data:`MAX_ERA_SUBJECTS`,
+    the same slice both ``to_html`` and ``to_markdown`` render — so this
+    never flags a claim buried in a subject the page does not actually show.
+    A pure function of :class:`Era`, called identically by both renderers
+    (the same pattern :func:`_format_era_areas`/:func:`_prov_chip_html`
+    already use) rather than a field computed once, because it depends on
+    ``blurb``, which is only set after the optional LLM labelling pass runs —
+    after :func:`_era_records` has already returned.
+    """
+    texts = [era.blurb, *era.sample_subjects[:MAX_ERA_SUBJECTS]]
+    return any(text and _PROMO_CLAIM_RE.search(text) for text in texts)
+
+
+#: A1: the inline caveat an era carries when :func:`_era_has_promo_claim`
+#: fires — independent of :data:`_ERA_IMPORTED_HEDGE` above (that one is
+#: gated on a *detected* top-level rename; this one fires on the promotional
+#: content itself, so it still catches a repo with no detected rename at all
+#: whose commit log happens to quote this kind of claim).
+_ERA_PROMO_HEDGE = (
+    "A commit subject or summary quoted for this era states a growth, user, "
+    "or rebrand figure (a star/download count, a waitlist size, a rebrand). "
+    "That is the commit's own claim about itself, not something sprawl has "
+    "verified — treat it as this history's own account, not established fact."
+)
+
+
 def _deterministic_era_label(chunk: list[Commit], areas: list[tuple[str, int]]) -> str:
     """A label that needs no model: the date range plus the era's own focus.
 
@@ -2272,11 +2463,26 @@ def _deterministic_era_label(chunk: list[Commit], areas: list[tuple[str, int]]) 
     return span
 
 
+#: A2/A1: the sentence an era carries when its own commits predate a
+#: detected top-level rename (:func:`top_level_rename`) — the era's quoted
+#: subjects/blurb describe the project under its *old* name/identity, not
+#: this repository as it stands today. ``{old}``/``{new}`` are bare directory
+#: names (no trailing slash — the callers below add one), ``{date}`` is the
+#: rename commit's short date, ``{sha}`` its short sha.
+_ERA_IMPORTED_HEDGE = (
+    "This era predates the {old}/ → {new}/ rename ({date}, commit {sha}) — "
+    "{old}/ is what the top-level directory was called at the time, and any "
+    "growth or brand claims quoted below describe that project as it stood "
+    "then, not an independently verified fact about this repository today."
+)
+
+
 def _era_records(
     commits: list[Commit],
     *,
     max_eras: int = MAX_ERAS,
     chains: dict[str, str] | None = None,
+    top_rename: "TopLevelRename | None" = None,
 ) -> list[Era]:
     """Build one :class:`Era` per boundary :func:`split_eras` finds.
 
@@ -2287,13 +2493,34 @@ def _era_records(
     path's touches up onto its current name instead of splitting them across
     both (A22). Passing ``None`` (the default) keeps every existing caller
     (including this module's own unit tests) rename-blind, unchanged.
+
+    ``top_rename`` (A2) gates that roll-up by date, and gives every era its
+    own :attr:`Era.imported_hedge`: an era whose *last* commit is still
+    before ``top_rename.commit.when`` gets ``forward`` withheld for its own
+    directory breakdown (the new name genuinely did not exist yet — verified
+    on this repo's own history via ``git ls-tree`` at an April commit: no
+    ``sprawl/`` directory) and carries :data:`_ERA_IMPORTED_HEDGE`. An era
+    that reaches or crosses the rename date keeps the roll-up (the rename
+    happened during or before it, so the current name is truthful) and no
+    hedge. Passing ``None`` (the default) keeps every existing caller
+    unaffected — every era gets ``forward`` unconditionally and no hedge,
+    exactly the previous behaviour.
     """
     chunks = split_eras(commits, max_eras=max_eras)
     forward = _forward_rename_map(chains) if chains else None
     global_counts = _dir_counts(commits, forward)
+    rename_at = top_rename.commit.when if top_rename else None
     eras: list[Era] = []
     for chunk in chunks:
-        areas = _top_areas(chunk, global_counts, forward=forward)
+        chunk_end = chunk[-1].when
+        predates_rename = (
+            top_rename is not None
+            and rename_at is not None
+            and chunk_end is not None
+            and chunk_end < rename_at
+        )
+        chunk_forward = None if predates_rename else forward
+        areas = _top_areas(chunk, global_counts, forward=chunk_forward)
         # Sample the era's *longest* subjects: a one-word "wip" says nothing
         # about what an era was, and this list is both what a reader sees and
         # what the labeller (below) is given.
@@ -2301,6 +2528,16 @@ def _era_records(
             {c.subject for c in chunk if c.subject},
             key=lambda s: (-len(s), s),
         )[:ERA_SAMPLE_COMMITS]
+        hedge = (
+            _ERA_IMPORTED_HEDGE.format(
+                old=top_rename.old,
+                new=top_rename.new,
+                date=_short_date(top_rename.commit.date),
+                sha=top_rename.commit.sha[:9],
+            )
+            if predates_rename and top_rename is not None
+            else ""
+        )
         eras.append(
             Era(
                 start=chunk[0].date,
@@ -2310,6 +2547,7 @@ def _era_records(
                 label=_deterministic_era_label(chunk, areas),
                 top_paths=areas,
                 sample_subjects=sampled,
+                imported_hedge=hedge,
             )
         )
     return eras
@@ -3108,6 +3346,10 @@ def build_biography(
     chains = rename_chains(root)
     first_touch = first_touch_index(commits, chains)
     counts = path_commit_counts(commits, chains)
+    # A2: when did this repo's own top-level directory get renamed (if ever)?
+    # Threaded into `_era_records` below so an era entirely before that date
+    # is not shown as though the new name already existed.
+    top_rename = top_level_rename(root)
 
     name = repo_name or root.name or "this repository"
     stats = RepoStats(
@@ -3169,6 +3411,7 @@ def build_biography(
             if resolution.url and resolution.is_fallback
             else None
         ),
+        top_rename=top_rename,
     )
     bio.activity = build_activity(commits)
     # The single source of truth for "scar commits" anywhere on the page:
@@ -3232,7 +3475,7 @@ def build_biography(
     # incident read independently by each — see _dedupe_cross_section_narrative.
     _dedupe_cross_section_narrative(bio)
 
-    bio.eras = _era_records(commits, chains=chains)
+    bio.eras = _era_records(commits, chains=chains, top_rename=top_rename)
     if bio.eras and llm:
         if verbose:
             print(f"[biography] labelling {len(bio.eras)} eras via LLM...")
@@ -3842,12 +4085,37 @@ def _commit_url(
     return f"{repo_url}{_forge_paths(repo_url)[0]}{sha}"
 
 
-def _pr_url(repo_url: str, number: object) -> str:
-    path = _forge_paths(repo_url)[1] if repo_url else None
-    if not repo_url or not path:
-        return ""
+#: A5 (26-08-22 regen2 audit): validates ``Citation.pr_repo`` before it can
+#: reach an href — the same ``owner/repo`` character class
+#: :func:`normalise_remote`'s own groups already enforce (ordinary path
+#: characters, exactly one slash). Untrusted input either way (mined from a
+#: GitHub API response), so this is a second, independent check — never
+#: assume ``distill.sanitize_intent_fields`` already validated it upstream.
+_PR_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def _pr_url(repo_url: str, number: object, pr_repo: str = "") -> str:
+    """A PR URL, preferring ``pr_repo`` (the repo the PR actually lives in).
+
+    A5: a fork's own PR numbering 404s when GitHub enrichment resolved
+    *detail* from the fork's canonical parent instead (``GitHubEnricher.
+    canonical_repo``) — every dead ``[PR #N]`` link the audit found was
+    built against the narrated repo's own remote when the real PR was on a
+    different org entirely. ``pr_repo``, when it validates, overrides which
+    host/owner/repo the link targets; an invalid or empty ``pr_repo`` falls
+    back to ``repo_url`` exactly as before, so a citation with no
+    GitHub-enrichment data (or from a non-fork run, where the two already
+    agree) is unaffected. GitHub-only, like the rest of this module's PR-link
+    support — ``pr_repo`` is never produced for any other forge.
+    """
     parsed = _as_int(number)
     if parsed is None or parsed <= 0:
+        return ""
+    clean_pr_repo = _clean(pr_repo, 200)
+    if clean_pr_repo and _PR_REPO_RE.match(clean_pr_repo):
+        return f"https://github.com/{clean_pr_repo}/pull/{parsed}"
+    path = _forge_paths(repo_url)[1] if repo_url else None
+    if not repo_url or not path:
         return ""
     return f"{repo_url}{path}{parsed}"
 
@@ -3881,8 +4149,15 @@ def _cite_html(
         # (`git rev-list`), which has no notion of a PR number, and a fork's
         # PR numbering is its own — a fallback remote's PR #N is a different
         # PR (or nothing) more often than it is a 404 specifically, so there
-        # is no local check to make here the way there is for a sha.
-        bits.append(_link(_pr_url(repo_url, citation.pr), f"PR #{_esc(citation.pr, 12)}"))
+        # is no local check to make here the way there is for a sha. A5:
+        # `citation.pr_repo`, when GitHub enrichment recorded one, overrides
+        # which repo the link targets — see `_pr_url`.
+        bits.append(
+            _link(
+                _pr_url(repo_url, citation.pr, citation.pr_repo),
+                f"PR #{_esc(citation.pr, 12)}",
+            )
+        )
     if citation.sha:
         bits.append(
             _link(
@@ -4393,7 +4668,7 @@ def build_interactive_map(
 # Comparative framing (F6)
 # --------------------------------------------------------------------------
 
-#: Last-measured structural counts for the four reference corpora shipped in
+#: Last-measured structural counts for the reference corpora shipped in
 #: ``worked/``: ``(slug, label, nodes, edges, files)``. ``slug`` names the
 #: ``worked/<slug>/graph.json`` this row is measured from; the trailing three
 #: numbers are a fallback only — :func:`_reference_graphs` re-reads the real
@@ -4404,43 +4679,55 @@ def build_interactive_map(
 #: exclude list) — an installed ``pip``/``uv`` sprawl has no ``worked/`` on
 #: disk at all, and the table must not go blank just because of that.
 #:
+#: A3 (26-08-22 regen2 audit): ``karpathy-repos`` (a real, cloned
+#: nanoGPT/minGPT/micrograd corpus) and ``rsl-siege-manager`` (a real GitHub
+#: project, dry-run captured as-is) used to be listed here too — both are
+#: private/synthetic-benchmark-adjacent captures of someone else's project,
+#: not public repositories this module has any business naming on a page
+#: about a *different* project, and both have been removed. What remains is
+#: ``httpx`` and ``mixed-corpus``, each explicitly hand-built and labelled
+#: "(synthetic benchmark)" per their own README — see below.
+#:
 #: The label names any corpus that is not real, existing software —
 #: ``httpx`` is, per its own ``worked/httpx/README.md``, "a synthetic 6-file
 #: Python codebase modeled after httpx's architecture", not the httpx
 #: library; ``mixed-corpus`` is likewise hand-built for its own
 #: ``worked/mixed-corpus/README.md`` ("Tests sprawl on different file types
-#: in a single run") rather than lifted from a real external project, unlike
-#: ``karpathy-repos`` (real, cloned nanoGPT/minGPT/micrograd) and
-#: ``rsl-siege-manager`` (a real GitHub project, dry-run captured as-is) —
-#: see those two READMEs. Displaying "httpx (benchmark)" unqualified used to
-#: read as the real httpx library; it no longer does.
+#: in a single run") rather than lifted from a real external project.
+#: Displaying "httpx (benchmark)" unqualified used to read as the real httpx
+#: library; it no longer does.
 #:
 #: **Only graph-shape numbers are here, and that is deliberate.** F6 asked for
-#: a scar-density comparison; at the time all four corpora had
+#: a scar-density comparison; at the time both corpora had
 #: ``total_scars == 0`` (verified — they were extraction benchmarks that had
 #: never been excavated), so a scar-density *column* here would have been
 #: invented. F7 ran a real ``sprawl excavate --no-llm``-equivalent
 #: deterministic pass (:func:`sprawl.excavate.enrich_graph`, no LLM, no
-#: network) against every ``worked/<slug>`` corpus whose source is actually
-#: present in this checkout's own git history (``httpx`` and
-#: ``mixed-corpus`` — both are directories under this repo, so their
-#: ``git log`` *is* this repo's own; ``karpathy-repos`` and
-#: ``rsl-siege-manager`` have no local source tree at all, only a captured
-#: ``graph.json``, so they still read as unexcavated and are skipped rather
-#: than faked). ``mixed-corpus`` now carries real, nonzero ``scar_count``;
-#: ``httpx`` was enriched (``churn_score`` on every node) but its one commit
-#: was never a fix, so its ``scar_count`` stays honestly at 0 — a corpus can
-#: be excavated and still have no scars. See :func:`_live_reference_scar_density`
-#: and :func:`_reference_scar_comparison`, which read this real per-corpus
-#: data at render time the same way :func:`_reference_graphs` already does
-#: for node/edge/file counts, and fall back to nothing (not an invented
-#: number) for a corpus that has none.
+#: network) against both corpora, since each is a directory under this repo
+#: and their ``git log`` *is* this repo's own. ``mixed-corpus`` now carries
+#: real, nonzero ``scar_count``; ``httpx`` was enriched (``churn_score`` on
+#: every node) but its one commit was never a fix, so its ``scar_count``
+#: stays honestly at 0 — a corpus can be excavated and still have no scars.
+#: See :func:`_live_reference_scar_density` and
+#: :func:`_reference_scar_comparison`, which read this real per-corpus data
+#: at render time the same way :func:`_reference_graphs` already does for
+#: node/edge/file counts, and fall back to nothing (not an invented number)
+#: for a corpus that has none.
+#:
+#: A3 also removed the table's implicit "ranking": :func:`_comparison_rows`
+#: used to sort every row by nodes/file descending, which — once the only
+#: reference points left are two hand-built synthetic corpora with 3 and 6
+#: files — reliably puts *any* real repository dead last on a metric that is
+#: mostly an artifact of file count, not a meaningful density comparison
+#: (verified: this is exactly what happened to fastapi against
+#: ``rsl-siege-manager`` before removal). Rows are no longer sorted at all —
+#: they render in this constant's own order, with the narrated repo's row
+#: always last — and the caption says plainly that this is scale/shape
+#: context against two small synthetic benchmarks, not a ranking.
 REFERENCE_GRAPHS: tuple[tuple[str, str, int, int, int], ...] = (
     # (slug, label, nodes, edges, files)
     ("httpx", "httpx (synthetic benchmark)", 144, 330, 6),
-    ("karpathy-repos", "karpathy-repos", 177, 246, 26),
     ("mixed-corpus", "mixed-corpus (synthetic benchmark)", 22, 38, 3),
-    ("rsl-siege-manager", "rsl-siege-manager", 1886, 3876, 221),
 )
 
 
@@ -4505,11 +4792,9 @@ def _live_reference_scar_density(slug: str) -> tuple[int, int] | None:
     Returns ``None`` when the file is unreadable, or when the corpus has
     never actually been excavated (every node's ``scar_count`` is 0 and none
     carries ``summary``/``why``/``churn_score`` either) — the ordinary case
-    for a ``worked/<slug>`` corpus with no local source tree to excavate
-    (F7: ``karpathy-repos``/``rsl-siege-manager`` were captured from a
-    machine this checkout does not have, so there is no git history here to
-    mine). A corpus that *was* excavated but genuinely has zero scars
-    (F7: ``worked/httpx`` — one non-fix commit) still returns a real
+    for a ``worked/<slug>`` corpus with no local source tree to excavate. A
+    corpus that *was* excavated but genuinely has zero scars (F7:
+    ``worked/httpx`` — one non-fix commit) still returns a real
     ``(0, excavated_nodes)`` rather than ``None``, since that zero is
     measured, not missing.
     """
@@ -4545,9 +4830,8 @@ def _reference_scar_comparison(bio: Biography) -> str:
     scar-touches-per-file, in the same unit :func:`_scar_distribution`
     already uses for this repo (``total_scar_touches`` / ``excavated_nodes``,
     after :func:`dedupe_nodes_by_source`), so the two numbers are directly
-    comparable. Corpora with no local source tree to excavate
-    (``karpathy-repos``, ``rsl-siege-manager`` as of F7) are silently absent
-    from the line rather than shown as a fabricated zero.
+    comparable. A corpus with no local source tree to excavate is silently
+    absent from the line rather than shown as a fabricated zero.
     """
     parts: list[str] = []
     for slug, label, *_rest in REFERENCE_GRAPHS:
@@ -4575,10 +4859,23 @@ def _comparison_rows(
 ) -> list[tuple[str, int, int, float, float, bool]]:
     """``[(name, nodes, files, nodes-per-file, edges-per-node, is_this_repo)]``.
 
-    Ranked by nodes/file. The node/file counts make each reference corpus'
-    *scale* visible next to this repo's own — previously the table showed
-    only the two density ratios, so an 11,167-node repository and a 22-node
-    toy corpus read as peers (A17).
+    The node/file counts make each reference corpus' *scale* visible next to
+    this repo's own — previously the table showed only the two density
+    ratios, so an 11,167-node repository and a 22-node toy corpus read as
+    peers (A17).
+
+    A3 (26-08-22 regen2 audit): this used to sort every row by nodes/file
+    descending, which reads as a ranking — and once the private/synthetic
+    corpora that made that ranking arguable were removed (see
+    :data:`REFERENCE_GRAPHS`), what is left is two hand-built 3- and 6-file
+    synthetic benchmarks, against which *any* real repository's nodes/file
+    ratio will differ by construction (a small hand-built graph is denser
+    per file almost by definition, not because the real repo is "worse").
+    Sorting by that ratio reliably put the narrated repo dead last on a
+    metric that is mostly a file-count artifact, not a meaningful density
+    comparison — exactly the audit's complaint. Rows now render in
+    :data:`REFERENCE_GRAPHS`' own fixed order, with the narrated repo's row
+    always last, so nothing on this table implies a winner or a loser.
     """
     stats = bio.stats
     files = stats.tracked_files or 0
@@ -4598,7 +4895,6 @@ def _comparison_rows(
             True,
         )
     )
-    rows.sort(key=lambda row: -row[3])
     return rows
 
 
@@ -4666,11 +4962,13 @@ def _comparison_html(bio: Biography) -> str:
     )
     return (
         '<table class="compare">'
-        "<caption>Graph shape against the four reference corpora shipped with "
+        "<caption>Graph shape against the reference corpora shipped with "
         "sprawl — Nodes/Files show each corpus's actual scale, so a repository "
-        "is never read as a peer of a toy corpus a hundred times smaller. Rows "
-        "marked (synthetic benchmark) are small corpora hand-built to model a "
-        f"real project's architecture, not the project itself. {caption_tail}</caption>"
+        "is never read as a peer of a toy corpus a hundred times smaller. Both "
+        "corpora here are small, hand-built (synthetic benchmark) graphs "
+        "modelled on a real project's architecture, not the project itself — "
+        "this is scale/shape context, not a ranking, and the rows are not "
+        f"sorted by any column. {caption_tail}</caption>"
         '<thead><tr><th>Repository</th><th class="num">Nodes</th>'
         '<th class="num">Files</th><th class="num">Nodes / file</th>'
         "<th class=\"num\">Edges / node</th></tr></thead>"
@@ -4720,6 +5018,28 @@ def _orientation(name: str) -> str:
         "opinions, no interviews. Every claim carries its source and how "
         "confident sprawl is in it, and where it rests on a specific commit, "
         "the commit is cited next to it so you can check the work."
+    )
+
+
+def _top_rename_banner(top_rename: "TopLevelRename | None") -> str:
+    """State a detected top-level directory rename before any path reference.
+
+    A2: without this, a reader meets ``.graphifyignore``/`` graphify/…`` path
+    references throughout the page with nothing telling them the repository
+    used to be called that — the rename (this repo's own ``graphify/`` ->
+    ``sprawl/``, commit ``cb9704bca``, 2026-08-09) is never mentioned
+    anywhere on the page otherwise. Plain text, no markup, so both renderers
+    print it verbatim (mirrors :func:`_orientation`). Empty string when no
+    bulk top-level rename was detected — most repositories never had one.
+    """
+    if top_rename is None:
+        return ""
+    return (
+        f"This repository's top-level directory was renamed from "
+        f"{top_rename.old}/ to {top_rename.new}/ on "
+        f"{_short_date(top_rename.commit.date)} (commit "
+        f"{top_rename.commit.sha[:9]}) — any {top_rename.old}/ path or name "
+        f"in the history below predates that rename and is not a typo."
     )
 
 
@@ -5512,16 +5832,22 @@ def to_html(
         )
     )
 
+    # A2: a detected top-level rename has to land before any path reference
+    # in the body (`.graphifyignore`, `graphify/…`) makes sense to a reader —
+    # right after the h1, before the orientation paragraph.
+    rename_banner = _top_rename_banner(bio.top_rename)
+
     hero = (
         '<header class="hero">'
         '<p class="kicker">A repository biography</p>'
         f"<h1>{_esc(stats.name, 120)}</h1>"
+        + (f'<p class="caption rename-note">{_esc(rename_banner)}</p>' if rename_banner else "")
         # The orientation sentence comes *before* the scar-count sub-line on
         # purpose: it is what tells the reader "sprawl" names the tool and
         # {name} names what got read, and it has to land before the next
         # sentence starts with "sprawl read N of its files…" or that sentence
         # reads as the page describing itself.
-        f'<p class="orient">{_esc(_orientation(stats.name))}</p>'
+        + f'<p class="orient">{_esc(_orientation(stats.name))}</p>'
         f'<p class="sub">{subline}</p>'
         + _hero_map_html(bio, linked_regions, has_interactive_map=bool(interactive_map))
         + _precis_html(bio)
@@ -5802,6 +6128,13 @@ def to_html(
         )
         areas = _format_era_areas(era.top_paths)
         provenance = _prov_chip_html(era.labelled_by)
+        # A1: an era predating a detected top-level rename already carries its
+        # own hedge (set once in `_era_records`, from the same rename signal
+        # A2 uses); an era with no such rename but a quoted growth/rebrand
+        # claim gets the narrower promo-only hedge instead of nothing.
+        hedge_text = era.imported_hedge or (
+            _ERA_PROMO_HEDGE if _era_has_promo_claim(era) else ""
+        )
         era_parts.append(
             f'<div class="era" id="{_esc(anchor, 90)}" data-erarow="{position}">'
             f'<div class="when">{_esc(_short_date(era.start))}<br>'
@@ -5812,6 +6145,7 @@ def to_html(
             + _esc(_plural(era.author_count, "author"))
             + (f" · {_esc(areas, 240)}" if areas else "")
             + "</p>"
+            + (f'<p class="caption era-hedge">{_esc(hedge_text)}</p>' if hedge_text else "")
             + (
                 '<details class="more"><summary>What was actually being committed'
                 f"</summary><ul class=\"subjects\">{subjects}</ul></details>"
@@ -6085,8 +6419,14 @@ def _cite_md(
     bits = []
     if citation.pr:
         # See the matching comment in `_cite_html`: PR numbers have no
-        # ancestry to check, so `reachable` never gates this branch.
-        bits.append(_md_link(_pr_url(repo_url, citation.pr), f"PR #{int(citation.pr)}"))
+        # ancestry to check, so `reachable` never gates this branch. A5:
+        # `citation.pr_repo` overrides the target repo when set — see `_pr_url`.
+        bits.append(
+            _md_link(
+                _pr_url(repo_url, citation.pr, citation.pr_repo),
+                f"PR #{int(citation.pr)}",
+            )
+        )
     if citation.sha:
         bits.append(
             _md_link(
@@ -6248,6 +6588,12 @@ def to_markdown(bio: Biography) -> str:
     if repo_url:
         add(f"> {repo_url}")
     add("")
+    # A2: same placement rule as to_html — before any path reference in the
+    # body makes sense to a reader.
+    rename_banner = _top_rename_banner(bio.top_rename)
+    if rename_banner:
+        add(f"*{_md_esc(rename_banner, 400)}*")
+        add("")
     add(_md_esc(_orientation(stats.name), 800))
     add("")
     if bio.excavated:
@@ -6540,6 +6886,16 @@ def to_markdown(bio: Biography) -> str:
                 + f" · labelled by {_md_esc(era.labelled_by or 'deterministic', 40)}"
             )
             add("")
+            # A1: same hedge logic as to_html — an era predating a detected
+            # top-level rename already carries one (set once in
+            # `_era_records`); otherwise a quoted growth/rebrand claim alone
+            # still earns the narrower promo-only hedge.
+            hedge_text = era.imported_hedge or (
+                _ERA_PROMO_HEDGE if _era_has_promo_claim(era) else ""
+            )
+            if hedge_text:
+                add(f"*{_md_esc(hedge_text, 400)}*")
+                add("")
             subjects = era.sample_subjects[:MAX_ERA_SUBJECTS]
             if subjects:
                 add("<details><summary>What was actually being committed</summary>")
@@ -6574,11 +6930,12 @@ def to_markdown(bio: Biography) -> str:
             "against itself."
         )
         add(
-            "sprawl ships four reference graphs. Nodes/Files show each corpus's "
-            "actual scale, so a repository is never read as a peer of a toy corpus "
-            "a hundred times smaller — this is where the numbers above sit against "
-            "them. Rows marked (synthetic benchmark) are small corpora hand-built "
-            f"to model a real project's architecture, not the project itself. {compare_tail}"
+            "sprawl ships reference graphs for shape comparison. Nodes/Files show "
+            "each corpus's actual scale, so a repository is never read as a peer "
+            "of a toy corpus a hundred times smaller. Both corpora below are "
+            "small, hand-built (synthetic benchmark) graphs modelled on a real "
+            "project's architecture, not the project itself — this is scale/shape "
+            f"context, not a ranking, and the rows are not sorted by any column. {compare_tail}"
         )
         add("")
         add("| Repository | Nodes | Files | Nodes / file | Edges / node |")

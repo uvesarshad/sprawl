@@ -568,6 +568,24 @@ class GitHubBundle:
         matches = [v for k, v in self.commit_prs.items() if k.startswith(candidate) and v]
         return matches[0][0] if len(matches) == 1 else None
 
+    def pr_repo_for_sha(self, sha: object) -> str:
+        """The repo :meth:`pr_for_sha`'s PR actually lives in, or ``""``.
+
+        A5 (26-08-22 regen2 audit): a fork's own PR numbering is not the
+        repo an excavated ``scars[].pr`` should link against when
+        ``canonical_repo()`` resolved a parent — ``pull.repo`` (from
+        :func:`_pull_from_payload`'s ``base.repo.full_name``) already carries
+        the PR's real owning repo, this just looks it up by the same number
+        :meth:`pr_for_sha` resolved, from ``self.pulls``.
+        """
+        number = self.pr_for_sha(sha)
+        if number is None:
+            return ""
+        for pull in self.pulls:
+            if pull.number == number:
+                return pull.repo
+        return ""
+
     def to_dict(self) -> dict:
         return {
             "repo": self.repo,
@@ -1431,6 +1449,16 @@ def github_intent_attrs(bundle) -> dict:
                 "desc": desc,
                 "commit": sha,
                 "pr": pull.number,
+                # A2/A5 (26-08-22 regen2 audit): the fork this repo's own
+                # remote points at is not where `pull` actually lives when
+                # `canonical_repo()` resolved a parent — `_pull_from_payload`
+                # already reads the PR's real base repo off the API payload
+                # (falling back to the target's own full_name only when the
+                # payload lacks one), so `pull.repo` is the correct base for
+                # a PR link even when it differs from the repo under
+                # narration. Carried through so a rendered "PR #N" link is
+                # never built against the wrong org.
+                "pr_repo": pull.repo,
                 "date": sanitize_label(str(getattr(commit, "date", "") or "")) or None,
                 "confidence": "EXTRACTED",
             }

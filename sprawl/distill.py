@@ -158,6 +158,13 @@ MAX_ATTEMPTS = 2
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
+#: A5 (26-08-22 regen2 audit): `scars[].pr_repo`'s validation — an
+#: `owner/repo` pair of ordinary path characters, the same shape
+#: `biography.normalise_remote`'s own owner/repo groups already require.
+#: Anything else (a scheme, a host, whitespace, a path with more than one
+#: slash) is dropped rather than stored, since this value eventually lands in
+#: an href built by string interpolation.
+_OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 # ── backends ─────────────────────────────────────────────────────────────────
 
@@ -1352,6 +1359,15 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
             return None
         return int(number) if isinstance(number, int) and number > 0 else None
 
+    def pr_repo_for_sha(sha: str) -> str:
+        """The repo that sha's PR actually lives in (A5). ``""`` without it."""
+        if github is None:
+            return ""
+        try:
+            return str(github.pr_repo_for_sha(sha) or "")
+        except Exception:  # noqa: BLE001 — same diagnostic-only contract as pr_for_sha
+            return ""
+
     summary = payload.get("summary")
     if isinstance(summary, str) and summary.strip():
         bad_versions = _unverifiable_versions(summary, evidence_versions)
@@ -1440,6 +1456,13 @@ def _apply_citation_filter(payload: dict, bundle: HistoryBundle, record: IntentR
                     # (see _github_prompt_lines) to cite shas for this reason —
                     # a PR number it volunteered could not be verified.
                     "pr": pr_for_sha(str(commit.sha)),
+                    # A5 (26-08-22 regen2 audit): the repo that PR number
+                    # actually lives in — not necessarily the repo under
+                    # narration (a fork's own PRs 404; GitHub enrichment
+                    # already resolves detail from the canonical parent, and
+                    # `pull.repo` reflects that) — same derivation rule as
+                    # `pr` above: from the cited sha, never asked for.
+                    "pr_repo": pr_repo_for_sha(str(commit.sha)),
                     "date": sanitize_label(str(getattr(commit, "date", "") or "")) or None,
                     "confidence": _claim_confidence(desc, entry.get("confidence"), [commit]),
                 }
@@ -1661,6 +1684,13 @@ def sanitize_intent_fields(node: dict) -> None:
                 scar = {"desc": desc, "commit": sha}
                 pr = entry.get("pr")
                 scar["pr"] = int(pr) if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0 else None
+                # A5: only stored when it is an unambiguous `owner/repo` pair
+                # and there is a real pr number to attach it to — see
+                # `_OWNER_REPO_RE`.
+                pr_repo = str(entry.get("pr_repo") or "").strip()
+                scar["pr_repo"] = (
+                    pr_repo if scar["pr"] and _OWNER_REPO_RE.match(pr_repo) else None
+                )
                 date = sanitize_label(str(entry.get("date") or "")).strip()
                 scar["date"] = date or None
                 confidence = str(entry.get("confidence") or "").strip().upper()
