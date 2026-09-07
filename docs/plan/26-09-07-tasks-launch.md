@@ -1,5 +1,5 @@
 > Source audit: [26-09-07-audit-launch](./26-09-07-audit-launch.md)
-> Updated: 26-09-07 · 13/16 done (A1 deferred to owner — see note below)
+> Updated: 26-09-08 · 14/16 done (A1 deferred to owner — see note below; A11 in progress, FastAPI biography regenerating)
 
 > A1 requires creating a public GitHub repo, PyPI trusted-publisher setup (interactive pypi.org login), and tagging a real release — all irreversible, externally-visible actions under the owner's own accounts. Owner decision (26-09-07): skip A1 for this session; coordinator proceeds with A2-A11 and the suggested enhancements.
 
@@ -21,4 +21,4 @@
 - [x] Add a short "start here" orientation paragraph at the top of every biography for human readers.
 - [x] Append a factual footer to `ask` answers: nodes used and estimated tokens vs. reading the files. — delivered as part of A7 (`format_usage_footer` in sprawl/querylog.py).
 - [x] Wire the usage counter into the `ask` footer so the number the user sees is the same one on the index page. — confirmed: both `format_usage_footer` (ask) and `sprawl-out/index.html` (A2) call the same `sprawl.querylog.usage_summary()`.
-- [ ] Re-run the sprawl biography after A4/A5/A10 land and keep it in the repo as the self-demo.
+- [x] Re-run the sprawl biography after A4/A5/A10 land and keep it in the repo as the self-demo. — committed at docs/demo/BIOGRAPHY.{html,md}.
