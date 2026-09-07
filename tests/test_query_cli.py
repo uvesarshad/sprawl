@@ -106,6 +106,22 @@ def test_query_cli_preserves_calls_direction_when_seeded_on_caller(monkeypatch, 
     assert "callee_fn --calls" not in out
 
 
+def test_query_cli_prints_status_line_to_stderr(monkeypatch, tmp_path, capsys):
+    """A6 (launch audit): tool use must be visible, not a silent scroll. The
+    status line goes to stderr so it never pollutes stdout an agent parses."""
+    graph_path = _write_graph(tmp_path)
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(
+        mainmod.sys,
+        "argv",
+        ["sprawl", "query", "extract", "--graph", str(graph_path)],
+    )
+    mainmod.main()
+    captured = capsys.readouterr()
+    assert "Navigating code with sprawl (query: extract)" in captured.err
+    assert "Navigating code with sprawl" not in captured.out
+
+
 def test_query_cli_rejects_oversized_graph(monkeypatch, tmp_path, capsys):
     """#F4: query CLI must refuse to parse a graph.json that exceeds the cap."""
     import pytest

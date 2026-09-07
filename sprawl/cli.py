@@ -85,6 +85,14 @@ def _default_graph_path() -> str:
     return str(Path(_SPRAWL_OUT) / "graph.json")
 
 
+def _status_line(kind: str, question: str) -> None:
+    """Factual one-line stderr status so tool use is visible (A6): a coding
+    agent's transcript, or a human watching the terminal, sees that sprawl did
+    the work instead of a silent scroll. Stderr only - never pollutes stdout
+    an agent might parse as the answer."""
+    print(f"Navigating code with sprawl ({kind}: {question})", file=sys.stderr)
+
+
 def _stamped_manifest_files(
     files_by_type: dict[str, list[str]],
     sem_result: dict,
@@ -973,6 +981,7 @@ def dispatch_command(cmd: str) -> None:
         import time as _time
         _t0 = _time.perf_counter()
         _mode = "dfs" if use_dfs else "bfs"
+        _status_line("query", question)
         _result = _query_graph_text(
             G,
             question,
@@ -1083,6 +1092,7 @@ def dispatch_command(cmd: str) -> None:
         _enforce_graph_size_cap_or_exit(gp)
         import time as _time
         _t0 = _time.perf_counter()
+        _status_line("ask", question)
         try:
             _answer = _ask_mod.ask_graph_path(
                 gp,
@@ -1167,6 +1177,7 @@ def dispatch_command(cmd: str) -> None:
         except Exception as exc:
             print(f"error: could not load graph: {exc}", file=sys.stderr)
             sys.exit(1)
+        _status_line("affected", query)
         print(
             format_affected(
                 graph,

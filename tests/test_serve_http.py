@@ -200,6 +200,24 @@ def _call_tool(client, headers, name, arguments, rid) -> str:
     return resp.json()["result"]["content"][0]["text"]
 
 
+def test_every_tool_carries_a_display_title(tmp_path):
+    """A6 (launch audit): tool use should be visible to the end user, not just
+    the LLM. Every tool advertises a factual, non-promotional status label via
+    both `title` (Tool, newer spec) and `annotations.title` (the older,
+    still-recommended display hint) so a host can show something like
+    "Navigating code with sprawl" while the tool runs."""
+    app = serve_mod._build_http_app(_graph_file(tmp_path), json_response=True)
+    with _client(app) as client:
+        headers = _init_session(client)
+        resp = client.post("/mcp", headers=headers,
+                            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools = resp.json()["result"]["tools"]
+        assert len(tools) >= 11
+        for tool in tools:
+            assert tool.get("title") == "Navigating code with sprawl", tool["name"]
+            assert tool.get("annotations", {}).get("title") == "Navigating code with sprawl", tool["name"]
+
+
 def test_project_path_is_optional_on_every_tool(tmp_path):
     """Multi-project support is additive: every tool gains an optional
     project_path, and none of them makes it required."""

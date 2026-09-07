@@ -8,6 +8,8 @@ sprawl has no REST/GraphQL API. Its equivalent "API layer" is sprawl/serve.py: a
 
 AGENT NOTE: sprawl serve is read-only. No tool below writes to graph.json; the only write path into the graph is the CLI (sprawl extract/update/excavate/drift), run separately.
 
+AGENT NOTE: every tool in the list below carries a display title, "Navigating code with sprawl", set via both `title` (types.Tool, the MCP 2025-06-18+ spec field) and `annotations.title` (types.ToolAnnotations, the older, still-recommended display hint) — a factual status label a host can surface while the tool runs, distinct from `description` (sent to the LLM for tool selection, not shown live). Added for launch-audit finding A6 ("tool use is invisible to the user"); the label is fixed and identical across every tool, built by _build_server's `_display_title()` helper in sprawl/serve.py, with a getattr guard so an `mcp` release too old to define ToolAnnotations still gets `title` alone rather than raising.
+
 ## Transports
 
 - stdio (default): sprawl serve [graph_path] starts the server over stdio, the per-developer transport an MCP client launches as a subprocess. No auth — trust is scoped to "whoever can launch this process."

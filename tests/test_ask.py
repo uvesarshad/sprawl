@@ -1219,6 +1219,10 @@ def test_cli_ask_prints_an_answer_and_hides_the_node_list(tmp_path):
     assert plain.returncode == 0, plain.stderr
     assert "Sources:" in plain.stdout
     assert "Ranked nodes:" not in plain.stdout
+    # A6 (launch audit): tool use must be visible, not a silent scroll, and
+    # the status line must go to stderr so it never pollutes the answer.
+    assert f"Navigating code with sprawl (ask: {WORKFLOW_QUESTION})" in plain.stderr
+    assert "Navigating code with sprawl" not in plain.stdout
 
     verbose = _run_cli(
         ["ask", WORKFLOW_QUESTION, "--graph", str(graph_path), "--no-llm", "--verbose"], tmp_path
