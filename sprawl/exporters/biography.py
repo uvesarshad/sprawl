@@ -66,7 +66,6 @@ from pathlib import Path
 from typing import Callable
 
 import networkx as nx
-from networkx.readwrite import json_graph
 
 from sprawl.excavate import _run_git, is_file_level_node, is_scar_commit
 
@@ -690,6 +689,11 @@ class Biography:
     #: are not guaranteed to be on it" — see :func:`_fallback_remote_banner`.
     #: Empty means :attr:`repo_url` is ``origin`` (or unset); no such gap.
     fallback_remote_name: str = ""
+    #: A4: one deterministic "recurring themes" paragraph across every scarred
+    #: file's narratives, computed once by :func:`_recurring_themes` — never
+    #: per file. Empty means nothing actually recurs across the data (too few
+    #: scarred files, or no shared keyword pattern among their scars).
+    recurring_themes: str = ""
 
 
 # --------------------------------------------------------------------------
@@ -1885,6 +1889,139 @@ def _scarred_test_skew_note(G: nx.Graph, ranked: list[ScarredNode]) -> str:
         f"incident narratives for test files. {source} has a churn score of "
         f"{churn:.2f} (as high as, or higher than, every entry below) but "
         "carries no narrative yet, so it cannot appear in this list."
+    )
+
+
+#: A4: a fixed, auditable keyword lexicon for clustering scar narratives into
+#: named patterns, in the same spirit as `_ABANDONED_RE`/`_PROMO_CLAIM_RE`
+#: above — a deterministic regex pass over mined text, not a new LLM call.
+#: Order matters only when one `ScarStory.desc` matches more than one
+#: category: the first pattern to match wins, so a single scar can never
+#: inflate two themes' file counts at once. Each tuple is
+#: ``(theme phrase, pattern)``; the phrase is written to read naturally
+#: after "broke on ...".
+_SCAR_THEME_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "a boundary condition — an empty value, a missing key, an off-by-one",
+        re.compile(
+            r"\b(off-by-one|empty (?:list|string|value|dict|set|input)|"
+            r"missing key|out[- ]of[- ]range|boundary|edge case|zero-length|"
+            r"null pointer|none check|index (?:error|out of)|division by zero)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "a race condition or concurrency bug",
+        re.compile(
+            r"\b(race condition|deadlock|concurren\w*|thread[- ]saf\w*|"
+            r"async\w*\s+(?:bug|issue|deadlock)|lock(?:ing|ed)?|out-of-order|"
+            r"reentran\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "input validation that let malformed data through",
+        re.compile(
+            r"\b(validat\w*|malformed|sanitiz\w*|invalid input|unsanitized|"
+            r"injection)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "a type or serialization mismatch",
+        re.compile(
+            r"\b(serializ\w*|deserializ\w*|type coercion|type mismatch|"
+            r"encod(?:e|ed|ing)/decod\w*|json (?:decode|encode)\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "an authentication or permissions gap",
+        re.compile(
+            r"\b(auth\w*|permission\w*|credential\w*|unauthoriz\w*|"
+            r"access control)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "a resource leak or missing cleanup",
+        re.compile(
+            r"\b(leak\w*|not closed|missing cleanup|teardown|stale cache|"
+            r"dangl\w*|unclosed|resource exhaustion)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "a dependency or version upgrade breaking behaviour",
+        re.compile(
+            r"\b(upgrad\w*|version bump|dependency|breaking change|"
+            r"deprecat\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+#: A theme needs scars from at least this many distinct files before it is
+#: "recurring" rather than a single file's own trouble restated.
+_THEME_MIN_FILES = 2
+
+
+def _recurring_themes(bio: Biography) -> str:
+    """A4: one synthesis paragraph, computed once per document (not per file).
+
+    The audit's finding: both prior biographies listed scars per file on an
+    identical template and never stepped back to say "these keep happening
+    because X" — reviewers called it the single cheapest readability win.
+
+    Deterministic, not an LLM call: `bio.scarred[*].stories[*].desc` (already
+    mined by sprawl/distill.py, upstream of this module) is matched against
+    :data:`_SCAR_THEME_PATTERNS`, a fixed keyword lexicon — the same class of
+    pass this module already runs over mined text elsewhere, rather than a
+    new prompt. Citation discipline (docs/overview.md's "Citation discipline
+    on LLM output"): a theme is only named when it is actually backed by
+    scars from at least :data:`_THEME_MIN_FILES` distinct files, and the
+    files named in the sentence are exactly the ones whose own scar text
+    matched — this can never assert a pattern the cited data does not show.
+
+    Returns "" when nothing recurs (too few scarred files, or no shared
+    keyword pattern among them) — a document with nothing real to
+    synthesize gets no paragraph, not an invented one.
+    """
+    if len(bio.scarred) < _THEME_MIN_FILES:
+        return ""
+    files_by_theme: dict[str, set[str]] = defaultdict(set)
+    for node in bio.scarred:
+        matched_here: set[str] = set()
+        for story in node.stories:
+            if not story.desc:
+                continue
+            for theme, pattern in _SCAR_THEME_PATTERNS:
+                if theme in matched_here:
+                    continue
+                if pattern.search(story.desc):
+                    files_by_theme[theme].add(node.source_file)
+                    matched_here.add(theme)
+                    break
+    candidates = [
+        (theme, files) for theme, files in files_by_theme.items()
+        if len(files) >= _THEME_MIN_FILES
+    ]
+    if not candidates:
+        return ""
+    # Most files first; ties break on the theme phrase for run-to-run
+    # determinism, matching every other tie-break in this module.
+    candidates.sort(key=lambda item: (-len(item[1]), item[0]))
+    theme, files = candidates[0]
+    ordered = sorted(files)
+    shown = ordered[:4]
+    names = ", ".join(shown)
+    if len(ordered) > 4:
+        names += f", and {len(ordered) - 4} more"
+    return (
+        f"Stepping back from the individual files: {_plural(len(ordered), 'file')} "
+        f"among the most scarred — {names} — broke on {theme}, going by their "
+        "own recorded scar descriptions. That is a count of matching incident "
+        "text, not a diagnosis of why the pattern keeps recurring."
     )
 
 
@@ -3492,6 +3629,12 @@ def _dedupe_shared_scar_citations(bio: Biography) -> None:
             )
 
 
+#: A10: what a repeated "See <section> above" collapses to once that same
+#: section has already been named once by an earlier cross-reference on the
+#: page — see :func:`_dedupe_cross_section_narrative`.
+_XREF_REPEAT_PREFIX = "Already shown above"
+
+
 def _dedupe_cross_section_narrative(bio: Biography) -> None:
     """A12: don't reprint what an earlier section on the page already showed.
 
@@ -3530,9 +3673,23 @@ def _dedupe_cross_section_narrative(bio: Biography) -> None:
     section actually said, truncated at a word boundary via
     :func:`_boundary_truncate` (never mid-word), so the pointer is still
     useful to a reader who does not want to scroll back up.
+
+    A10 (docs/plan/26-09-07-audit-launch.md): "See <section> above" is
+    itself a mechanical repeat once more than one file points back at the
+    same target section — every duplicated file got the identical
+    sentence-opener, ~6 times on a typical biography per the audit. Only the
+    *first* file that cross-references a given section states the pointer
+    in full (naming the section); every later file pointing at that same
+    section keeps the useful part — its own excerpt — and drops the
+    already-said "See <section> above" (:data:`_XREF_REPEAT_PREFIX`). This
+    tracks *target sections*, not files: five different files all pointing
+    at "the oldest surviving code section" collapse to one full pointer plus
+    four short ones, but a file pointing at a section nothing has
+    cross-referenced yet still gets the full sentence.
     """
     prose_shown: dict[str, tuple[str, str, str]] = {}  # source_file -> (key, section name, text)
     sha_shown: dict[str, set[str]] = defaultdict(set)
+    xref_section_used: set[str] = set()
 
     def dedupe_prose(source_file: str, why: str, summary: str, section: str) -> tuple[str, str]:
         text = why or summary
@@ -3541,8 +3698,12 @@ def _dedupe_cross_section_narrative(bio: Biography) -> None:
             return why, summary
         prior = prose_shown.get(source_file)
         if prior is not None and prior[0] == key:
+            target_section = prior[1]
             excerpt = _boundary_truncate(prior[2].strip(), 140, " ")
-            return f'See {prior[1]} above — "{excerpt}"', ""
+            if target_section in xref_section_used:
+                return f'{_XREF_REPEAT_PREFIX} — "{excerpt}"', ""
+            xref_section_used.add(target_section)
+            return f'See {target_section} above — "{excerpt}"', ""
         prose_shown.setdefault(source_file, (key, section, text))
         return why, summary
 
@@ -3796,6 +3957,12 @@ def build_biography(
     # scarred, the graveyard, load-bearing) had its blurb or its cited
     # incident read independently by each — see _dedupe_cross_section_narrative.
     _dedupe_cross_section_narrative(bio)
+
+    # A4: synthesize once, after both dedupe passes above, so the paragraph
+    # reflects each scarred file's true remaining stories rather than
+    # (potentially) citing a story that _dedupe_shared_scar_citations already
+    # removed from display.
+    bio.recurring_themes = _recurring_themes(bio)
 
     bio.eras = _era_records(commits, chains=chains, top_rename=top_rename)
     if bio.eras and llm:
@@ -4190,19 +4357,9 @@ _STYLES = (
                border-radius: 999px; padding: 1px 8px; margin-left: 8px;
                text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
 
-  /* ---- comparison table -------------------------------------------------- */
-  table.compare { border-collapse: collapse; width: 100%; font-size: 14px;
-                  margin-top: 6px; }
-  table.compare caption { text-align: left; color: var(--faint); font-size: 12.5px;
-                          margin-bottom: 8px; }
-  table.compare th, table.compare td { text-align: left; padding: 8px 10px;
-                    border-bottom: 1px solid var(--line2); }
-  table.compare th { color: var(--faint); font-weight: 500; font-size: 12px;
-                     text-transform: uppercase; letter-spacing: 0.06em; }
-  table.compare td.num { text-align: right; font-variant-numeric: tabular-nums;
-                         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  table.compare tr.self td { color: var(--ink); font-weight: 650; }
-  table.compare tr.self { background: var(--panel2); }
+  p.synth { background: var(--panel2); border: 1px solid var(--line2);
+            border-radius: var(--radius); padding: 12px 14px; margin-top: 16px;
+            font-size: 14.5px; color: var(--ink); max-width: var(--measure); }
 
   figure.sigmawrap { margin: 26px 0 4px; }
   #sigmamap { height: 460px; border: 1px solid var(--line); border-radius: var(--radius);
@@ -5015,283 +5172,34 @@ def build_interactive_map(
 
 
 # --------------------------------------------------------------------------
-# Comparative framing (F6)
+# Self-comparison (A5)
 # --------------------------------------------------------------------------
-
-#: Last-measured structural counts for the reference corpora shipped in
-#: ``worked/``: ``(slug, label, nodes, edges, files)``. ``slug`` names the
-#: ``worked/<slug>/graph.json`` this row is measured from; the trailing three
-#: numbers are a fallback only — :func:`_reference_graphs` re-reads the real
-#: file and recomputes them at render time whenever it can reach one, so a
-#: maintained checkout can never silently go stale (A17). The fallback still
-#: has to exist because ``worked/`` is a dev-only corpus directory the built
-#: package deliberately excludes (see pyproject.toml's ``[tool.setuptools]``
-#: exclude list) — an installed ``pip``/``uv`` sprawl has no ``worked/`` on
-#: disk at all, and the table must not go blank just because of that.
-#:
-#: A3 (26-08-22 regen2 audit): ``karpathy-repos`` (a real, cloned
-#: nanoGPT/minGPT/micrograd corpus) and ``rsl-siege-manager`` (a real GitHub
-#: project, dry-run captured as-is) used to be listed here too — both are
-#: private/synthetic-benchmark-adjacent captures of someone else's project,
-#: not public repositories this module has any business naming on a page
-#: about a *different* project, and both have been removed. What remains is
-#: ``httpx`` and ``mixed-corpus``, each explicitly hand-built and labelled
-#: "(synthetic benchmark)" per their own README — see below.
-#:
-#: The label names any corpus that is not real, existing software —
-#: ``httpx`` is, per its own ``worked/httpx/README.md``, "a synthetic 6-file
-#: Python codebase modeled after httpx's architecture", not the httpx
-#: library; ``mixed-corpus`` is likewise hand-built for its own
-#: ``worked/mixed-corpus/README.md`` ("Tests sprawl on different file types
-#: in a single run") rather than lifted from a real external project.
-#: Displaying "httpx (benchmark)" unqualified used to read as the real httpx
-#: library; it no longer does.
-#:
-#: **Only graph-shape numbers are here, and that is deliberate.** F6 asked for
-#: a scar-density comparison; at the time both corpora had
-#: ``total_scars == 0`` (verified — they were extraction benchmarks that had
-#: never been excavated), so a scar-density *column* here would have been
-#: invented. F7 ran a real ``sprawl excavate --no-llm``-equivalent
-#: deterministic pass (:func:`sprawl.excavate.enrich_graph`, no LLM, no
-#: network) against both corpora, since each is a directory under this repo
-#: and their ``git log`` *is* this repo's own. ``mixed-corpus`` now carries
-#: real, nonzero ``scar_count``; ``httpx`` was enriched (``churn_score`` on
-#: every node) but its one commit was never a fix, so its ``scar_count``
-#: stays honestly at 0 — a corpus can be excavated and still have no scars.
-#: See :func:`_live_reference_scar_density` and
-#: :func:`_reference_scar_comparison`, which read this real per-corpus data
-#: at render time the same way :func:`_reference_graphs` already does for
-#: node/edge/file counts, and fall back to nothing (not an invented number)
-#: for a corpus that has none.
-#:
-#: A3 also removed the table's implicit "ranking": :func:`_comparison_rows`
-#: used to sort every row by nodes/file descending, which — once the only
-#: reference points left are two hand-built synthetic corpora with 3 and 6
-#: files — reliably puts *any* real repository dead last on a metric that is
-#: mostly an artifact of file count, not a meaningful density comparison
-#: (verified: this is exactly what happened to fastapi against
-#: ``rsl-siege-manager`` before removal). Rows are no longer sorted at all —
-#: they render in this constant's own order, with the narrated repo's row
-#: always last — and the caption says plainly that this is scale/shape
-#: context against two small synthetic benchmarks, not a ranking.
-#: F2 (26-08-22 regen2 audit): A3 removed the two private/someone-else's-
-#: project corpora (``karpathy-repos``, ``rsl-siege-manager``) that used to
-#: be named here by hand, after the fact, once a published biography had
-#: already printed their names. This ``is_public`` field is the systemic
-#: guard against that recurring: a developer adding a new entry has to say
-#: so explicitly, not by omission. Deliberately not a network call
-#: (``gh repo view``) — this module's design is offline-first throughout
-#: (see docs/overview.md's "deterministic-first" note), and a *fixed,
-#: hand-curated* reference-corpus list is exactly the case where a
-#: maintained allowlist costs nothing: nobody adds a row here without
-#: reading this comment. ``_reference_graphs``/``_reference_scar_comparison``
-#: read this flag and never let a ``False`` row's real ``label``/``slug``
-#: reach a rendered row — see their own docstrings.
-REFERENCE_GRAPHS: tuple[tuple[str, str, int, int, int, bool], ...] = (
-    # (slug, label, nodes, edges, files, is_public)
-    ("httpx", "httpx (synthetic benchmark)", 144, 330, 6, True),
-    ("mixed-corpus", "mixed-corpus (synthetic benchmark)", 22, 38, 3, True),
-)
-
-
-def _reference_graph_path(slug: str) -> Path:
-    """``worked/<slug>/graph.json`` relative to this checkout of sprawl."""
-    # sprawl/exporters/biography.py -> sprawl/exporters -> sprawl -> repo root
-    return Path(__file__).resolve().parents[2] / "worked" / slug / "graph.json"
-
-
-def _live_reference_stats(slug: str) -> tuple[int, int, int] | None:
-    """``(nodes, edges, files)`` read straight from ``worked/<slug>/graph.json``.
-
-    Returns ``None`` when that file cannot be read or parsed — the normal
-    case for an installed package, where ``worked/`` was never shipped — so
-    the caller can fall back to :data:`REFERENCE_GRAPHS`' last-known values
-    instead of breaking the table.
-    """
-    try:
-        data = json.loads(_reference_graph_path(slug).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    nodes = data.get("nodes")
-    links = data.get("links")
-    if not isinstance(nodes, list) or not isinstance(links, list) or not nodes:
-        return None
-    files = {
-        str(n.get("source_file"))
-        for n in nodes
-        if isinstance(n, dict) and n.get("source_file")
-    }
-    if not files:
-        return None
-    return (len(nodes), len(links), len(files))
-
-
-def _private_corpus_label(slug: str) -> str:
-    """A stable, name-free display label for a non-``is_public``
-    :data:`REFERENCE_GRAPHS` entry (F2).
-
-    Ordinal is the entry's position among *only* the private entries, fixed
-    by :data:`REFERENCE_GRAPHS`' own order — computed the same way from
-    every call site, so "a private corpus (2)" means the same corpus in the
-    comparison table and in the scar-density line beneath it, even though
-    those two are built by separate loops that may not visit the same rows
-    (a corpus can be missing live scar data and still appear in the table).
-    """
-    private_slugs = [s for s, _l, _n, _e, _f, is_public in REFERENCE_GRAPHS if not is_public]
-    try:
-        ordinal = private_slugs.index(slug) + 1
-    except ValueError:
-        ordinal = 0
-    return f"a private corpus ({ordinal})" if ordinal else "a private corpus"
-
-
-def _reference_graphs() -> list[tuple[str, int, int, int]]:
-    """``[(label, nodes, edges, files)]`` for the shipped reference corpora.
-
-    Live-measured from ``worked/<slug>/graph.json`` whenever that file is on
-    disk (this repo's own checkout); falls back to :data:`REFERENCE_GRAPHS`'
-    baked-in constants otherwise, row by row, so one missing corpus cannot
-    blank the rest.
-
-    F2: a row whose :data:`REFERENCE_GRAPHS` entry is not ``is_public`` never
-    has its real ``label`` (or the ``slug`` it was built from) reach this
-    return value — only its graph-shape numbers do, under a generic,
-    numbered "a private corpus" label. The guard lives here, not only in the
-    constant's own comment, so a future row added without reading that
-    comment still cannot leak a name through this function.
-    """
-    rows = []
-    for slug, label, nodes, edges, files, is_public in REFERENCE_GRAPHS:
-        live = _live_reference_stats(slug)
-        if live is not None:
-            nodes, edges, files = live
-        if not is_public:
-            label = _private_corpus_label(slug)
-        rows.append((label, nodes, edges, files))
-    return rows
-
-
-def _live_reference_scar_density(slug: str) -> tuple[int, int] | None:
-    """``(total_scar_touches, excavated_nodes)`` for ``worked/<slug>/graph.json``.
-
-    Mirrors exactly how :func:`build_biography` computes the same two
-    numbers for the repo under narration (``RepoStats.total_scar_touches`` /
-    ``.excavated_nodes``, both summed after :func:`dedupe_nodes_by_source`),
-    so a cross-corpus scar-density comparison divides two numbers measured
-    the same way rather than two differently-scoped ones.
-
-    Returns ``None`` when the file is unreadable, or when the corpus has
-    never actually been excavated (every node's ``scar_count`` is 0 and none
-    carries ``summary``/``why``/``churn_score`` either) — the ordinary case
-    for a ``worked/<slug>`` corpus with no local source tree to excavate. A
-    corpus that *was* excavated but genuinely has zero scars (F7:
-    ``worked/httpx`` — one non-fix commit) still returns a real
-    ``(0, excavated_nodes)`` rather than ``None``, since that zero is
-    measured, not missing.
-    """
-    try:
-        data = json.loads(_reference_graph_path(slug).read_text(encoding="utf-8"))
-        G = json_graph.node_link_graph(data, edges="links")
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    deduped = dedupe_nodes_by_source(G)
-    excavated = sum(
-        1
-        for _source, (_node_id, d) in deduped.items()
-        if d.get("summary") or d.get("why") or d.get("scars")
-        or d.get("churn_score") is not None
-    )
-    if not excavated:
-        return None
-    touches = sum(
-        (_as_int(d.get("scar_count")) or 0) for _source, (_node_id, d) in deduped.items()
-    )
-    return (touches, excavated)
-
-
-def _reference_scar_comparison(bio: Biography) -> str:
-    """A per-corpus scar-density line, once at least one shipped reference
-    corpus has real excavation data to show (F7).
-
-    Before F7 excavated ``worked/httpx`` and ``worked/mixed-corpus``, every
-    shipped corpus's ``scar_count`` was 0 because none had ever been
-    excavated, and :func:`_comparison_html`/``to_markdown``'s own caption
-    said so plainly rather than inventing a column. This adds exactly what
-    that caption said sprawl could not yet show: each excavated corpus's own
-    scar-touches-per-file, in the same unit :func:`_scar_distribution`
-    already uses for this repo (``total_scar_touches`` / ``excavated_nodes``,
-    after :func:`dedupe_nodes_by_source`), so the two numbers are directly
-    comparable. A corpus with no local source tree to excavate is silently
-    absent from the line rather than shown as a fabricated zero.
-
-    F2: same anonymization as :func:`_reference_graphs` for a non-public
-    entry — its real ``label``/``slug`` never reaches this line either.
-    """
-    parts: list[str] = []
-    for slug, label, *_rest, is_public in REFERENCE_GRAPHS:
-        live = _live_reference_scar_density(slug)
-        if live is None:
-            continue
-        if not is_public:
-            label = _private_corpus_label(slug)
-        touches, excavated = live
-        density = touches / max(1, excavated)
-        parts.append(f"{label} {density:.2f}/file ({touches:,} across {excavated:,} files)")
-    if not parts:
-        return ""
-    self_bit = ""
-    stats = bio.stats
-    if stats.total_scar_touches and stats.excavated_nodes:
-        self_density = stats.total_scar_touches / max(1, stats.excavated_nodes)
-        self_bit = f"{stats.name} {self_density:.2f}/file vs. "
-    return (
-        "Scar-touches-per-excavated-file, corpora that have actually been "
-        f"excavated: {self_bit}{'; '.join(parts)}."
-    )
-
-
-def _comparison_rows(
-    bio: Biography,
-) -> list[tuple[str, int, int, float, float, bool]]:
-    """``[(name, nodes, files, nodes-per-file, edges-per-node, is_this_repo)]``.
-
-    The node/file counts make each reference corpus' *scale* visible next to
-    this repo's own — previously the table showed only the two density
-    ratios, so an 11,167-node repository and a 22-node toy corpus read as
-    peers (A17).
-
-    A3 (26-08-22 regen2 audit): this used to sort every row by nodes/file
-    descending, which reads as a ranking — and once the private/synthetic
-    corpora that made that ranking arguable were removed (see
-    :data:`REFERENCE_GRAPHS`), what is left is two hand-built 3- and 6-file
-    synthetic benchmarks, against which *any* real repository's nodes/file
-    ratio will differ by construction (a small hand-built graph is denser
-    per file almost by definition, not because the real repo is "worse").
-    Sorting by that ratio reliably put the narrated repo dead last on a
-    metric that is mostly a file-count artifact, not a meaningful density
-    comparison — exactly the audit's complaint. Rows now render in
-    :data:`REFERENCE_GRAPHS`' own fixed order, with the narrated repo's row
-    always last, so nothing on this table implies a winner or a loser.
-    """
-    stats = bio.stats
-    files = stats.tracked_files or 0
-    if not stats.node_count or not files:
-        return []
-    rows = [
-        (label, nodes, fs, nodes / max(1, fs), edges / max(1, nodes), False)
-        for label, nodes, edges, fs in _reference_graphs()
-    ]
-    rows.append(
-        (
-            stats.name,
-            stats.node_count,
-            files,
-            stats.node_count / files,
-            stats.edge_count / max(1, stats.node_count),
-            True,
-        )
-    )
-    return rows
+#
+# A5 (docs/plan/26-09-07-audit-launch.md): "How this repo compares" used to
+# rank the narrated repo's graph shape against `worked/httpx` and
+# `worked/mixed-corpus` — two hand-built, 3- and 6-file synthetic corpora
+# checked into this repo for extraction testing, not real software. On a
+# real repository the size of fastapi, that table read as hedge-y
+# meta-commentary ("both corpora here are small, hand-built... this is
+# scale/shape context, not a ranking...") pitting a real project against toy
+# fixtures — reviewers flagged it as noise. The two real reference corpora
+# that made a comparison table defensible (`karpathy-repos`,
+# `rsl-siege-manager`) had already been removed a round earlier (A3, see git
+# history) for being someone else's private project, which is what left only
+# synthetic rows here in the first place. With nothing but synthetic rows
+# possible, the whole comparison table/section (`REFERENCE_GRAPHS`,
+# `_reference_graphs`, `_live_reference_stats`, `_private_corpus_label`,
+# `_live_reference_scar_density`, `_reference_scar_comparison`,
+# `_comparison_rows`, `_comparison_html`, and the "How this repo compares"
+# section in both renderers) is gone rather than shrunk to an awkward
+# one-sided table — nothing defensible was left to keep it for.
+#
+# `_scar_distribution` below survives: it compares the repo's own featured
+# file against its own median, using no reference corpus at all, so it is
+# real self-comparison rather than a synthetic-corpus ranking. It now reads
+# as a caption inside "The most scarred code in the repo" (both renderers),
+# next to :func:`_recurring_themes`'s synthesis paragraph (A4), instead of
+# anchoring a whole section of its own.
 
 
 def _scar_distribution(bio: Biography) -> str:
@@ -5325,53 +5233,6 @@ def _scar_distribution(bio: Biography) -> str:
             f"{top.scar_count / density:.0f}× the average"
         )
     return lead + "."
-
-
-def _comparison_html(bio: Biography) -> str:
-    rows = _comparison_rows(bio)
-    if not rows:
-        return ""
-    body = "".join(
-        ('<tr class="self">' if is_self else "<tr>")
-        + f"<td>{_esc(name, 80)}</td>"
-        + f'<td class="num">{nodes:,}</td>'
-        + f'<td class="num">{files:,}</td>'
-        + f'<td class="num">{per_file:.1f}</td>'
-        + f'<td class="num">{per_node:.2f}</td></tr>'
-        for name, nodes, files, per_file, per_node, is_self in rows
-    )
-    scar_line = _scar_distribution(bio)
-    ref_scar_line = _reference_scar_comparison(bio)
-    # F7: some corpora now have real excavation data (worked/httpx,
-    # worked/mixed-corpus) and some still do not (no local source tree to
-    # excavate) — the caption says whichever is true rather than a blanket
-    # "never excavated" once that stops being accurate for every corpus.
-    caption_tail = (
-        "Scar density for the corpora that have actually been excavated is "
-        "given below the table, in the same units as this repo's own; a "
-        "corpus with no local source tree to mine still has none to show."
-        if ref_scar_line
-        else
-        "Those corpora were never excavated, so there is no scar column to "
-        "compare against — the scar numbers below are this repo measured "
-        "against itself."
-    )
-    return (
-        '<table class="compare">'
-        "<caption>Graph shape against the reference corpora shipped with "
-        "sprawl — Nodes/Files show each corpus's actual scale, so a repository "
-        "is never read as a peer of a toy corpus a hundred times smaller. Both "
-        "corpora here are small, hand-built (synthetic benchmark) graphs "
-        "modelled on a real project's architecture, not the project itself — "
-        "this is scale/shape context, not a ranking, and the rows are not "
-        f"sorted by any column. {caption_tail}</caption>"
-        '<thead><tr><th>Repository</th><th class="num">Nodes</th>'
-        '<th class="num">Files</th><th class="num">Nodes / file</th>'
-        "<th class=\"num\">Edges / node</th></tr></thead>"
-        f"<tbody>{body}</tbody></table>"
-        + (f'<p class="caption">{_esc(scar_line, 400)}</p>' if scar_line else "")
-        + (f'<p class="caption">{_esc(ref_scar_line, 500)}</p>' if ref_scar_line else "")
-    )
 
 
 # --------------------------------------------------------------------------
@@ -6582,6 +6443,19 @@ def to_html(
                 f'<p class="sumline">{_esc(teaser)}</p></summary>{body}</details>'
             )
     scarred_html = "".join(scarred_cards)
+    # A5/A4: closing "step back" content, appended after the per-file cards
+    # rather than anchoring its own section (A5 removed "How this repo
+    # compares" — see that section's own AGENT NOTE for why). The density
+    # sentence is real self-comparison (this repo against its own median);
+    # the synthesis paragraph is the one-time recurring-themes pass across
+    # every scarred file's stories (A4) — both are computed once, not per
+    # card, and both are silent (return "") when there is nothing real to say.
+    if scarred_html:
+        scar_density_line = _scar_distribution(bio)
+        if scar_density_line:
+            scarred_html += f'<p class="caption">{_esc(scar_density_line, 400)}</p>'
+        if bio.recurring_themes:
+            scarred_html += f'<p class="synth">{_esc(bio.recurring_themes, 600)}</p>'
 
     # 3. Graveyard, grouped by kind — four kinds interleaved in one flat list
     # made the single most useful sorting signal invisible.
@@ -6855,22 +6729,8 @@ def to_html(
         _section(sid, eyebrow, heading, note, body, gap, count_label=count)
         for sid, eyebrow, heading, note, body, gap, count in section_specs
     )
-    comparison = _comparison_html(bio)
-    if comparison:
-        sections += _section(
-            "context",
-            "Benchmarks",
-            "How this repo compares",
-            "sprawl ships four reference graphs. This is where the numbers above sit "
-            "against them — and, for the scar numbers those corpora cannot supply, "
-            "against this repository's own distribution.",
-            comparison,
-            "There is not enough graph structure here to compare.",
-        )
 
     toc = [(spec[0], spec[2], spec[6]) for spec in section_specs]
-    if comparison:
-        toc.append(("context", "How this repo compares", ""))
     command = f"sprawl biography {stats.name}"
     rail = _rail_html(bio, toc, command)
 
@@ -7363,6 +7223,17 @@ def to_markdown(bio: Biography) -> str:
                 add("")
             _stories_md(node.stories, repo_url, add, reachable)
             add("")
+        # A5/A4: same closing "step back" content as to_html — real
+        # self-comparison (this repo against its own median, no reference
+        # corpus) plus the one-time recurring-themes synthesis pass. Both are
+        # silent (return "") when there is nothing real to say.
+        scar_density_line = _scar_distribution(bio)
+        if scar_density_line:
+            add(f"*{_md_esc(scar_density_line, 400)}*")
+            add("")
+        if bio.recurring_themes:
+            add(f"**{_md_esc(bio.recurring_themes, 600)}**")
+            add("")
     else:
         gap(
             "scarred",
@@ -7548,46 +7419,6 @@ def to_markdown(bio: Biography) -> str:
             "There is no commit history to divide into eras. The biography is built "
             "from git; point it at a checkout with commits.",
         )
-
-    rows = _comparison_rows(bio)
-    if rows:
-        add("## 6. How this repo compares")
-        add("")
-        ref_scar_line = _reference_scar_comparison(bio)
-        # F7: the caption reflects which corpora actually have excavation
-        # data now, rather than a blanket claim that none of them do.
-        compare_tail = (
-            "Scar density for the corpora that have actually been excavated is "
-            "given below the table, in the same units as this repository's own; "
-            "a corpus with no local source tree to mine still has none to show."
-            if ref_scar_line
-            else
-            "Those corpora were never excavated, so there is no scar column to "
-            "compare against — the scar line below is this repository measured "
-            "against itself."
-        )
-        add(
-            "sprawl ships reference graphs for shape comparison. Nodes/Files show "
-            "each corpus's actual scale, so a repository is never read as a peer "
-            "of a toy corpus a hundred times smaller. Both corpora below are "
-            "small, hand-built (synthetic benchmark) graphs modelled on a real "
-            "project's architecture, not the project itself — this is scale/shape "
-            f"context, not a ranking, and the rows are not sorted by any column. {compare_tail}"
-        )
-        add("")
-        add("| Repository | Nodes | Files | Nodes / file | Edges / node |")
-        add("| --- | ---: | ---: | ---: | ---: |")
-        for name, nodes, files, per_file, per_node, is_self in rows:
-            label = f"**{_md_esc(name, 80)}**" if is_self else _md_esc(name, 80)
-            add(f"| {label} | {nodes:,} | {files:,} | {per_file:.1f} | {per_node:.2f} |")
-        add("")
-        scar_line = _scar_distribution(bio)
-        if scar_line:
-            add(f"*{_md_esc(scar_line, 400)}*")
-            add("")
-        if ref_scar_line:
-            add(f"*{_md_esc(ref_scar_line, 500)}*")
-            add("")
 
     add("---")
     add("")

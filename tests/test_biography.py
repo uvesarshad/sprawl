@@ -1326,11 +1326,18 @@ def test_build_biography_dedupes_cross_section_narrative_end_to_end(tmp_path: Pa
     # oldest, scarred, load-bearing), so that is the appearance every later
     # section's cross-reference points back to.
     assert bio.oldest and bio.oldest[0].source_file == "a.py"
-    assert bio.load_bearing.why.startswith(
+    # A10: "the most scarred" is the first later section to duplicate the
+    # oldest-code blurb, so it — not load-bearing — carries the one full
+    # "See <section> above" pointer; load-bearing's own duplicate of the
+    # exact same section collapses to the shortened repeat form instead of
+    # restating the same sentence a third time.
+    assert bio.scarred[0].why.startswith(
         "See the oldest surviving code section above — "
     ), "duplicated an earlier card's own why text instead of pointing back to it"
+    assert bio.load_bearing.why.startswith(f"{bio_mod._XREF_REPEAT_PREFIX} — ")
     # A8: the pointer now carries a real excerpt of what was already said,
     # not a bare content-free stub.
+    assert bio.oldest[0].why[:20] in bio.scarred[0].why
     assert bio.oldest[0].why[:20] in bio.load_bearing.why
     assert bio.load_bearing.stories == [], "duplicated the most-scarred card's own citation"
     # The page still cross-references the sections (note_appearance) — and,
@@ -3757,95 +3764,84 @@ def test_same_commit_siblings_collapse_into_one_entry():
 
 
 # --------------------------------------------------------------------------
-# The comparison table: scale and synthetic-corpus labelling (A17)
+# "How this repo compares" removal, and the self-comparison sentence that
+# survives it (A5, docs/plan/26-09-07-audit-launch.md)
 # --------------------------------------------------------------------------
 
 
-def test_comparison_table_shows_scale_and_labels_synthetic_corpora():
-    """A17: the table used to show only two density ratios, so an
-    11,167-node real repository and a 22-node toy corpus read as peers with
-    nothing to signal the difference, and the `httpx (benchmark)` row read
-    as if it were the real httpx library — it is a synthetic 6-file model of
-    it, per `worked/httpx/README.md`.
+def test_comparison_infrastructure_is_gone():
+    """A5: the whole synthetic-corpus comparison table/section is removed,
+    not shrunk — REFERENCE_GRAPHS had only two synthetic (httpx,
+    mixed-corpus) rows left after an earlier audit round removed the two
+    real reference corpora, so nothing defensible remained to keep a
+    "how this repo compares" section for.
     """
-    stats = RepoStats(name="my-repo", node_count=500, edge_count=900, tracked_files=50)
-    bio = Biography(stats=stats)
-    rows = bio_mod._comparison_rows(bio)
-    assert rows, "the fixture repo must produce comparable rows"
-    # Every row now carries its own scale, not just the two density ratios.
-    for _name, nodes, files, _per_file, _per_node, _is_self in rows:
-        assert nodes > 0 and files > 0
-    names = [r[0] for r in rows]
-    # No row claims to be the real httpx library any more.
-    assert not any(name == "httpx (benchmark)" for name in names)
-    assert any("httpx" in name and "synthetic" in name for name in names)
-
-    html = bio_mod._comparison_html(bio)
-    assert '<th class="num">Nodes</th>' in html
-    assert '<th class="num">Files</th>' in html
-    assert "synthetic benchmark" in html
-    assert "httpx (benchmark)</td>" not in html  # the old, unqualified label
-
-    md = to_markdown(bio)
-    assert "| Repository | Nodes | Files | Nodes / file | Edges / node |" in md
-    assert "synthetic benchmark" in md
-    assert "httpx (benchmark) |" not in md
+    for name in (
+        "REFERENCE_GRAPHS",
+        "_reference_graphs",
+        "_reference_graph_path",
+        "_live_reference_stats",
+        "_private_corpus_label",
+        "_live_reference_scar_density",
+        "_reference_scar_comparison",
+        "_comparison_rows",
+        "_comparison_html",
+    ):
+        assert not hasattr(bio_mod, name), f"{name} should have been removed with A5"
 
 
-def test_comparison_table_is_computed_live_from_the_worked_corpora():
-    """The reference-corpus numbers must be read from the actual `worked/`
-    graph.json files at render time rather than staying pinned to whatever
-    constants were true when this module was last edited (A17) — otherwise
-    the table silently goes stale the next time those corpora change.
+def test_no_biography_render_mentions_how_this_repo_compares():
+    """A5: neither renderer emits the old section heading, its synthetic-
+    benchmark hedge copy, or a `table.compare` at all, on a repo big enough
+    to have exercised every other section.
     """
-    repo_root = Path(__file__).resolve().parents[1]
-    for slug, _label, _nodes, _edges, _files, _is_public in bio_mod.REFERENCE_GRAPHS:
-        graph_path = repo_root / "worked" / slug / "graph.json"
-        if not graph_path.exists():
-            pytest.skip(f"worked/{slug}/graph.json not present in this checkout")
-        data = json.loads(graph_path.read_text())
-        real_nodes = len(data["nodes"])
-        real_edges = len(data["links"])
-        real_files = len(
-            {n["source_file"] for n in data["nodes"] if n.get("source_file")}
-        )
-        assert bio_mod._live_reference_stats(slug) == (real_nodes, real_edges, real_files)
-
-    # A slug with nothing on disk (an installed package has no `worked/` at
-    # all — it is excluded from the built distribution) falls back cleanly
-    # instead of raising or silently dropping the row.
-    assert bio_mod._live_reference_stats("does-not-exist") is None
-
-
-def test_a_non_public_reference_graph_entry_never_leaks_its_name(monkeypatch):
-    """F2 (26-08-22 regen2 audit suggested enhancement): A3 removed the two
-    private/someone-else's-project corpora that used to be named here by
-    hand, after a published biography had already printed their names. This
-    is the systemic guard against that recurring: a `REFERENCE_GRAPHS` entry
-    now has to say `is_public=True` explicitly, and a `False` one's real
-    label/slug must never reach a rendered row — checked here against a
-    synthetic private entry, not against a real repo, since every entry
-    actually shipped today is public.
-    """
-    monkeypatch.setattr(
-        bio_mod, "REFERENCE_GRAPHS",
-        (
-            ("does-not-exist-public", "totally-public-corpus", 10, 20, 3, True),
-            ("does-not-exist-private", "rsl-siege-manager", 40, 80, 12, False),
-        ),
+    stats = RepoStats(
+        name="fastapi-like", node_count=5000, edge_count=9000, tracked_files=400,
+        commit_count=2000, author_count=50, excavated_nodes=400,
+        total_scar_touches=200, nodes_with_scars=80,
     )
-    rows = bio_mod._reference_graphs()
-    labels = [label for label, *_rest in rows]
-    assert "totally-public-corpus" in labels
-    assert not any("rsl-siege-manager" in label for label in labels)
-    assert any("private corpus" in label for label in labels)
-    # Wired into the real rendered table too.
-    stats = RepoStats(name="my-repo", node_count=500, edge_count=900, tracked_files=50)
-    html = bio_mod._comparison_html(Biography(stats=stats))
-    md = to_markdown(Biography(stats=stats))
+    scarred = [
+        ScarredNode(
+            node_id=f"n{i}", label=f"f{i}.py", source_file=f"f{i}.py",
+            scar_count=5, churn_score=0.5,
+            stories=[ScarStory(desc="a regression", citation=Citation(sha="a" * 40))],
+        )
+        for i in range(3)
+    ]
+    bio = Biography(stats=stats, scarred=scarred)
+    html = to_html(bio)
+    md = to_markdown(bio)
     for text in (html, md):
-        assert "rsl-siege-manager" not in text
-        assert "private corpus" in text
+        assert "How this repo compares" not in text
+        assert "synthetic benchmark" not in text
+        assert "reference graph" not in text.lower()
+    assert 'table class="compare"' not in html
+
+
+def test_scar_density_self_comparison_survives_inside_the_scarred_section():
+    """A5: `_scar_distribution`'s sentence is real self-comparison (this
+    repo's featured file against its own median) with no reference corpus
+    involved, so it is kept — relocated into "the most scarred" section
+    rather than anchoring the removed comparison table.
+    """
+    stats = RepoStats(
+        name="x", node_count=10, edge_count=10, tracked_files=5,
+        excavated_nodes=5, total_scar_touches=20, nodes_with_scars=1,
+    )
+    scarred = [
+        ScarredNode(
+            node_id="n", label="hot.py", source_file="hot.py",
+            scar_count=15, churn_score=0.9,
+            stories=[ScarStory(desc="a regression", citation=Citation(sha="a" * 40))],
+        )
+    ]
+    bio = Biography(stats=stats, scarred=scarred)
+    line = bio_mod._scar_distribution(bio)
+    assert "per file on average" in line
+    html = to_html(bio)
+    md = to_markdown(bio)
+    assert line in html
+    assert line in md
 
 
 # --------------------------------------------------------------------------
@@ -4351,3 +4347,230 @@ def test_publish_readiness_smoke_commit_subject_backtick_becomes_code(
     assert "<code>engine</code>" in html
     assert "\\`engine\\`" not in md, "a backslash-escaped backtick pair is also wrong"
     assert "`engine`" in md
+
+
+# --------------------------------------------------------------------------
+# A4: the one-time "recurring themes" synthesis paragraph
+# (docs/plan/26-09-07-audit-launch.md)
+# --------------------------------------------------------------------------
+
+
+def test_recurring_themes_empty_with_fewer_than_two_scarred_files():
+    """A single scarred file cannot show a *recurring* pattern by definition."""
+    bio = Biography(
+        stats=RepoStats(name="x"),
+        scarred=[
+            ScarredNode(
+                node_id="n", label="a.py", source_file="a.py",
+                scar_count=3, churn_score=0.5,
+                stories=[ScarStory(
+                    desc="crashed on an empty list from the queue",
+                    citation=Citation(sha="a" * 40),
+                )],
+            )
+        ],
+    )
+    assert bio_mod._recurring_themes(bio) == ""
+
+
+def test_recurring_themes_empty_when_no_scars_share_a_keyword_pattern():
+    """Citation discipline: no shared keyword pattern across the scarred
+    files' own descriptions means no theme is invented."""
+    scarred = [
+        ScarredNode(
+            node_id="n1", label="a.py", source_file="a.py",
+            scar_count=3, churn_score=0.5,
+            stories=[ScarStory(
+                desc="fixed a typo in a log message", citation=Citation(sha="a" * 40),
+            )],
+        ),
+        ScarredNode(
+            node_id="n2", label="b.py", source_file="b.py",
+            scar_count=2, churn_score=0.4,
+            stories=[ScarStory(
+                desc="renamed a variable for clarity", citation=Citation(sha="b" * 40),
+            )],
+        ),
+    ]
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred)
+    assert bio_mod._recurring_themes(bio) == ""
+
+
+def test_recurring_themes_names_a_pattern_backed_by_real_scars():
+    """Two files whose own scar descriptions both name a boundary-condition
+    bug recur; a third, unrelated file must not be swept in."""
+    scarred = [
+        ScarredNode(
+            node_id="n1", label="a.py", source_file="a.py",
+            scar_count=3, churn_score=0.5,
+            stories=[ScarStory(
+                desc="crashed on an empty list from the queue",
+                citation=Citation(sha="a" * 40),
+            )],
+        ),
+        ScarredNode(
+            node_id="n2", label="b.py", source_file="b.py",
+            scar_count=2, churn_score=0.4,
+            stories=[ScarStory(
+                desc="an off-by-one error dropped the last row",
+                citation=Citation(sha="b" * 40),
+            )],
+        ),
+        ScarredNode(
+            node_id="n3", label="c.py", source_file="c.py",
+            scar_count=1, churn_score=0.2,
+            stories=[ScarStory(
+                desc="a completely unrelated typo fix", citation=Citation(sha="c" * 40),
+            )],
+        ),
+    ]
+    bio = Biography(stats=RepoStats(name="x"), scarred=scarred)
+    theme = bio_mod._recurring_themes(bio)
+    assert theme, "two files sharing a real keyword pattern must synthesize a theme"
+    assert "a.py" in theme and "b.py" in theme
+    assert "c.py" not in theme, "a file whose own scar text never matched must not be cited"
+    assert "boundary condition" in theme
+
+
+def test_recurring_themes_rendered_inside_the_scarred_section_both_formats():
+    scarred = [
+        ScarredNode(
+            node_id="n1", label="a.py", source_file="a.py",
+            scar_count=3, churn_score=0.5,
+            stories=[ScarStory(
+                desc="crashed on an empty list from the queue",
+                citation=Citation(sha="a" * 40),
+            )],
+        ),
+        ScarredNode(
+            node_id="n2", label="b.py", source_file="b.py",
+            scar_count=2, churn_score=0.4,
+            stories=[ScarStory(
+                desc="an off-by-one error dropped the last row",
+                citation=Citation(sha="b" * 40),
+            )],
+        ),
+    ]
+    bio = Biography(stats=RepoStats(name="x", node_count=5, edge_count=5), scarred=scarred)
+    bio.recurring_themes = bio_mod._recurring_themes(bio)
+    assert bio.recurring_themes
+    html = to_html(bio)
+    md = to_markdown(bio)
+    assert bio.recurring_themes in html
+    assert 'class="synth"' in html
+    assert bio.recurring_themes in md
+
+
+def test_build_biography_wires_up_recurring_themes_end_to_end(tmp_path: Path):
+    """The wiring in build_biography, not just the helper in isolation."""
+    root = tmp_path / "demo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "a.py").write_text("value = 0\n", encoding="utf-8")
+    (root / "b.py").write_text("other = 0\n", encoding="utf-8")
+    _git(root, "add", "-A", date="2024-01-01T00:00:00+00:00")
+    _git(root, "commit", "-q", "-m", "feat: initial", date="2024-01-01T00:00:00+00:00")
+    sha = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    G = nx.Graph()
+    G.add_node(
+        "a", label="a.py", source_file="a.py", source_location="L1", community=0,
+        churn_score=0.9, scar_count=1,
+        scars=[{
+            "desc": "crashed on an empty list from the queue",
+            "commit": sha, "date": "2024-01-01T00:00:00+00:00",
+        }],
+    )
+    G.add_node(
+        "b", label="b.py", source_file="b.py", source_location="L1", community=0,
+        churn_score=0.8, scar_count=1,
+        scars=[{
+            "desc": "an off-by-one error dropped the last row",
+            "commit": sha, "date": "2024-01-01T00:00:00+00:00",
+        }],
+    )
+    bio = build_biography(G, {0: ["a", "b"]}, root, llm=False, verbose=False)
+    assert bio.recurring_themes
+    assert "a.py" in bio.recurring_themes and "b.py" in bio.recurring_themes
+
+
+# --------------------------------------------------------------------------
+# A10: repeated "See <section> above" cross-references collapse to one per
+# section (docs/plan/26-09-07-audit-launch.md)
+# --------------------------------------------------------------------------
+
+
+def test_repeated_cross_reference_to_the_same_section_appears_once():
+    """Three different files each duplicating their own oldest-section blurb
+    in the scarred section all point at the same target section — the audit
+    found ~6 mechanical repeats of this exact shape per biography. Only the
+    first should state "See <section> above" in full."""
+    oldest = [
+        OldestEntry(
+            source_file=f"f{i}.py", label=f"f{i}.py", first_sha="a" * 40,
+            first_date="2024-01-01T00:00:00+00:00", first_subject="feat: x",
+            age_days=500.0, commits_since=1,
+            why=f"f{i}.py exists for its own reason {i}.",
+        )
+        for i in range(3)
+    ]
+    scarred = [
+        ScarredNode(
+            node_id=f"n{i}", label=f"f{i}.py", source_file=f"f{i}.py",
+            scar_count=1, churn_score=0.1,
+            why=f"f{i}.py exists for its own reason {i}.",
+        )
+        for i in range(3)
+    ]
+    bio = Biography(stats=RepoStats(name="x"), oldest=oldest, scarred=scarred)
+    bio_mod._dedupe_cross_section_narrative(bio)
+    whys = [n.why for n in bio.scarred]
+    full_pointer = "See the oldest surviving code section above"
+    assert whys[0].startswith(full_pointer)
+    assert sum(w.startswith(full_pointer) for w in whys) == 1, (
+        "the mechanical repeat must collapse to one full pointer per section"
+    )
+    for later in whys[1:]:
+        assert later.startswith(bio_mod._XREF_REPEAT_PREFIX)
+        assert full_pointer not in later
+        # The useful part — the excerpt — must survive the shortening.
+        assert "exists for its own reason" in later
+
+
+def test_cross_reference_to_a_different_section_still_states_it_in_full():
+    """Two different files whose duplicates point at two different target
+    sections — "a.py" back at oldest, "b.py" back at the most-scarred
+    section — are not the same mechanical repeat; both keep their own full
+    pointer, since collapsing is scoped per target section, not global."""
+    oldest = [
+        OldestEntry(
+            source_file="a.py", label="a.py", first_sha="a" * 40,
+            first_date="2024-01-01T00:00:00+00:00", first_subject="feat: a",
+            age_days=500.0, commits_since=1, why="a.py's own reason.",
+        )
+    ]
+    scarred = [
+        ScarredNode(
+            node_id="n1", label="a.py", source_file="a.py",
+            scar_count=1, churn_score=0.1, why="a.py's own reason.",
+        ),
+        ScarredNode(
+            node_id="n2", label="b.py", source_file="b.py",
+            scar_count=1, churn_score=0.1, why="b.py's own reason.",
+        ),
+    ]
+    load_bearing = LoadBearing(
+        node_id="n2", label="b.py", source_file="b.py",
+        score=1.0, churn_score=0.1, centrality=0.5, degree=5,
+        why="b.py's own reason.",
+    )
+    bio = Biography(
+        stats=RepoStats(name="x"), oldest=oldest, scarred=scarred, load_bearing=load_bearing,
+    )
+    bio_mod._dedupe_cross_section_narrative(bio)
+    assert bio.scarred[0].why.startswith("See the oldest surviving code section above")
+    assert bio.scarred[1].why == "b.py's own reason.", "b.py's first real showing is untouched"
+    assert bio.load_bearing.why.startswith("See the most scarred code section above")
