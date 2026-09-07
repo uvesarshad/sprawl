@@ -5329,6 +5329,80 @@ def _fallback_remote_banner(fallback_remote_name: str) -> str:
     )
 
 
+def _doc_set_note_html(index_link: bool, module_docs_link: bool) -> str:
+    """A2 (docs/plan/26-09-07-audit-launch.md): point back at this
+    biography's siblings in sprawl-out/ — the front door index and the
+    module docs.
+
+    The audit's specific finding was that this page never mentioned either
+    one (3 incidental hits, no cross-link), so a reader landing here had no
+    way to discover they existed. Both files sit alongside ``BIOGRAPHY.html``
+    in ``sprawl-out/`` by convention —
+    :func:`sprawl.exporters.index_html.write_index_html`'s default output and
+    :func:`sprawl.wiki.to_module_docs`'s default ``--dir`` — see
+    docs/modules/export.md.
+
+    Same discipline as :func:`_hero_map_html`'s ``graph.html`` CTA: this
+    function is pure (no filesystem access) and cannot verify either sibling
+    exists, so it never guesses — ``index_link``/``module_docs_link`` are
+    booleans the caller (:func:`write_biography`, which does touch the
+    filesystem) resolves by checking for real files next to the output path.
+    Neither hyperlink promise ships unless the file behind it is confirmed
+    on disk; both false renders nothing at all. The hrefs themselves are
+    fixed relative paths, not attacker-influenced data (unlike
+    ``bio.repo_url``/``og_image``), so no further escaping is needed beyond
+    the literal markup below.
+    """
+    if not index_link and not module_docs_link:
+        return ""
+    lead = '<p class="caption docset-note">This biography is one part of a larger generated doc set'
+    if index_link and module_docs_link:
+        body = (
+            ' — see <a href="index.html">the sprawl-out front door</a> for '
+            "every artifact <code>sprawl-out/</code> holds, and "
+            '<a href="module-docs/index.md">the module-by-module docs</a> '
+            "for what this code does today (this page covers its history)."
+        )
+    elif index_link:
+        body = (
+            ' — see <a href="index.html">the sprawl-out front door</a> for '
+            "every artifact <code>sprawl-out/</code> holds."
+        )
+    else:
+        body = (
+            ' — see <a href="module-docs/index.md">the module-by-module '
+            "docs</a> for what this code does today (this page covers its "
+            "history)."
+        )
+    return lead + body + "</p>"
+
+
+def _doc_set_note_md(index_link: bool, module_docs_link: bool) -> str:
+    """Markdown twin of :func:`_doc_set_note_html`. Returns ``""`` (render
+    nothing) when neither sibling was confirmed on disk."""
+    if not index_link and not module_docs_link:
+        return ""
+    lead = "This biography is one part of a larger generated doc set"
+    if index_link and module_docs_link:
+        body = (
+            " — see [the sprawl-out front door](index.html) for every "
+            "artifact `sprawl-out/` holds, and [the module-by-module docs]"
+            "(module-docs/index.md) for what this code does today (this "
+            "page covers its history)."
+        )
+    elif index_link:
+        body = (
+            " — see [the sprawl-out front door](index.html) for every "
+            "artifact `sprawl-out/` holds."
+        )
+    else:
+        body = (
+            " — see [the module-by-module docs](module-docs/index.md) for "
+            "what this code does today (this page covers its history)."
+        )
+    return lead + body
+
+
 def _scar_sentence(stats: RepoStats) -> str:
     """One definition of "scar commit" vs "narrated incident", stated once.
 
@@ -6132,7 +6206,13 @@ _SCRIPT = """<script>
 
 
 def to_html(
-    bio: Biography, *, theme: str = "auto", interactive_map: str = "", og_image: str = ""
+    bio: Biography,
+    *,
+    theme: str = "auto",
+    interactive_map: str = "",
+    og_image: str = "",
+    index_link: bool = False,
+    module_docs_link: bool = False,
 ) -> str:
     """Render the biography as one self-contained HTML document.
 
@@ -6161,6 +6241,12 @@ def to_html(
     (``security.validate_display_url``) before it ever reaches here; this
     function still escapes it through :func:`_esc` like every other sink,
     trusting neither layer alone.
+
+    ``index_link``/``module_docs_link`` (A2) gate the doc-set note pointing at
+    sibling ``sprawl-out/`` artifacts — see :func:`_doc_set_note_html`. Both
+    default to ``False`` (render nothing) since this function has no
+    filesystem access of its own to confirm either sibling exists;
+    :func:`write_biography` resolves them from real files on disk.
     """
     stats = bio.stats
     title = f"{stats.name} — a biography"
@@ -6255,6 +6341,10 @@ def to_html(
             if fallback_banner
             else ""
         )
+        # A2 (audit-launch): this page never mentioned its sibling doc-set
+        # artifacts — see _doc_set_note_html's own docstring for why this one
+        # is unconditional where the graph.html CTA below is gated.
+        + _doc_set_note_html(index_link, module_docs_link)
         # The orientation sentence comes *before* the scar-count sub-line on
         # purpose: it is what tells the reader "sprawl" names the tool and
         # {name} names what got read, and it has to land before the next
@@ -6997,7 +7087,9 @@ def _stories_md(
     add("</details>")
 
 
-def to_markdown(bio: Biography) -> str:
+def to_markdown(
+    bio: Biography, *, index_link: bool = False, module_docs_link: bool = False
+) -> str:
     """The same document as CommonMark — same sections, same order, same data.
 
     Kept a pure function of :class:`Biography` alongside :func:`to_html` so the
@@ -7009,6 +7101,10 @@ def to_markdown(bio: Biography) -> str:
     raw ``<details>`` blocks (which GitHub renders) for the long story tails,
     and the mini-map, which becomes a region table with unicode bars rather
     than a pointer at the other format.
+
+    ``index_link``/``module_docs_link``: see :func:`to_html`'s matching
+    parameters — the same caller-resolved, filesystem-checked gate on the
+    doc-set note (:func:`_doc_set_note_md`).
     """
     stats = bio.stats
     repo_url = bio.repo_url
@@ -7049,6 +7145,12 @@ def to_markdown(bio: Biography) -> str:
     fallback_banner = _fallback_remote_banner(bio.fallback_remote_name)
     if fallback_banner:
         add(f"*{_md_esc(fallback_banner, 400)}*")
+        add("")
+    # A2 (audit-launch): markdown twin of the HTML hero's own note, gated the
+    # same way — see _doc_set_note_html's docstring.
+    doc_set_note = _doc_set_note_md(index_link, module_docs_link)
+    if doc_set_note:
+        add(f"*{doc_set_note}*")
         add("")
     add(_md_esc(_orientation(stats.name), 800))
     add("")
@@ -7466,8 +7568,17 @@ def write_biography(
         verbose=verbose,
         repo_url=repo_url,
     )
+    out = Path(output_path)
+    # A2: to_html/to_markdown are pure and cannot check the filesystem
+    # themselves (same discipline _hero_map_html's graph.html link follows —
+    # see _doc_set_note_html's docstring) — this function already touches
+    # disk (it writes *out* below), so it is the natural place to resolve
+    # whether the two sibling doc-set artifacts are real files sitting next
+    # to where this biography is about to be written.
+    index_link = (out.parent / "index.html").is_file()
+    module_docs_link = (out.parent / "module-docs" / "index.md").is_file()
     if markdown:
-        text = to_markdown(bio)
+        text = to_markdown(bio, index_link=index_link, module_docs_link=module_docs_link)
     else:
         payload = (
             build_interactive_map(
@@ -7481,8 +7592,14 @@ def write_biography(
             if interactive_map
             else ""
         )
-        text = to_html(bio, theme=theme, interactive_map=payload, og_image=og_image)
-    out = Path(output_path)
+        text = to_html(
+            bio,
+            theme=theme,
+            interactive_map=payload,
+            og_image=og_image,
+            index_link=index_link,
+            module_docs_link=module_docs_link,
+        )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     return out

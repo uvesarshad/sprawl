@@ -5061,6 +5061,20 @@ def dispatch_command(cmd: str) -> None:
 
         from sprawl.exporters.biography import write_biography
 
+        # A2: write_biography only links back to index.html/module-docs when
+        # it finds them already on disk next to `out_path` (see its own
+        # docstring — to_html/to_markdown are pure and cannot check
+        # themselves). Refresh the front door *before* rendering so a
+        # first-ever `sprawl biography` run can still link to it, not just a
+        # second one; best-effort, since a stale/missing front door must
+        # never block the biography itself from being written.
+        try:
+            from sprawl.exporters.index_html import write_index_html as _write_index_html
+
+            _write_index_html(out_path.parent)
+        except Exception:
+            pass
+
         written = write_biography(
             bio_G,
             bio_communities,
@@ -5080,6 +5094,62 @@ def dispatch_command(cmd: str) -> None:
         print(f"Biography written: {written}")
         if not md:
             print("  open it in any browser - it is fully self-contained")
+
+        # A2 (docs/plan/26-09-07-audit-launch.md): biography is the natural
+        # "end of a workflow" moment to refresh the front door — it is the
+        # flagship human-readable artifact and usually the last thing
+        # generated in a session. Best-effort and silent on failure: a front
+        # door refresh must never turn a successful `sprawl biography` run
+        # into a failure.
+        try:
+            from sprawl.exporters.index_html import write_index_html as _write_index_html
+
+            _index_written = _write_index_html(written.parent)
+            print(f"Front door updated: {_index_written}")
+        except Exception:
+            pass
+
+    elif cmd == "index":
+        # sprawl index [path] [--dir PATH]
+        #
+        # A2 (docs/plan/26-09-07-audit-launch.md): sprawl-out/ can hold a
+        # biography, a WebGL map, module-docs, a wiki, and a callflow export
+        # with nothing linking them together. This scans whichever of those
+        # actually exist on disk right now and writes one front-door page,
+        # sprawl-out/index.html, plus the local usage-counter summary.
+        _idx_args = sys.argv[2:]
+        _idx_source = "."
+        _idx_dir_override: str | None = None
+        i = 0
+        while i < len(_idx_args):
+            a = _idx_args[i]
+            if a == "--dir" and i + 1 < len(_idx_args):
+                _idx_dir_override = _idx_args[i + 1]; i += 2
+            elif a.startswith("--dir="):
+                _idx_dir_override = a.split("=", 1)[1]; i += 1
+            # -h/--help is caught by __main__._run_cli's universal help guard
+            # before dispatch_command ever runs (index is not in
+            # _FREE_TEXT_CMDS) — no per-subcommand handler needed here.
+            elif not a.startswith("-"):
+                _idx_source = a; i += 1
+            else:
+                i += 1
+
+        if _idx_dir_override is not None:
+            _idx_out_dir = Path(_idx_dir_override).expanduser()
+        else:
+            _idx_out_dir = Path(_idx_source).expanduser().resolve() / _SPRAWL_OUT
+
+        from sprawl.exporters.index_html import discover_artifacts as _discover_artifacts
+        from sprawl.exporters.index_html import write_index_html as _write_index_html
+
+        _idx_written = _write_index_html(_idx_out_dir)
+        _idx_found = [a for a in _discover_artifacts(_idx_out_dir) if a.found]
+        print(f"Front door written: {_idx_written}")
+        print(f"  {len(_idx_found)} artifact(s) found: " + (
+            ", ".join(a.title for a in _idx_found) if _idx_found else "none yet"
+        ))
+        print("  open it in any browser - it is fully self-contained")
 
     elif cmd == "cache-check":
         # sprawl cache-check <files_from> [--root <dir>] [--mode <m> | --deep]

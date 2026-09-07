@@ -1,6 +1,6 @@
 # Biography
 
-> Scope: sprawl biography — the long-form, repo-history narrative exporter. Rendering context: N/A Project tier: 3 Last updated: 2026-08-22
+> Scope: sprawl biography — the long-form, repo-history narrative exporter. Rendering context: N/A Project tier: 3 Last updated: 2026-09-07
 
 ## Overview
 
@@ -108,6 +108,8 @@ AGENT NOTE (A14): `rank_oldest` used to hand `OldestEntry.summary`/`.why` straig
 
 AGENT NOTE (26-09-07 audit-launch A4): both prior biographies listed scars per file on an identical template and never stepped back to say "these keep happening because X" — reviewers called it the single cheapest readability win. `_recurring_themes(bio)` runs once per document (never per file), after both scar-dedupe passes finish (`build_biography`, right after `_dedupe_cross_section_narrative`), and is stored on `Biography.recurring_themes`. It is deterministic, not an LLM call: `_SCAR_THEME_PATTERNS`, a fixed regex lexicon (boundary conditions, races/concurrency, input validation, type/serialization, auth/permissions, resource leaks, dependency upgrades — same spirit as `_ABANDONED_RE`/`_PROMO_CLAIM_RE` elsewhere in this module), is matched against every `ScarStory.desc` already sitting on `bio.scarred`. A theme is only named when at least `_THEME_MIN_FILES` (2) *distinct* files' own scars matched it — citation discipline, matching docs/overview.md's "Citation discipline on LLM output": the paragraph can never assert a pattern the cited files' own text does not show, and returns `""` (rendering nothing) when nothing real recurs. The rendered sentence names the actual files that matched, capped at 4 with a "+N more" tail. Renders as a `p.synth` paragraph at the end of "the most scarred" section, both formats, alongside `_scar_distribution`'s self-comparison sentence (see "Comparing against reference corpora (removed, A5)" above).
 
+AGENT NOTE (26-09-07 audit-launch A2): the audit's specific complaint was that this page never mentioned sprawl-out/'s other artifacts (the front door index, module-docs) — 3 incidental hits, no cross-link. `_doc_set_note_html`/`_doc_set_note_md` render a short "part of a larger generated doc set" note near the top of the hero (after the rename/fallback banners, before `_orientation`), with real hrefs to `index.html` and `module-docs/index.md`. Same discipline as the `graph.html` CTA two notes above: `to_html`/`to_markdown` are pure and have no filesystem access, so they take `index_link`/`module_docs_link` booleans (both default `False`, rendering nothing) rather than guessing either sibling exists. `write_biography` — which already touches disk to write its own output — resolves both by checking for real files (`index.html`, `module-docs/index.md`) next to `output_path` and threads the result through. sprawl/cli.py's `biography` command calls `sprawl.exporters.index_html.write_index_html` once *before* `write_biography` (so a first-ever render can already confirm and link to an index.html that now exists) and once *after* (so the front door in turn picks up the biography just written) — both calls best-effort/silent-on-failure, since a front-door refresh must never block or fail the biography itself. See docs/modules/export.md's "The front door (sprawl index)".
+
 ## Eras
 
 split_eras(commits) cuts the commit stream at its own biggest lulls (`_split_by_lulls`, factored out so the same algorithm runs twice — see the AGENT NOTE below); `_era_records`/`_top_areas`/`_dir_counts` turn each resulting chunk into an `Era` with a directory breakdown.
@@ -154,3 +156,4 @@ Update this file when a new biography section (beyond oldest/scarred/graveyard/l
 
 - docs/modules/intent-mining.md — the scar/churn heuristics biography shares with excavate
 - docs/architecture/data-flow.md — biography's git-log-first data source, distinct from the graph-first flow every other command uses
+- docs/modules/export.md — sprawl index / the sprawl-out/ front door this page's doc-set note links to
