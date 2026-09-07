@@ -1753,6 +1753,52 @@ def test_markdown_has_the_same_sections_as_html(repo: Path, graph):
     assert bio.load_bearing.source_file in to_html(bio)
 
 
+def test_html_header_links_to_index_and_module_docs_when_confirmed(repo: Path, graph):
+    """A2 (docs/plan/26-09-07-audit-launch.md): the header must mention and
+    link to sprawl-out's front door and the module-docs output — the audit's
+    specific finding was that neither was ever mentioned. Gated the same way
+    the graph.html CTA is (see _doc_set_note_html's docstring): only when the
+    caller confirms both siblings are real files, via index_link/module_docs_link."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio, index_link=True, module_docs_link=True)
+    assert 'docset-note' in html
+    assert '<a href="index.html">the sprawl-out front door</a>' in html
+    assert '<a href="module-docs/index.md">the module-by-module docs</a>' in html
+    # Placed in the hero header, before the section markers, not buried.
+    assert html.index("docset-note") < html.index('id="oldest"')
+
+
+def test_html_header_omits_doc_set_note_by_default(repo: Path, graph):
+    """The default (no flags passed) must render nothing — a pure to_html()
+    call has no way to confirm either sibling exists, matching graph.html's
+    own omit-rather-than-guess discipline (test_publish_readiness_smoke_no_dead_relative_hrefs)."""
+    html = to_html(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    assert "docset-note" not in html
+    assert 'href="index.html"' not in html
+    assert 'href="module-docs/index.md"' not in html
+
+
+def test_html_header_links_only_the_confirmed_sibling(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio, index_link=True, module_docs_link=False)
+    assert 'href="index.html"' in html
+    assert 'href="module-docs/index.md"' not in html
+
+
+def test_markdown_header_links_to_index_and_module_docs_when_confirmed(repo: Path, graph):
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    md = to_markdown(bio, index_link=True, module_docs_link=True)
+    assert "[the sprawl-out front door](index.html)" in md
+    assert "[the module-by-module docs](module-docs/index.md)" in md
+    assert md.index("front door") < md.index("## 1. The oldest code still standing")
+
+
+def test_markdown_header_omits_doc_set_note_by_default(repo: Path, graph):
+    md = to_markdown(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
+    assert "sprawl-out front door" not in md
+    assert "module-by-module docs" not in md
+
+
 def test_markdown_is_readable_and_carries_citations(repo: Path, graph):
     md = to_markdown(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
     assert md.startswith("# ")

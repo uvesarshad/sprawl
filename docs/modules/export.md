@@ -17,6 +17,7 @@ sprawl export takes the in-memory nx.Graph (loaded from sprawl-out/graph.json) a
 - neo4j / falkordb — sprawl/export.py's to_cypher(...) (writes a cypher.txt script) or, with --push, sprawl/exporters/graphdb.py's push_to_neo4j(...)/push_to_falkordb(...) (writes directly into a running instance).
 - wiki — sprawl/wiki.py's to_wiki(...): a fuller cross-linked wiki, community-aware (unlike module-docs), requires .sprawl_analysis.json to exist (refuses to export otherwise, to avoid silent data loss from a missing community layer).
 - Not an export subcommand but related: sprawl tree (sprawl/tree_html.py's write_tree_html(...)) — a D3 v7 collapsible-tree HTML view, complementary to graph.html's force-directed layout.
+- Not an export subcommand but related: sprawl index (sprawl/exporters/index_html.py's write_index_html(...)) — writes sprawl-out/index.html, a front door linking whichever of the artifacts above (plus BIOGRAPHY.html/.md and sprawl usage's numbers) actually exist on disk right now. See "The front door (sprawl index)" below.
 
 ## How module-docs differs
 
@@ -42,6 +43,12 @@ A launch-readiness audit (docs/plan/26-09-07-audit-launch.md's A3) ran `sprawl e
 
 Verified live against this repo's own graph (`sprawl excavate --no-llm` then `sprawl export module-docs`, both re-run after the fix): tier now comes out 1 (TIER 1 - STATIC / SIMPLE) as originally claimed, and every list-based section renders as a tight bullet list with no blank lines between items. The `tests/` directory (192 files) still splits into multiple parts, each at or under 200 lines.
 
+## The front door (sprawl index)
+
+A2 (docs/plan/26-09-07-audit-launch.md): `sprawl-out/` can hold a biography, a WebGL map, module-docs, a wiki, and a callflow export with nothing linking them together — a newcomer had no single page saying "start here, then read these". `sprawl index [path] [--dir PATH]` (sprawl/exporters/index_html.py) fixes that: `discover_artifacts(out_dir)` checks disk for each of biography (`BIOGRAPHY.html`/`.md`, either or both), the WebGL map (`graph.html`), module-docs (`module-docs/index.md`), wiki (`wiki/index.md`), and callflow (`*-callflow.html`, globbed — `sprawl/callflow_html.py`'s output filename is derived from the project name, not fixed) and returns an `Artifact` per format with real `(label, href)` links for whatever it found. `build_index(...)` renders one self-contained HTML page (inline CSS, prefers-color-scheme aware, no external resource) from that: a real link for a found artifact, a "Not generated yet — run `<command>`" hint for a missing one. It also renders `sprawl.querylog.usage_summary()`'s numbers (lookups, tokens returned/saved) directly on the page, labeled as estimates per A7's convention — `usage` is injectable (mainly for tests) so the page's own logic never has to special-case the disabled/empty/populated states itself. `write_index_html(out_dir, ...)` writes `<out_dir>/index.html`.
+
+`sprawl biography` also refreshes the front door as a side effect (best-effort, wrapped so a refresh failure can never fail the biography render): it calls `write_index_html` once *before* rendering (so a first-ever biography can already link back to an index.html that now exists) and once *after* (so the front door picks up the biography that was just written) — see the AGENT NOTE on `write_biography`'s `index_link`/`module_docs_link` gating in docs/modules/biography.md.
+
 ## Key files
 
 - sprawl/export.py — shared writers (to_json — the graph.json writer every other command depends on; to_svg; to_graphml; to_cypher; to_obsidian; to_canvas) plus backup_if_protected(...) (pre-overwrite snapshotting) and existing_graph_node_count(...) (the --force node-count-drop guard).
@@ -51,6 +58,7 @@ Verified live against this repo's own graph (`sprawl excavate --no-llm` then `sp
 - sprawl/exporters/vendor/ — vendored third-party exporter code, not sprawl-authored.
 - sprawl/wiki.py — to_module_docs(...) and to_wiki(...), the two intent-driven exporters. to_module_docs's F4 machinery (`_assess_tier`, `TierAssessment`, `_is_test_or_fixture_path`, `_module_rendering_context`, `_all_module_cross_links`, `_Section`/`_flatten_chunks`/`_paginate`) all live here, alongside the original section-rendering logic.
 - sprawl/callflow_html.py, sprawl/tree_html.py — the two diagram-style HTML views outside the export subcommand namespace.
+- sprawl/exporters/index_html.py — the sprawl-out/ front door: discover_artifacts(...)/build_index(...)/write_index_html(...). Reads sprawl/querylog.py's usage_summary() but writes no exported format of its own beyond index.html.
 
 ## Known edge cases / constraints
 
@@ -62,10 +70,12 @@ AGENT AVOID: don't hand-edit generated output under sprawl-out/module-docs/ or s
 
 ## Update Triggers
 
-Update this file when an export format is added/removed, when to_module_docs's section-rendering logic changes, when the F4 tier heuristic's signal categories or threshold change, or when an exporter's data dependency (graph-structure vs. excavated-intent) changes.
+Update this file when an export format is added/removed, when to_module_docs's section-rendering logic changes, when the F4 tier heuristic's signal categories or threshold change, when an exporter's data dependency (graph-structure vs. excavated-intent) changes, or when discover_artifacts' set of recognised sprawl-out/ artifacts changes.
 
 ## Related Docs
 
 - docs/modules/intent-mining.md — how the excavated intent module-docs/wiki render is produced
 - docs/architecture/data-flow.md — export's place as the terminal step of the build flow
 - docs/maintenance.md — the process used to turn raw module-docs output into this curated doc set
+- docs/modules/biography.md — the doc-set note biography's header renders once it can confirm index.html/module-docs exist
+- docs/modules/memory.md — sprawl usage / UsageSummary, the numbers the front door renders
