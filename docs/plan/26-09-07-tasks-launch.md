@@ -1,5 +1,5 @@
 > Source audit: [26-09-07-audit-launch](./26-09-07-audit-launch.md)
-> Updated: 26-09-07 · 8/16 done (A1 deferred to owner — see note below)
+> Updated: 26-09-07 · 9/16 done (A1 deferred to owner — see note below)
 
 > A1 requires creating a public GitHub repo, PyPI trusted-publisher setup (interactive pypi.org login), and tagging a real release — all irreversible, externally-visible actions under the owner's own accounts. Owner decision (26-09-07): skip A1 for this session; coordinator proceeds with A2-A11 and the suggested enhancements.
 
@@ -19,6 +19,6 @@
 
 - [ ] Add a "why does this file exist" answer mode that joins the biography scars to the wiki/module-docs page for the same file.
 - [ ] Add a short "start here" orientation paragraph at the top of every biography for human readers.
-- [ ] Append a factual footer to `ask` answers: nodes used and estimated tokens vs. reading the files.
+- [x] Append a factual footer to `ask` answers: nodes used and estimated tokens vs. reading the files. — delivered as part of A7 (`format_usage_footer` in sprawl/querylog.py).
 - [ ] Wire the usage counter into the `ask` footer so the number the user sees is the same one on the index page.
 - [ ] Re-run the sprawl biography after A4/A5/A10 land and keep it in the repo as the self-demo.
