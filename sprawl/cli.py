@@ -1297,6 +1297,78 @@ def dispatch_command(cmd: str) -> None:
                 depth=depth,
             )
         )
+    elif cmd == "why":
+        # sprawl why "<path-or-node>" [--graph path] [--dir path] [--json]
+        #
+        # Launch audit suggested enhancement: join the excavated "why" for a
+        # file (sprawl excavate/distill's why/gotchas/scars/deprecated fields)
+        # with a pointer into its already-generated module-docs page (the
+        # current-state "what"), assembled from data both already produce —
+        # no new extraction, no LLM call here.
+        if len(sys.argv) < 3:
+            print('Usage: sprawl why "<path-or-node>" [--graph path] [--dir path] [--json]', file=sys.stderr)
+            sys.exit(1)
+        from sprawl.affected import load_graph
+        from sprawl.why import format_why, why as _why, why_to_dict
+
+        query = sys.argv[2]
+        graph_path = _default_graph_path()
+        dir_override: str | None = None
+        as_json = False
+        args = sys.argv[3:]
+        i = 0
+        while i < len(args):
+            if args[i] == "--graph" and i + 1 < len(args):
+                graph_path = args[i + 1]
+                i += 2
+            elif args[i].startswith("--graph="):
+                graph_path = args[i].split("=", 1)[1]
+                i += 1
+            elif args[i] == "--dir" and i + 1 < len(args):
+                dir_override = args[i + 1]
+                i += 2
+            elif args[i].startswith("--dir="):
+                dir_override = args[i].split("=", 1)[1]
+                i += 1
+            elif args[i] == "--json":
+                as_json = True
+                i += 1
+            else:
+                i += 1
+        gp = Path(graph_path).resolve()
+        if not gp.exists():
+            print(f"error: graph file not found: {gp}", file=sys.stderr)
+            sys.exit(1)
+        if gp.suffix != ".json":
+            print("error: graph file must be a .json file", file=sys.stderr)
+            sys.exit(1)
+        _enforce_graph_size_cap_or_exit(gp)
+        try:
+            graph = load_graph(gp)
+        except Exception as exc:
+            print(f"error: could not load graph: {exc}", file=sys.stderr)
+            sys.exit(1)
+        _status_line("why", query)
+        out_dir = Path(dir_override).expanduser() if dir_override is not None else gp.parent
+        answer = _why(graph, query, out_dir=out_dir)
+        if as_json:
+            output = (
+                json.dumps({"error": f"No unique node match for {query}"}, indent=2)
+                if answer is None
+                else json.dumps(why_to_dict(answer), indent=2)
+            )
+        else:
+            output = format_why(graph, query, out_dir=out_dir)
+        print(output)
+        from sprawl import querylog
+        querylog.log_query(
+            kind="why",
+            question=query,
+            corpus=str(gp),
+            result=output,
+            nodes_returned=1 if answer is not None else 0,
+        )
+        _touch_query_stamp(gp)
     elif cmd in ("god-nodes", "god_nodes"):
         # god_nodes has long been an analyzer (analyze.py), an MCP tool, and a
         # README-advertised capability, but never a CLI subcommand — `sprawl

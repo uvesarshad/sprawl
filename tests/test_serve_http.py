@@ -405,3 +405,43 @@ def test_get_node_includes_summary_with_provenance(tmp_path):
         assert "Summary: Handles the alpha workflow. (LLM-derived)" in with_summary
         without_summary = _call_tool(client, headers, "get_node", {"label": "Beta"}, rid=3)
         assert "Summary:" not in without_summary
+
+
+# --- "why does this file exist" tool (launch audit suggested enhancement) ---
+
+
+def test_why_tool_joins_excavated_intent_and_degrades_without_module_docs(tmp_path):
+    """The MCP `why` tool assembles the same data sprawl.why.format_why does:
+    excavated why/gotchas/scars, plus a module-docs pointer when one exists on
+    disk next to graph.json (and an honest "not generated yet" line when it
+    doesn't) -- never an error either way."""
+    p = tmp_path / "graph.json"
+    p.write_text(json.dumps({
+        "directed": True,
+        "nodes": [
+            {
+                "id": "a", "label": "foo.py", "community": 0,
+                "source_file": "pkg/foo.py", "source_location": "L1",
+                "why": "Exists to keep pkg/foo.py's behaviour locked in.",
+                "gotchas": ["Watch the edge case."],
+                "scars": [{"commit": "abc1234", "desc": "A bug dropped data.", "pr": None}],
+            },
+            {"id": "b", "label": "bar.py", "community": 0, "source_file": "pkg/bar.py",
+             "source_location": "L1"},
+        ],
+        "edges": [],
+    }), encoding="utf-8")
+    app = serve_mod._build_http_app(str(p), json_response=True)
+    with _client(app) as client:
+        headers = _init_session(client)
+        found = _call_tool(client, headers, "why", {"path": "pkg/foo.py"}, rid=2)
+        assert "Exists to keep pkg/foo.py's behaviour locked in." in found
+        assert "Watch the edge case." in found
+        assert "A bug dropped data." in found
+        assert "No module-docs page generated yet for this file's directory." in found
+
+        undocumented = _call_tool(client, headers, "why", {"path": "pkg/bar.py"}, rid=3)
+        assert "No excavated history for this file yet." in undocumented
+
+        missing = _call_tool(client, headers, "why", {"path": "no/such/file.py"}, rid=4)
+        assert "No unique node match for no/such/file.py" in missing

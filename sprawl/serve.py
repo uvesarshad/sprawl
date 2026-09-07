@@ -1433,6 +1433,23 @@ def _build_server(graph_path: str):
                 },
             ),
             types.Tool(
+                name="why",
+                description=(
+                    "Answer 'why does this file exist': joins the excavated git-history intent "
+                    "(why/gotchas/incident history from sprawl excavate) with a pointer into the "
+                    "file's current module-docs page, when one has been generated. Prefer this over "
+                    "get_node/ask for a specific file's history-plus-current-role question."
+                ),
+                **_display_title(),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path or node label/ID to look up"},
+                    },
+                    "required": ["path"],
+                },
+            ),
+            types.Tool(
                 name="get_neighbors",
                 description="Get all direct neighbors of a node with edge details.",
                 **_display_title(),
@@ -1662,6 +1679,24 @@ def _build_server(graph_path: str):
                 f"  Summary: {sanitize_label(summary.strip())} ({sanitize_label(provenance)})"
             )
         return "\n".join(lines)
+
+    def _tool_why(arguments: dict) -> str:
+        """Launch audit suggested enhancement: join a file's excavated why/gotchas/
+        scars with a pointer into its already-generated module-docs page. Reuses
+        sprawl.why (the same assembly sprawl why's CLI uses) — no new extraction,
+        no LLM call here."""
+        from sprawl import querylog, why as _why_mod
+
+        path = arguments["path"]
+        out_dir = Path(active_graph_path).parent
+        result = _why_mod.format_why(G, path, out_dir=out_dir)
+        querylog.log_query(
+            kind="mcp_why",
+            question=path,
+            corpus=str(active_graph_path),
+            result=result,
+        )
+        return result
 
     def _tool_get_neighbors(arguments: dict) -> str:
         label = arguments["label"].lower()
@@ -1909,6 +1944,7 @@ def _build_server(graph_path: str):
         "query_graph": _tool_query_graph,
         "ask": _tool_ask,
         "get_node": _tool_get_node,
+        "why": _tool_why,
         "get_neighbors": _tool_get_neighbors,
         "get_community": _tool_get_community,
         "god_nodes": _tool_god_nodes,
