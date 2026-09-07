@@ -35,15 +35,17 @@ Type `/sprawl` in your AI coding assistant and it maps your entire project (code
 - **Every edge is explained.** Each connection is tagged `EXTRACTED` (explicit in the source) or `INFERRED` (resolved by sprawl), so you can tell what was read directly from what was inferred.
 - **Not a vector index.** No embeddings, no vector store: a real graph you traverse. Ask a question, trace the path between two things, or explain one concept.
 
-> 🤖 **Using an AI coding assistant?** Copy this into its chat to get started — see [For AI agents](#for-ai-agents) for details:
+> 🤖 **Using an AI coding assistant?** Copy this into its chat to get started —
+> installs the skill for every project on this machine. See [For AI
+> agents](#for-ai-agents) for a this-project-only variant and the full explanation.
 >
 > ```text
-> Install and set up "sprawl" (a code-to-knowledge-graph tool) for this project: run
-> `uv tool install sprawl-graph` (or `pipx install sprawl-graph`), then `sprawl install` to
-> register its skill with yourself, then `/sprawl .` to map this project into
-> sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and summarize what you find. From now
-> on, prefer `sprawl query "<question>"` or `sprawl ask "<question>"` over grepping
-> raw files when I ask about this codebase.
+> Install and set up "sprawl" (a code-to-knowledge-graph tool) so it's available in
+> every project on this machine: run `uv tool install sprawl-graph` (or `pipx install
+> sprawl-graph`), then `sprawl install` to register its skill with yourself, then
+> `/sprawl .` to map this project into sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and
+> summarize what you find. From now on, prefer `sprawl query "<question>"` or
+> `sprawl ask "<question>"` over grepping raw files when I ask about this codebase.
 > ```
 
 ---
@@ -92,9 +94,12 @@ block from the top of this file, and asked you to set sprawl up or use it, do th
 
 1. **Install the CLI.** `uv tool install sprawl-graph` (or `pipx install sprawl-graph`) — see
    [Install](#install) for platform-specific notes and troubleshooting.
-2. **Register the skill with yourself.** `sprawl install` — this makes `/sprawl`
-   available as a slash command in Claude Code, Cursor, Codex, and the [15+ other
-   assistants sprawl supports](#install).
+2. **Register the skill with yourself.** `sprawl install` registers it in your user
+   profile — available in every project on this machine. Add `--project` to scope the
+   install to just the current repository instead (writes into the repo, e.g.
+   `.claude/skills/sprawl/SKILL.md`, so it can be committed and shared with
+   teammates). Either way this makes `/sprawl` available as a slash command in Claude
+   Code, Cursor, Codex, and the [15+ other assistants sprawl supports](#install).
 3. **Build the graph.** Run `/sprawl .` in the user's project (or
    `sprawl extract <path>` if you don't support slash commands). This writes
    `sprawl-out/graph.html`, `sprawl-out/GRAPH_REPORT.md`, and `sprawl-out/graph.json`,
@@ -108,16 +113,33 @@ block from the top of this file, and asked you to set sprawl up or use it, do th
 5. **Re-run after changes.** `/sprawl . --update` re-extracts only changed files —
    code re-extraction needs no LLM call.
 
-Copy-paste prompt a human can hand you, which works even if you cannot fetch this
-repository yourself:
+Copy-paste prompts a human can hand you, which work even if you cannot fetch this
+repository yourself. Both do the same thing — turn this project's code into a
+queryable knowledge graph so you can answer codebase questions by querying it
+instead of grepping or reading files blind — they differ only in whether the skill
+is registered for this repo or for every project on the machine.
+
+**This project only:**
 
 ```text
-Install and set up "sprawl" (a code-to-knowledge-graph tool) for this project: run
-`uv tool install sprawl-graph` (or `pipx install sprawl-graph`), then `sprawl install` to
-register its skill with yourself, then `/sprawl .` to map this project into
-sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and summarize what you find. From now
-on, prefer `sprawl query "<question>"` or `sprawl ask "<question>"` over grepping
-raw files when I ask about this codebase.
+Install and set up "sprawl" (a code-to-knowledge-graph tool) for this project only: run
+`uv tool install sprawl-graph` (or `pipx install sprawl-graph`), then
+`sprawl install --project` to register its skill scoped to this repository, then
+`/sprawl .` to map this project into sprawl-out/. Read sprawl-out/GRAPH_REPORT.md and
+summarize what you find. From now on, prefer `sprawl query "<question>"` or
+`sprawl ask "<question>"` over grepping raw files when I ask about this codebase.
+```
+
+**All projects on this machine:**
+
+```text
+Install and set up "sprawl" (a code-to-knowledge-graph tool) so it's available in
+every project on this machine: run `uv tool install sprawl-graph` (or `pipx install
+sprawl-graph`), then `sprawl install` (no flags) to register its skill with yourself.
+Then, in this project, run `/sprawl .` to map it into sprawl-out/. Read
+sprawl-out/GRAPH_REPORT.md and summarize what you find. From now on, prefer
+`sprawl query "<question>"` or `sprawl ask "<question>"` over grepping raw files when
+I ask about this codebase.
 ```
 
 This is an open-source tool you run locally, not a hosted service: installing it and
@@ -429,19 +451,8 @@ To remove sprawl from all platforms at once: `sprawl uninstall` (add `--purge` t
 
 Code is extracted **locally with no API calls** (AST via tree-sitter). Everything else goes through your AI assistant's model API.
 
-Google Drive for desktop `.gdoc`, `.gsheet`, and `.gslides` files are shortcut
-pointers, not document content. To include native Google Docs, Sheets, and Slides
-in a headless extraction, install and authenticate the
-[`gws` CLI](https://github.com/googleworkspace/cli), then run:
-
-```bash
-uv tool install "sprawl-graph[google]"  # needed for Google Sheets table rendering
-gws auth login -s drive
-sprawl extract ./docs --google-workspace
-```
-
-You can also set `SPRAWL_GOOGLE_WORKSPACE=1`. Sprawl exports shortcuts into
-`sprawl-out/converted/` as Markdown sidecars, then extracts those files.
+Setup for Google Workspace ingestion, video/audio transcription, PR triage, and
+database/graph-export integrations is covered in [More](#more) below.
 
 ---
 
@@ -462,18 +473,14 @@ sprawl export callflow-html      # Mermaid architecture/call-flow HTML (auto-reg
 /sprawl explain "RateLimiter"
 
 /sprawl add https://arxiv.org/abs/1706.03762   # fetch a paper and add it
-/sprawl add <youtube-url>                       # transcribe and add a video
 
 sprawl hook install              # auto-rebuild on git commit
 sprawl merge-graphs a.json b.json              # combine two graphs
-
-sprawl prs                       # PR dashboard: CI state, review status, worktree mapping
-sprawl prs 42                    # deep dive on PR #42 with graph impact
-sprawl prs --triage              # AI ranks your review queue (uses whatever backend is configured)
-sprawl prs --conflicts           # PRs sharing graph communities — merge-order risk
 ```
 
-See the [full command reference](#full-command-reference) below.
+See the [full command reference](#full-command-reference) below, or [More](#more)
+for PR triage, video/audio transcription, Google Workspace ingestion, and
+database/graph-export integrations.
 
 ---
 
@@ -957,6 +964,91 @@ sprawl capture --dry-run                        # print the note that would be w
 ```
 
 > **Community names:** inside an agent (Claude Code, Gemini CLI) the agent names communities itself. When you run the bare CLI, `cluster-only` auto-names them with the configured backend (built-in or custom OpenAI-compatible provider) — pass `--no-label` to keep `Community N`, or run `sprawl label` to (re)generate names on demand.
+
+---
+
+## More
+
+The core story is git-history mining (`excavate` / `drift` / `biography`) and
+mapping a large codebase into a queryable knowledge graph. sprawl also covers a
+few adjacent integrations, kept out of the way up top so they don't crowd that
+story. None of these are required for the core workflow — pull in only what you
+need.
+
+### PR triage
+
+`sprawl prs` is a PR dashboard: CI state, review status, worktree mapping, and
+(optionally) AI-ranked review-queue triage, cross-referenced against the graph so
+you can see which PRs touch the same communities.
+
+```bash
+sprawl prs                       # PR dashboard: CI state, review status, worktree mapping
+sprawl prs 42                    # deep dive on PR #42 with graph impact
+sprawl prs --triage              # AI ranks your review queue (uses whatever backend is configured)
+sprawl prs --worktrees           # worktree → branch → PR mapping
+sprawl prs --conflicts           # PRs sharing graph communities — merge-order risk
+sprawl prs --base main           # filter to PRs targeting a specific base branch
+sprawl prs --repo owner/repo     # run against a different GitHub repo
+SPRAWL_TRIAGE_BACKEND=kimi sprawl prs --triage   # use a specific backend for triage
+```
+
+The MCP server exposes the same capability as the `list_prs`, `get_pr_impact`, and
+`triage_prs` tools.
+
+### Google Workspace ingestion
+
+Google Drive for desktop `.gdoc`, `.gsheet`, and `.gslides` files are shortcut
+pointers, not document content. To include native Google Docs, Sheets, and Slides
+in a headless extraction, install and authenticate the
+[`gws` CLI](https://github.com/googleworkspace/cli), then run:
+
+```bash
+uv tool install "sprawl-graph[google]"  # needed for Google Sheets table rendering
+gws auth login -s drive
+sprawl extract ./docs --google-workspace
+```
+
+You can also set `SPRAWL_GOOGLE_WORKSPACE=1`. Sprawl exports shortcuts into
+`sprawl-out/converted/` as Markdown sidecars, then extracts those files.
+
+### Video & audio transcription
+
+Video and audio files are transcribed locally with faster-whisper (nothing leaves
+your machine) and added to the graph like any other source:
+
+```bash
+uv tool install "sprawl-graph[video]"      # faster-whisper + yt-dlp
+/sprawl add <youtube-url>                   # transcribe and add a video
+```
+
+Supported extensions: `.mp4 .mov .mp3 .wav` and more — see [What files it
+handles](#what-files-it-handles).
+
+### Database & workspace introspection
+
+sprawl can introspect a live database schema or a Rust workspace's dependency
+graph directly, instead of parsing source files:
+
+```bash
+uv tool install "sprawl-graph[postgres]"
+sprawl extract --postgres "postgresql://user:pass@host/db"   # introspect live PostgreSQL schema directly
+sprawl extract ./my-workspace --cargo                          # introspect Rust Cargo workspace dependencies directly
+```
+
+### Graph database export
+
+Push the graph into Neo4j or FalkorDB for Cypher-based querying outside sprawl:
+
+```bash
+uv tool install "sprawl-graph[neo4j]"       # or [falkordb]
+/sprawl ./raw --neo4j                       # generate cypher.txt for Neo4j
+/sprawl ./raw --neo4j-push bolt://localhost:7687
+/sprawl ./raw --falkordb                    # generate cypher.txt for FalkorDB
+/sprawl ./raw --falkordb-push falkordb://localhost:6379
+```
+
+See the [full command reference](#full-command-reference) above for every flag on
+every command, including these.
 
 ---
 
