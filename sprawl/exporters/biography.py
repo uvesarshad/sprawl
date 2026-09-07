@@ -5403,6 +5403,55 @@ def _doc_set_note_md(index_link: bool, module_docs_link: bool) -> str:
     return lead + body
 
 
+def _start_here_html() -> str:
+    """A short reading guide for a first-time human reader (suggested
+    enhancement, docs/plan/26-09-07-tasks-launch.md).
+
+    Distinct from :func:`_orientation` below it: that function answers "what
+    is a repository biography" in the abstract; this one answers "how should
+    I read *this* page" and states plainly that nothing on it was written by
+    a person, so a reader calibrates trust before meeting the first claim.
+    Unconditional (unlike the doc-set note above it) — it needs no
+    filesystem check, since every section it names is always rendered by
+    :func:`to_html` (an empty section still prints its own gap message
+    rather than being omitted), so the section ids it links to always
+    resolve. No LLM call, no other dynamic input.
+    """
+    return (
+        '<p class="caption starthere">Start here: this page is a generated, '
+        "narrated tour of this repository's git history — its riskiest "
+        "files, the eras its work fell into, and the one file everything "
+        "else depends on — assembled automatically by sprawl, not written "
+        'by hand. Short on time? Skim <a href="#timeline">Eras</a> for the '
+        "shape of the project's history, then jump to "
+        '<a href="#scarred">the most scarred code</a> and '
+        '<a href="#load-bearing">the load-bearing hack</a> for where the '
+        'risk concentrates; <a href="#graveyard">the graveyard</a> covers '
+        "what was tried and did not survive. Every claim below cites the "
+        "commit it came from, so treat it as a starting point for your own "
+        "reading, not a verdict.</p>"
+    )
+
+
+def _start_here_md() -> str:
+    """Markdown twin of :func:`_start_here_html`. No internal anchor links
+    (matching this module's existing markdown convention — cross-section
+    pointers elsewhere in this file name a section, they do not link to
+    it), otherwise the identical reading guide."""
+    return (
+        "Start here: this document is a generated, narrated tour of this "
+        "repository's git history — its riskiest files, the eras its work "
+        "fell into, and the one file everything else depends on — "
+        "assembled automatically by sprawl, not written by hand. Short on "
+        'time? Skim the "Eras" section for the shape of the project\'s '
+        'history, then jump to "the most scarred code" and "the '
+        'load-bearing hack" for where the risk concentrates; "the '
+        'graveyard" section covers what was tried and did not survive. '
+        "Every claim below cites the commit it came from, so treat it as a "
+        "starting point for your own reading, not a verdict."
+    )
+
+
 def _scar_sentence(stats: RepoStats) -> str:
     """One definition of "scar commit" vs "narrated incident", stated once.
 
@@ -6345,6 +6394,12 @@ def to_html(
         # artifacts — see _doc_set_note_html's own docstring for why this one
         # is unconditional where the graph.html CTA below is gated.
         + _doc_set_note_html(index_link, module_docs_link)
+        # Suggested enhancement (docs/plan/26-09-07-tasks-launch.md): a short
+        # reading guide, landing after the identity/provenance banners above
+        # (a reader needs those caveats before anything else) and right
+        # before the orientation paragraph below, so the two read as one
+        # two-sentence introduction: how to read this page, then what it is.
+        + _start_here_html()
         # The orientation sentence comes *before* the scar-count sub-line on
         # purpose: it is what tells the reader "sprawl" names the tool and
         # {name} names what got read, and it has to land before the next
@@ -7152,6 +7207,12 @@ def to_markdown(
     if doc_set_note:
         add(f"*{doc_set_note}*")
         add("")
+    # Suggested enhancement (docs/plan/26-09-07-tasks-launch.md): same
+    # placement and reasoning as to_html's _start_here_html — after the
+    # identity/provenance banners above, right before the orientation
+    # paragraph below.
+    add(_md_esc(_start_here_md(), 800))
+    add("")
     add(_md_esc(_orientation(stats.name), 800))
     add("")
     if bio.excavated:

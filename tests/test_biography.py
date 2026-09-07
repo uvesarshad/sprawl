@@ -1799,6 +1799,64 @@ def test_markdown_header_omits_doc_set_note_by_default(repo: Path, graph):
     assert "module-by-module docs" not in md
 
 
+def test_start_here_note_appears_once_in_both_formats(repo: Path, graph):
+    """Suggested enhancement (docs/plan/26-09-07-tasks-launch.md): every
+    biography should carry a short 'start here' orientation paragraph near
+    the top for a human reader landing on the page for the first time — and
+    only one, not one per section or one per render path."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio, index_link=True, module_docs_link=True)
+    md = to_markdown(bio, index_link=True, module_docs_link=True)
+    assert html.count("Start here:") == 1
+    assert html.count('class="caption starthere"') == 1
+    assert md.count("Start here:") == 1
+
+
+def test_start_here_note_discloses_generation_and_points_at_real_sections():
+    """The note must (a) tell a reader plainly that nothing on the page was
+    written by a person, so they calibrate trust before the first claim
+    (docs/overview.md's citation-discipline convention), and (b) only link
+    to sections that actually render on every page, never invented ones."""
+    bio = Biography(
+        stats=RepoStats(name="sprawl", excavated_nodes=1, total_scars=1),
+        excavated=True,
+    )
+    html = to_html(bio)
+    md = to_markdown(bio)
+    for text in (html, md):
+        assert "generated" in text
+        assert "not written by hand" in text
+    # These four section ids are unconditional (_section prints a gap
+    # message rather than being omitted), so the links can never dangle.
+    for section_id in ("timeline", "scarred", "load-bearing", "graveyard"):
+        assert f'id="{section_id}"' in html
+        assert f'href="#{section_id}"' in html
+
+
+def test_start_here_note_lands_after_the_doc_set_note_and_before_orientation(
+    repo: Path, graph
+):
+    """Placement: after the doc-set note (a reader needs the identity and
+    where-to-find-siblings caveats first) and right before the orientation
+    paragraph, so together they read as one two-sentence introduction — how
+    to read this page, then what it is — landing ahead of the first section."""
+    bio = build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False)
+    html = to_html(bio, index_link=True, module_docs_link=True)
+    assert (
+        html.index("docset-note")
+        < html.index("Start here:")
+        < html.index("sprawl is a tool that mines")
+        < html.index('id="oldest"')
+    )
+    md = to_markdown(bio, index_link=True, module_docs_link=True)
+    assert (
+        md.index("sprawl-out front door")
+        < md.index("Start here:")
+        < md.index("sprawl is a tool that mines")
+        < md.index("## 1. The oldest code still standing")
+    )
+
+
 def test_markdown_is_readable_and_carries_citations(repo: Path, graph):
     md = to_markdown(build_biography(graph, COMMUNITIES, repo, llm=False, verbose=False))
     assert md.startswith("# ")
