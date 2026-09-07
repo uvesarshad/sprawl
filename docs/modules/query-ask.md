@@ -18,6 +18,8 @@ sprawl ships two retrieval styles over the same graph.json: sprawl query is grap
 
 There is no vector database or embedding service — topical_similarity is deterministic token-overlap scoring computed fresh from graph.json on every call. The one piece of durable state that feeds ranking is sprawl-out/memory/ (see docs/modules/memory.md): outcomes recorded via sprawl save-result/capture shift future rank_candidates scores via learning_factor.
 
+AGENT NOTE: sprawl query, sprawl ask, and sprawl affected each print a one-line factual status, "Navigating code with sprawl (<kind>: <question>)", to stderr before running (sprawl/cli.py's `_status_line`) — launch-audit finding A6, so tool use is visible in a transcript instead of reading as a silent scroll. Stderr only, never stdout, so it cannot pollute output an agent parses as the answer.
+
 ## Known edge cases / constraints
 
 AGENT NOTE: ask has no vector/embedding index by design — topical_similarity is pure token-overlap plus the intent/learning boosts above. A question phrased with vocabulary the codebase doesn't use (no shared tokens with any node's intent_text/node_text) will rank poorly regardless of true relevance; rephrasing toward the codebase's own terminology (function/class/file names, docstring language) generally improves results.

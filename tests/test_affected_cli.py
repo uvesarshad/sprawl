@@ -33,7 +33,8 @@ def test_affected_cli_reverse_traverses_impact_edges(monkeypatch, tmp_path, caps
 
     mainmod.main()
 
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
+    out = captured.out
     assert "Affected nodes for Foo" in out
     assert "X()" in out
     assert "calls" in out
@@ -41,6 +42,8 @@ def test_affected_cli_reverse_traverses_impact_edges(monkeypatch, tmp_path, caps
     assert "re_exports" in out
     assert "app.py" in out
     assert "imports" in out
+    # A6 (launch audit): tool use must be visible, not a silent scroll.
+    assert "Navigating code with sprawl (affected: Foo)" in captured.err
 
 
 def test_affected_cli_relation_filter_limits_reverse_traversal(monkeypatch, tmp_path, capsys):

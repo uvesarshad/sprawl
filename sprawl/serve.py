@@ -1285,6 +1285,24 @@ def _build_server(graph_path: str):
         from mcp import types
     except ImportError as e:
         raise ImportError('mcp not installed. Run: pip install "sprawl[mcp]"') from e
+
+    # A6 (launch audit): tool use is otherwise invisible to the end user - the
+    # LLM-facing `description` below is not a live status. `title` (Tool,
+    # spec 2025-06-18+) and `annotations.title` (ToolAnnotations, the older
+    # display hint most hosts already read) both carry a factual "sprawl did
+    # this" label a host can surface while the tool runs, without putting any
+    # self-promotional prose in the LLM's own mouth. Both are best-effort: an
+    # `mcp` release too old to define ToolAnnotations just gets the `title`
+    # kwarg alone (Tool's model allows extra fields, so an old Tool without a
+    # typed `title` slot still accepts and stores it without raising).
+    _TOOL_STATUS_LABEL = "Navigating code with sprawl"
+    _ToolAnnotations = getattr(types, "ToolAnnotations", None)
+
+    def _display_title(label: str = _TOOL_STATUS_LABEL) -> dict:
+        kwargs: dict = {"title": label}
+        if _ToolAnnotations is not None:
+            kwargs["annotations"] = _ToolAnnotations(title=label)
+        return kwargs
     try:
         from mcp.types import AnyUrl
     except ImportError:
@@ -1348,6 +1366,7 @@ def _build_server(graph_path: str):
             types.Tool(
                 name="query_graph",
                 description="Search the knowledge graph using BFS or DFS. Returns relevant nodes and edges as text context.",
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -1374,6 +1393,7 @@ def _build_server(graph_path: str):
                     "returns a hand-written doc excerpt first when one covers the question, and cites "
                     "file:line for every claim. Use query_graph when you want the raw subgraph."
                 ),
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -1405,6 +1425,7 @@ def _build_server(graph_path: str):
             types.Tool(
                 name="get_node",
                 description="Get full details for a specific node by label or ID.",
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {"label": {"type": "string", "description": "Node label or ID to look up"}},
@@ -1414,6 +1435,7 @@ def _build_server(graph_path: str):
             types.Tool(
                 name="get_neighbors",
                 description="Get all direct neighbors of a node with edge details.",
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -1427,6 +1449,7 @@ def _build_server(graph_path: str):
             types.Tool(
                 name="get_community",
                 description="Get all nodes in a community by community ID.",
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -1439,16 +1462,19 @@ def _build_server(graph_path: str):
             types.Tool(
                 name="god_nodes",
                 description="Return the most connected nodes - the core abstractions of the knowledge graph.",
+                **_display_title(),
                 inputSchema={"type": "object", "properties": {"top_n": {"type": "integer", "default": 10}}},
             ),
             types.Tool(
                 name="graph_stats",
                 description="Return summary statistics: node count, edge count, communities, confidence breakdown.",
+                **_display_title(),
                 inputSchema={"type": "object", "properties": {}},
             ),
             types.Tool(
                 name="shortest_path",
                 description="Find the shortest path between two concepts in the knowledge graph.",
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -1466,6 +1492,7 @@ def _build_server(graph_path: str):
                     "(which communities each PR touches, blast radius). Use this before starting "
                     "work to check if a PR already covers the area you're about to change."
                 ),
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -1481,6 +1508,7 @@ def _build_server(graph_path: str):
                     "which knowledge-graph communities are affected, and how many nodes are touched. "
                     "Use this to assess merge risk or check for overlap with your current work."
                 ),
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -1497,6 +1525,7 @@ def _build_server(graph_path: str):
                     "so you can reason about review priority, merge order, and conflict risk. "
                     "Call this when the user asks 'what PRs should I review?' or 'what's ready to merge?'"
                 ),
+                **_display_title(),
                 inputSchema={
                     "type": "object",
                     "properties": {
