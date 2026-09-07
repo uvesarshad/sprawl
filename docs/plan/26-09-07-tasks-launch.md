@@ -1,5 +1,5 @@
 > Source audit: [26-09-07-audit-launch](./26-09-07-audit-launch.md)
-> Updated: 26-09-07 · 3/16 done (A1 deferred to owner — see note below)
+> Updated: 26-09-07 · 5/16 done (A1 deferred to owner — see note below)
 
 > A1 requires creating a public GitHub repo, PyPI trusted-publisher setup (interactive pypi.org login), and tagging a real release — all irreversible, externally-visible actions under the owner's own accounts. Owner decision (26-09-07): skip A1 for this session; coordinator proceeds with A2-A11 and the suggested enhancements.
 
@@ -10,8 +10,8 @@
 - [ ] **(A5, P1)** Cut or shrink the "How this repo compares" section in the biography template; drop synthetic-corpus rows entirely.
 - [x] **(A6, P1)** Make tool use visible: set the skill / MCP tool descriptions and any status text so harnesses display "Navigating code with sprawl" (or similar) whenever the agent queries the graph. No prose self-promotion.
 - [x] **(A7, P1)** Aggregate `querylog.py` into a local usage counter: lookups count, estimated tokens returned vs. estimated tokens for reading the touched files. Expose via `sprawl stats` and the index page. Label as an estimate; local only.
-- [ ] **(A8, P1)** Add a copy-paste "give this to your assistant" paragraph to the README for (a) this project and (b) all projects; it should run `sprawl install` and explain what sprawl is and when to use it.
-- [ ] **(A9, P2)** Trim the launch README to the core story (history mining + large-graph map); move PR triage, Workspace, transcription, DB introspection, graph-DB pushes to a "More" section.
+- [x] **(A8, P1)** Add a copy-paste "give this to your assistant" paragraph to the README for (a) this project and (b) all projects; it should run `sprawl install` and explain what sprawl is and when to use it.
+- [x] **(A9, P2)** Trim the launch README to the core story (history mining + large-graph map); move PR triage, Workspace, transcription, DB introspection, graph-DB pushes to a "More" section.
 - [ ] **(A10, P2)** Reduce the repeated "See X section above" cross-references in the biography template to one per section.
 - [ ] **(A11, P2)** Publish the FastAPI biography (regen2, after A4/A5/A10) somewhere clickable and link it from the README as the demo.
 
