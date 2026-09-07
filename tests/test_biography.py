@@ -2218,6 +2218,23 @@ def test_assess_tier_excludes_test_and_fixture_paths():
     assert assessment.tier == 1
 
 
+def test_assess_tier_excludes_vendored_and_raw_corpus_paths():
+    """A `raw/` (unprocessed/generated data dump) or vendored/third-party
+    directory must not corroborate tier 4 either, for the same reason as
+    tests/fixtures — this is the exact false positive sprawl's own
+    worked/httpx/raw/{auth,models}.py trips: a raw copy of another project's
+    source, not this project's own architecture."""
+    from sprawl.wiki import _assess_tier
+
+    G = nx.Graph()
+    G.add_node("a", source_file="worked/httpx/raw/auth.py")
+    G.add_node("b", source_file="worked/httpx/raw/models.py")
+    G.add_node("c", source_file="vendor/otherlib/billing/stripe_webhook.py")
+    G.add_node("d", source_file="node_modules/otherlib/tasks/worker.js")
+    assessment = _assess_tier(G)
+    assert assessment.tier == 1
+
+
 def test_assess_tier_api_routes_without_saas_signals_is_tier_3():
     from sprawl.wiki import _assess_tier
 
@@ -2305,7 +2322,7 @@ def test_module_docs_splits_pages_over_200_lines(tmp_path: Path):
     from sprawl.wiki import to_module_docs
 
     G = nx.Graph()
-    for i in range(90):
+    for i in range(150):
         G.add_node(
             f"n{i}",
             source_file=f"bigpkg/file_{i:03d}.py",
@@ -2332,6 +2349,34 @@ def test_module_docs_splits_pages_over_200_lines(tmp_path: Path):
     index = (tmp_path / "index.md").read_text(encoding="utf-8")
     assert "bigpkg-part1.md" in index
     assert "](bigpkg.md)" not in index
+
+
+def test_module_docs_bullet_lists_are_tight(tmp_path: Path):
+    """Plain one-line-per-item sections ('What's in here', 'Gotchas',
+    'Incident history', 'Deprecated', 'Related Docs') must render as a tight
+    markdown list — no blank line between consecutive bullets — matching the
+    hand-written docs/ tree's own convention. A blank line between every
+    bullet (a loose list) is the single biggest visual gap between this
+    exporter's raw output and the hand-curated docs it is modeled on."""
+    from sprawl.wiki import to_module_docs
+
+    G = nx.Graph()
+    G.add_node("a", source_file="pkg/a.py", summary="Does A.", gotchas=["Watch A."],
+               scars=[{"desc": "A broke once.", "commit": "a" * 40}])
+    G.add_node("b", source_file="pkg/b.py", summary="Does B.", gotchas=["Watch B."],
+               scars=[{"desc": "B broke once.", "commit": "b" * 40}],
+               deprecated={"is": True, "replacement": "pkg/a.py"})
+    G.add_node("c", source_file="other/c.py", summary="Does C.")
+    G.add_edge("a", "c")
+    to_module_docs(G, tmp_path, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    page = (tmp_path / "pkg.md").read_text(encoding="utf-8")
+
+    assert "- **`a.py`** — Does A.\n- **`b.py`** — Does B." in page
+    assert "- AGENT NOTE: **`a.py`** — Watch A.\n- AGENT NOTE: **`b.py`** — Watch B." in page
+    assert "- **`a.py`** — A broke once. (`aaaaaaaaa`)\n- **`b.py`** — B broke once. (`bbbbbbbbb`)" in page
+    # A single-item tight section still ends with the blank-line separator
+    # that keeps it from running into the next heading.
+    assert "- AGENT NOTE: **`b.py`** — use pkg/a.py instead\n\n## Update Triggers" in page
 
 
 # --------------------------------------------------------------------------

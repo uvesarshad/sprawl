@@ -297,15 +297,23 @@ def _best_node_per_file(G: nx.Graph) -> dict[str, dict]:
 # Project-tier heuristic (my-documentation-prompt.md STEP 0, adapted)
 # ---------------------------------------------------------------------------
 
-#: Directory segments that mark a path as test/fixture data rather than real
-#: project source, for the tier heuristic only (module pages are still
-#: generated for these directories as normal — this exclusion is scoped to
-#: _assess_tier's signal scan).
-_TEST_DIR_NAMES = {"test", "tests", "fixture", "fixtures", "__fixtures__", "spec", "specs"}
+#: Directory segments that mark a path as test/fixture/vendored/example data
+#: rather than real project source, for the tier heuristic only (module pages
+#: are still generated for these directories as normal — this exclusion is
+#: scoped to _assess_tier's signal scan). Beyond test/fixture names, this also
+#: covers the common cross-ecosystem conventions for code that lives in the
+#: repo but was not authored as part of the host project's own architecture:
+#: vendored/third-party trees (vendor, vendored, third_party, node_modules)
+#: and unprocessed/generated data dumps (raw) — see _is_test_or_fixture_path's
+#: docstring for the concrete false positive this last one fixes.
+_TEST_DIR_NAMES = {
+    "test", "tests", "fixture", "fixtures", "__fixtures__", "spec", "specs",
+    "vendor", "vendored", "third_party", "thirdparty", "node_modules", "raw",
+}
 
 
 def _is_test_or_fixture_path(path: str) -> bool:
-    """True when *path* has a tests/fixtures/spec-style directory segment.
+    """True when *path* has a test/fixture/vendored/example-data directory segment.
 
     Test suites deliberately plant synthetic exemplars of every domain the
     tier heuristic below looks for (an ``auth.py`` fixture, a ``models.py``
@@ -318,6 +326,23 @@ def _is_test_or_fixture_path(path: str) -> bool:
     not a route handler) and a "schema" match from
     ``tests/fixtures/sample_schema_qualified.sql`` (a SQL-parsing fixture,
     not a database this project owns).
+
+    The same failure mode reaches beyond ``tests/``/``fixtures/``: this
+    project's own ``worked/`` tree (tracked example output from running
+    sprawl against other real repositories — see
+    docs/architecture/folder-structure.md) embeds a raw, unprocessed copy of
+    httpx's source at ``worked/httpx/raw/``, which happens to contain both an
+    ``auth.py`` and a ``models.py`` in the same directory — exactly the
+    two-category corroboration the tier-4 check requires, and enough on its
+    own (independent of the ``sprawl/extractors/models.py`` false-positive
+    case above) to trip TIER 4 for a plain CLI/library. ``worked/`` itself is
+    a sprawl-specific directory name not worth hardcoding here, but the
+    directory it embeds the foreign source *under* — ``raw`` — is a
+    cross-ecosystem convention for "unprocessed/generated data, not authored
+    application code" (a data-science repo's ``data/raw/``, a build
+    pipeline's ``raw/`` output stage), so excluding it generalizes past this
+    one repo. ``vendor``/``vendored``/``third_party``/``node_modules`` cover
+    the more familiar case of an actual vendored dependency tree.
     """
     segments = str(path or "").replace("\\", "/").split("/")
     return any(seg.lower() in _TEST_DIR_NAMES for seg in segments)
@@ -541,6 +566,13 @@ class _Section:
     heading: str
     intro: list[str]
     items: list[list[str]]
+    #: True for a plain one-line-per-item bullet list ("What's in here",
+    #: "Gotchas", "Incident history", "Deprecated", "Related Docs"): items
+    #: render as a tight list, no blank line between them, matching the
+    #: hand-written docs/ tree's own bullet-list convention. False (default)
+    #: for multi-line items ("Why these files exist"'s "### `file`" blocks),
+    #: which read better with a blank line between consecutive entries.
+    tight: bool = False
 
 
 def _flatten_chunks(sections: list[_Section]) -> list[tuple[bool, list[str]]]:
@@ -552,7 +584,10 @@ def _flatten_chunks(sections: list[_Section]) -> list[tuple[bool, list[str]]]:
     never lands alone at the bottom of a page with nothing under it), plus one
     chunk per remaining item, so a long bullet list can still split across
     parts at an item boundary — never mid-bullet, mid-why-blurb, or
-    mid-heading.
+    mid-heading. A ``tight`` section only appends the blank-line separator
+    after its LAST item (a tight bullet list); other sections keep a blank
+    line after every item, since those hold multi-line ``### `` blocks that
+    read better spaced apart.
     """
     chunks: list[tuple[bool, list[str]]] = []
     for section in sections:
@@ -563,8 +598,10 @@ def _flatten_chunks(sections: list[_Section]) -> list[tuple[bool, list[str]]]:
             continue
         heading_lines = [section.heading, ""] + (section.intro + [""] if section.intro else [])
         chunks.append((True, heading_lines))
-        for item in section.items:
-            chunks.append((False, list(item) + [""]))
+        last = len(section.items) - 1
+        for i, item in enumerate(section.items):
+            trailer = [] if (section.tight and i != last) else [""]
+            chunks.append((False, list(item) + trailer))
     return chunks
 
 
@@ -651,7 +688,7 @@ def _build_module_sections(module: str, rows: list, *, related: list[tuple[str, 
             "*No file in this directory has been excavated yet. Run "
             "`sprawl excavate <path>` to recover intent from git history.*"
         ]
-    sections.append(_Section("## What's in here", whats_in_here_intro, whats_in_here_items))
+    sections.append(_Section("## What's in here", whats_in_here_intro, whats_in_here_items, tight=True))
 
     why_items = []
     for path, data in documented:
@@ -680,6 +717,7 @@ def _build_module_sections(module: str, rows: list, *, related: list[tuple[str, 
             "## Gotchas",
             ["Non-obvious behaviour a maintainer would otherwise be bitten by."],
             items,
+            tight=True,
         ))
 
     scar_rows: list[tuple[str, str, str]] = []
@@ -705,6 +743,7 @@ def _build_module_sections(module: str, rows: list, *, related: list[tuple[str, 
             ["Bugs, reverts and defensive changes this module has been through. "
              "Each is cited to the commit it came from."],
             items,
+            tight=True,
         ))
 
     if deprecated:
@@ -722,7 +761,7 @@ def _build_module_sections(module: str, rows: list, *, related: list[tuple[str, 
                 detail.append(f"since {since}")
             suffix = f" — {'; '.join(detail)}" if detail else ""
             items.append([f"- AGENT NOTE: **`{path.rsplit('/', 1)[-1]}`**{suffix}"])
-        sections.append(_Section("## Deprecated", [], items))
+        sections.append(_Section("## Deprecated", [], items, tight=True))
 
     sections.append(_Section(
         "## Update Triggers",
@@ -735,7 +774,7 @@ def _build_module_sections(module: str, rows: list, *, related: list[tuple[str, 
     if related:
         items = [[f"- AGENT SEE: [{name}]({quote(f'{slug}.md')}) — {count} shared graph reference(s)"]
                   for name, slug, count in related]
-        sections.append(_Section("## Related Docs", [], items))
+        sections.append(_Section("## Related Docs", [], items, tight=True))
 
     return sections
 
