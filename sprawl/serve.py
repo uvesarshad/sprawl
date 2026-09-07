@@ -1602,24 +1602,31 @@ def _build_server(graph_path: str):
         top_k = int(arguments.get("top_k", _ask.DEFAULT_TOP_K))
         budget = int(arguments.get("token_budget", _ask.MAX_CONTEXT_TOKENS))
         synthesize = bool(arguments.get("synthesize", False))
+        _ask_repo_root = Path(active_graph_path).parent.parent
         _t0 = _time.perf_counter()
         answer = _ask.ask(
             G,
             question,
-            repo_root=Path(active_graph_path).parent.parent,
+            repo_root=_ask_repo_root,
             top_k=top_k,
             token_budget=budget,
             use_llm=None if synthesize else False,
         )
         result = _ask.format_answer(answer, verbose=verbose)
+        # A7: usage-counter plumbing — same touched-files list feeds
+        # querylog.usage_summary()'s "tokens vs. reading the files" estimate.
+        _ask_source_files = sorted({s.source_file for s in answer.used if s.source_file})
         querylog.log_query(
             kind="mcp_ask",
             question=question,
             corpus=str(active_graph_path),
             result=result,
             mode=answer.mode,
+            nodes_returned=len(answer.used),
             token_budget=budget,
             duration_ms=(_time.perf_counter() - _t0) * 1000,
+            source_files=_ask_source_files,
+            repo_root=str(_ask_repo_root),
         )
         return result
 

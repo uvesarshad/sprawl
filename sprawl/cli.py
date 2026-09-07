@@ -1093,11 +1093,12 @@ def dispatch_command(cmd: str) -> None:
         import time as _time
         _t0 = _time.perf_counter()
         _status_line("ask", question)
+        _ask_repo_root = repo_root if repo_root else str(gp.parent.parent)
         try:
             _answer = _ask_mod.ask_graph_path(
                 gp,
                 question,
-                repo_root=repo_root if repo_root else gp.parent.parent,
+                repo_root=_ask_repo_root,
                 top_k=top_k,
                 depth=ask_depth,
                 token_budget=ask_budget,
@@ -1109,22 +1110,132 @@ def dispatch_command(cmd: str) -> None:
         except Exception as exc:
             print(f"error: could not answer: {exc}", file=sys.stderr)
             sys.exit(1)
+        # A7: touched files, deduplicated — feeds both the query-log's usage
+        # aggregation (source_files/repo_root below) and the footer's own
+        # "tokens vs. reading the files" estimate, computed the same way.
+        _ask_source_files = sorted({s.source_file for s in _answer.used if s.source_file})
         if as_json:
             import json as _json
             print(_json.dumps(_ask_mod.answer_to_dict(_answer), indent=2))
         else:
             print(_ask_mod.format_answer(_answer, verbose=verbose), end="")
+            _footer = querylog.format_usage_footer(
+                nodes_used=len(_answer.used),
+                result_text=_answer.answer,
+                source_files=_ask_source_files,
+                repo_root=_ask_repo_root,
+            )
+            if _footer:
+                print(_footer)
         querylog.log_query(
             kind="ask",
             question=question,
             corpus=str(gp),
             result=_answer.answer,
             mode=_answer.mode,
+            nodes_returned=len(_answer.used),
             depth=ask_depth,
             token_budget=ask_budget,
             duration_ms=(_time.perf_counter() - _t0) * 1000,
+            source_files=_ask_source_files,
+            repo_root=_ask_repo_root,
         )
         _touch_query_stamp(gp)
+    elif cmd == "usage":
+        # A7 (docs/plan/26-09-07-audit-launch.md): local usage counter over
+        # sprawl/querylog.py's JSONL log — lookup count plus a rough,
+        # clearly-labeled tokens-returned-vs-tokens-to-read-the-files
+        # estimate. Named `usage`, not `stats`: `stats`/`graph_stats` already
+        # means node/edge/community counts elsewhere in this CLI/MCP surface
+        # (the `sprawl://stats` MCP resource, the `graph_stats` MCP tool), so
+        # reusing that name here for a different kind of number would
+        # collide in meaning even though no CLI command is literally named
+        # `stats` today.
+        from datetime import datetime as _datetime, timezone as _timezone
+        from sprawl import querylog
+
+        log_override: str | None = None
+        since_raw: str | None = None
+        as_json = False
+        _u_args = sys.argv[2:]
+        i = 0
+        while i < len(_u_args):
+            a = _u_args[i]
+            if a == "--log" and i + 1 < len(_u_args):
+                log_override = _u_args[i + 1]; i += 2
+            elif a.startswith("--log="):
+                log_override = a.split("=", 1)[1]; i += 1
+            elif a == "--since" and i + 1 < len(_u_args):
+                since_raw = _u_args[i + 1]; i += 2
+            elif a.startswith("--since="):
+                since_raw = a.split("=", 1)[1]; i += 1
+            elif a == "--json":
+                as_json = True; i += 1
+            else:
+                i += 1
+
+        since_dt = None
+        if since_raw:
+            try:
+                since_dt = _datetime.fromisoformat(since_raw)
+                if since_dt.tzinfo is None:
+                    since_dt = since_dt.replace(tzinfo=_timezone.utc)
+            except ValueError:
+                print(
+                    f"error: --since must be an ISO 8601 timestamp (e.g. 2026-09-01), got '{since_raw}'",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
+        summary = querylog.usage_summary(log_override, since=since_dt)
+
+        if as_json:
+            import json as _json
+            print(_json.dumps(
+                {
+                    "enabled": summary.enabled,
+                    "log_path": summary.log_path,
+                    "total_lookups": summary.total_lookups,
+                    "by_kind": summary.by_kind,
+                    "tokens_returned_estimate": summary.tokens_returned_estimate,
+                    "tokens_returned_sample_count": summary.tokens_returned_sample_count,
+                    "tokens_full_files_estimate": summary.tokens_full_files_estimate,
+                    "tokens_saved_estimate": summary.tokens_saved_estimate,
+                    "tokens_saved_sample_count": summary.tokens_saved_sample_count,
+                },
+                indent=2,
+            ))
+        else:
+            print("sprawl usage (local estimate — nothing here leaves this machine)\n")
+            if not summary.enabled:
+                print("Query logging is disabled (the default). Enable it with SPRAWL_QUERY_LOG_ENABLE=1")
+                print("or SPRAWL_QUERY_LOG=<path> to start counting lookups. See docs/modules/memory.md.")
+            else:
+                print(f"Log: {summary.log_path}")
+                print(f"Lookups logged: {summary.total_lookups}")
+                for kind in sorted(summary.by_kind):
+                    print(f"  {kind}: {summary.by_kind[kind]}")
+                if summary.total_lookups == 0:
+                    print("\nNo lookups logged yet.")
+                else:
+                    print(
+                        f"\nEstimated tokens returned by sprawl: ~{summary.tokens_returned_estimate:,}"
+                        f" (from {summary.tokens_returned_sample_count} lookup(s) with a recorded response)"
+                    )
+                    if summary.tokens_saved_sample_count:
+                        print(
+                            f"Estimated tokens to read the touched files in full: ~{summary.tokens_full_files_estimate:,}"
+                            f" (from {summary.tokens_saved_sample_count} of those lookups where sprawl knows"
+                            " which files were touched)"
+                        )
+                        print(f"Estimated savings: ~{summary.tokens_saved_estimate:,} tokens")
+                    else:
+                        print(
+                            "\nNo lookups yet where sprawl knows which files were touched (currently tracked"
+                            " for `ask` / MCP `ask` lookups) — run `sprawl ask` a few times."
+                        )
+            print("\nAll numbers are rough chars/4 estimates computed locally from the query log; nothing is sent anywhere.")
+
     elif cmd == "affected":
         if len(sys.argv) < 3:
             print("Usage: sprawl affected \"<node-or-label>\" [--relation R] [--depth N] [--graph path]", file=sys.stderr)
