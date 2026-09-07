@@ -1239,6 +1239,69 @@ def test_cli_ask_json_mode(tmp_path):
     assert payload["citations"]
 
 
+def test_cli_ask_footer_reports_nodes_used(tmp_path):
+    """A7: the CLI footer states nodes used + a rough token estimate, always
+    labeled as an estimate, and never in --json mode (which must stay
+    machine-parseable)."""
+    graph_path = _write_graph(tmp_path, _button_tsx_graph())
+    plain = _run_cli(["ask", WORKFLOW_QUESTION, "--graph", str(graph_path), "--no-llm"], tmp_path)
+    assert plain.returncode == 0, plain.stderr
+    assert "node(s) used" in plain.stdout
+    assert "estimate" in plain.stdout.lower()
+
+    as_json = _run_cli(
+        ["ask", WORKFLOW_QUESTION, "--graph", str(graph_path), "--no-llm", "--json"], tmp_path
+    )
+    assert as_json.returncode == 0, as_json.stderr
+    json.loads(as_json.stdout)  # must still be pure, parseable JSON — no footer mixed in
+    assert "node(s) used" not in as_json.stdout
+
+
+def test_cli_ask_footer_compares_against_the_real_touched_file(tmp_path):
+    """When the touched file actually exists under repo_root, the footer's
+    "vs. reading the file" side is populated, not silently dropped."""
+    graph_path = _write_graph(tmp_path, _button_tsx_graph())
+    engine_file = tmp_path / "src" / "lib" / "engine.ts"
+    engine_file.parent.mkdir(parents=True, exist_ok=True)
+    engine_file.write_text("x" * 4000, encoding="utf-8")
+
+    plain = _run_cli(["ask", WORKFLOW_QUESTION, "--graph", str(graph_path), "--no-llm"], tmp_path)
+    assert plain.returncode == 0, plain.stderr
+    assert "tokens to read the touched file(s) in full" in plain.stdout
+
+
+def test_cli_ask_logs_nodes_used_and_source_files(tmp_path, monkeypatch):
+    """A7: the ask/mcp_ask query-log entries now carry enough for
+    querylog.usage_summary() to compute the "tokens vs. reading files" side —
+    previously `nodes_returned` was always None for `ask` (its answer text
+    never matched the "N nodes found" pattern query's does) and no touched
+    files were recorded at all."""
+    graph_path = _write_graph(tmp_path, _button_tsx_graph())
+    engine_file = tmp_path / "src" / "lib" / "engine.ts"
+    engine_file.parent.mkdir(parents=True, exist_ok=True)
+    engine_file.write_text("x" * 4000, encoding="utf-8")
+    log_file = tmp_path / "q.log"
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "sprawl", "ask", WORKFLOW_QUESTION, "--graph", str(graph_path), "--no-llm"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env={"PATH": "", "HOME": str(tmp_path), "PYTHONPATH": str(REPO_ROOT), "SPRAWL_QUERY_LOG": str(log_file)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    rec = json.loads(log_file.read_text().splitlines()[-1])
+    assert rec["kind"] == "ask"
+    assert rec["nodes_returned"] and rec["nodes_returned"] > 0
+    assert rec["full_file_tokens_estimate"] == 1000  # 4000 chars // 4
+    assert "src/lib/engine.ts" in rec["source_files_touched"]
+
+    from sprawl.querylog import usage_summary
+    summary = usage_summary(log_file)
+    assert summary.total_lookups == 1
+    assert summary.tokens_saved_sample_count == 1
+
+
 def test_cli_ask_without_a_question_shows_usage(tmp_path):
     proc = _run_cli(["ask"], tmp_path)
     assert proc.returncode == 1
