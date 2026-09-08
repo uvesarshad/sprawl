@@ -1,5 +1,5 @@
 > Source audit: [26-09-07-audit-launch](./26-09-07-audit-launch.md)
-> Updated: 26-09-08 · 14/16 done (A1 deferred to owner — see note below; A11 in progress, FastAPI biography regenerating)
+> Updated: 26-09-08 · 15/16 done (A1 deferred to owner — see note below; that's the only item not attempted)
 
 > A1 requires creating a public GitHub repo, PyPI trusted-publisher setup (interactive pypi.org login), and tagging a real release — all irreversible, externally-visible actions under the owner's own accounts. Owner decision (26-09-07): skip A1 for this session; coordinator proceeds with A2-A11 and the suggested enhancements.
 
@@ -13,7 +13,7 @@
 - [x] **(A8, P1)** Add a copy-paste "give this to your assistant" paragraph to the README for (a) this project and (b) all projects; it should run `sprawl install` and explain what sprawl is and when to use it.
 - [x] **(A9, P2)** Trim the launch README to the core story (history mining + large-graph map); move PR triage, Workspace, transcription, DB introspection, graph-DB pushes to a "More" section.
 - [x] **(A10, P2)** Reduce the repeated "See X section above" cross-references in the biography template to one per section.
-- [ ] **(A11, P2)** Publish the FastAPI biography (regen2, after A4/A5/A10) somewhere clickable and link it from the README as the demo.
+- [x] **(A11, P2)** Publish the FastAPI biography (regen2, after A4/A5/A10) somewhere clickable and link it from the README as the demo.
 
 ## Suggested enhancements
 
