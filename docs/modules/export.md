@@ -1,6 +1,6 @@
 # Export
 
-> Scope: Every sprawl export <format> subcommand and the writers behind them, including sprawl export module-docs which generated this documentation set. Rendering context: N/A (writes static files) Project tier: 3 Last updated: 2026-09-07
+> Scope: Every sprawl export <format> subcommand and the writers behind them, including sprawl export module-docs which generated this documentation set. Rendering context: N/A (writes static files) Project tier: 3 Last updated: 2026-12-05
 
 ## Overview
 
@@ -9,7 +9,7 @@ sprawl export takes the in-memory nx.Graph (loaded from sprawl-out/graph.json) a
 ## Entry points (sprawl export <format>)
 
 - html — sprawl/exporters/html.py's to_html(...): the default vis-network-based interactive viewer (5000-node cap; --legacy-viz forces this path).
-- (default WebGL) — sprawl/exporters/webgl_html.py's to_webgl_html(...): the default renderer for graph.html generation, Sigma.js v3 + graphology based, no node cap.
+- (default WebGL) — sprawl/exporters/webgl_html.py's to_webgl_html(...): the default renderer for graph.html generation, Sigma.js v3 + graphology based, no node cap. Visual design: see "WebGL viewer look" below.
 - callflow-html — sprawl/callflow_html.py's write_callflow_html(...): a Mermaid-based architecture/call-flow diagram, reading graph.json plus optional GRAPH_REPORT.md/.sprawl_labels.json for richer labeling.
 - obsidian — sprawl/export.py's to_obsidian(...): one markdown file per node, wikilink-style cross-references, dropped into an Obsidian-compatible vault folder.
 - module-docs — sprawl/wiki.py's to_module_docs(...): one markdown overview per source directory, built from excavated intent (not community/clustering data, unlike every other format here) — see "How module-docs differs" below. --all includes directories with nothing excavated yet (directory shape only); --dir overrides the output location (default sprawl-out/module-docs/).
@@ -42,6 +42,19 @@ A launch-readiness audit (docs/plan/26-09-07-audit-launch.md's A3) ran `sprawl e
 - **Tier-4 false positive via `worked/`** — running the exporter against this exact repo's current graph (with `sprawl excavate --no-llm` first) classified sprawl as **TIER 4 - SAAS / PRODUCTION APP**, contradicting this same file's "verified live: tier comes out 1" claim above. Root cause: `worked/httpx/raw/` (this project's own tracked example output — see docs/architecture/folder-structure.md) is a raw, unprocessed copy of httpx's source, and happens to contain both `auth.py` and `models.py` in one directory — enough on its own to satisfy the "two or more categories" corroboration threshold, independent of and in addition to the pre-existing `sprawl/extractors/models.py` false-positive case the threshold was built to guard against. `_TEST_DIR_NAMES` (`_is_test_or_fixture_path`'s exclusion set) now also excludes `vendor`, `vendored`, `third_party`, `thirdparty`, `node_modules` (vendored/third-party dependency trees, a cross-ecosystem convention) and `raw` (unprocessed/generated data dumps, the segment that actually fixes this repo's own case — `worked` itself was deliberately not hardcoded in, since it is a sprawl-specific directory name that would not generalize to any other target repo).
 
 Verified live against this repo's own graph (`sprawl excavate --no-llm` then `sprawl export module-docs`, both re-run after the fix): tier now comes out 1 (TIER 1 - STATIC / SIMPLE) as originally claimed, and every list-based section renders as a tight bullet list with no blank lines between items. The `tests/` directory (192 files) still splits into multiple parts, each at or under 200 lines.
+
+### WebGL viewer look (2026-12-05)
+
+graph.html was readable but visually flat: 16-44 px tiles with every one force-labelled turned a many-community overview (this repo: 468 regions) into a wall of overlapping discs and unreadable stacked names, and unnamed communities showed as "Community N". The restyle in sprawl/exporters/webgl_html.py, no data/wire-format change:
+
+- **Sizes** — `MIN_NODE_SIZE`/`MAX_NODE_SIZE` 1.5-7 (was 2-14), `TILE_MIN_SIZE`/`TILE_MAX_SIZE` 4-22 (was 16-44). Tiles are now told apart from nodes by shape (bright ring around a dark tinted fill, via Sigma's bundled `createNodeBorderProgram`), not by every tile out-sizing every node.
+- **Palette** — `VIEWER_PALETTE` (12 dark-tuned hues, no reds so the heat overlay's red stays unambiguous, no greys/browns) drives every viewer colour via `meta.palette`. `base.COMMUNITY_COLORS` is unchanged and still feeds the light-background outputs (SVG, canvas, the biography's static map — `_community_tiles` takes a `palette` kwarg defaulting to it), so the same community can differ in colour between graph.html and those outputs.
+- **Labels** — only the `TILE_FORCED_LABELS` (12) largest tiles force a label; the rest go through Sigma's label grid. Custom `drawLabel` (background-coloured halo) and `drawHover` (dark pill ringed in the node's colour, replacing Sigma's white box).
+- **Edges** — curved (`EdgeCurveProgram`), tinted by source community.
+- **Hover focus** — hovering a node keeps it and its neighbours lit (and labelled when there are <= 24), fades everything else.
+- **Names** — communities missing from `community_labels` are named after their hub (`cluster.label_communities_by_hub`, same rule `sprawl extract` uses) in the name table and tiles; `legend` still lists only caller-supplied labels.
+
+AGENT NOTE: never give the viewer a translucent colour (rgba / 8-digit hex). Sigma v3 blends non-premultiplied alpha additively, so overlapping translucent items wash out to white. Every faded colour is an opaque mix toward `VIEWER_BACKGROUND` (the glue script's memoised `mixBg`).
 
 ## The front door (sprawl index)
 

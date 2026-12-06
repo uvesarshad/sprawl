@@ -495,9 +495,9 @@ def test_glue_script_shows_neighbor_list_in_info_panel(html_2k):
 
 
 def test_legend_payload_matches_community_colors(tmp_path):
-    """Legend color-to-community mapping must match COMMUNITY_COLORS exactly,
+    """Legend color-to-community mapping must match the viewer palette exactly,
     the same table Sigma colors the nodes from (T1.5)."""
-    from sprawl.exporters.base import COMMUNITY_COLORS
+    from sprawl.exporters.webgl_html import VIEWER_PALETTE as COMMUNITY_COLORS
 
     G = nx.Graph()
     communities = {}
@@ -708,8 +708,11 @@ def test_level0_tile_sizes_follow_member_count(payload_2k):
         t["member_count"] for t in tiles
     )
     assert max(t["size"] for t in tiles) == pytest.approx(TILE_MAX_SIZE)
-    # A tile is drawn much larger than the nodes it stands for.
-    assert min(t["size"] for t in tiles) > max(n["size"] for n in payload["nodes"])
+    # Tiles are told apart from nodes by shape (ring around a dark fill vs. a
+    # solid dot), not by every tile out-sizing every node — that rule made a
+    # many-community overview a wall of overlapping discs. The biggest region
+    # still clearly dominates the biggest node.
+    assert max(t["size"] for t in tiles) >= 2.5 * max(n["size"] for n in payload["nodes"])
 
 
 def test_level0_tile_sits_on_its_members_centroid(payload_2k):
@@ -736,7 +739,7 @@ def test_level0_tile_sits_on_its_members_centroid(payload_2k):
 def test_level0_tiles_reuse_the_shared_community_palette(payload_2k):
     """One colour table for the whole exporter — a tile must match both the
     legend entry and the nodes it stands for (T1.6)."""
-    from sprawl.exporters.base import COMMUNITY_COLORS
+    from sprawl.exporters.webgl_html import VIEWER_PALETTE as COMMUNITY_COLORS
 
     payload = payload_2k
     legend = {entry["cid"]: entry for entry in payload["legend"]}
@@ -1258,7 +1261,7 @@ def test_node_encoding_round_trips_through_the_wire(tmp_path):
     # back correct, because that is what the renderer paints with.
     assert nodes["hub"]["community_name"] == "Core"
     assert nodes["sym"]["community_name"] == "Edge"
-    from sprawl.exporters.base import COMMUNITY_COLORS
+    from sprawl.exporters.webgl_html import VIEWER_PALETTE as COMMUNITY_COLORS
 
     assert nodes["hub"]["color"] == COMMUNITY_COLORS[0]
     assert nodes["sym"]["color"] == COMMUNITY_COLORS[1]

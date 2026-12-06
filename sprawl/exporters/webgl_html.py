@@ -213,8 +213,38 @@ CAMERA_RATIO_NUDGE = 1.0001
 GLUE_START_MARKER = "<!-- sprawl:glue:start -->"
 GLUE_END_MARKER = "<!-- sprawl:glue:end -->"
 
-MIN_NODE_SIZE = 2.0
-MAX_NODE_SIZE = 14.0
+#: Node radius range in screen pixels at the default fit (Sigma grows it with
+#: sqrt(zoom) from there). Deliberately small: the graph reads as a field of
+#: points connected by curves, and a hub is signalled by being a few pixels
+#: larger plus its label, not by a disc that covers its own neighbours.
+MIN_NODE_SIZE = 1.5
+MAX_NODE_SIZE = 7.0
+
+# --------------------------------------------------------------------------
+# Visual theme (dark viewer)
+# --------------------------------------------------------------------------
+#: The viewer's own community palette — brighter, cooler hues tuned for the
+#: near-black canvas, with no reds (red is reserved for the heat overlay's
+#: HEAT_HOT_COLOR) and no greys/browns (they read as "disabled" on dark). Kept
+#: separate from ``base.COMMUNITY_COLORS`` on purpose: that table also feeds
+#: light-background outputs (SVG, Obsidian canvas, the biography's static map)
+#: where these hues would be too pale. Everything the viewer colours by
+#: community — nodes, tiles, legend, edges — indexes this one list.
+VIEWER_PALETTE = [
+    "#5B8DEF", "#F5A05B", "#4FD1C5", "#7BD389", "#F2CC60", "#B48CF2",
+    "#F28FC4", "#6CC4F5", "#C3E66E", "#E8A87C", "#8E9CF7", "#5EE6B0",
+]
+#: Canvas background. Also the colour every "dimmed"/"translucent" effect in
+#: the glue script mixes toward: Sigma v3 blends non-premultiplied alpha
+#: additively, so a genuinely translucent colour washes out to white where
+#: items overlap. Pre-mixing opaque colours toward the background gives the
+#: same look without the wash-out.
+VIEWER_BACKGROUND = "#0b0d17"
+#: At the overview, only this many of the largest regions get a guaranteed
+#: label. The rest are labelled by Sigma's own collision grid as space allows
+#: (and as the user zooms in), instead of every tile forcing a label and
+#: hundreds of names piling on top of each other.
+TILE_FORCED_LABELS = 12
 #: Node coordinates are rounded to this many decimals before embedding. The
 #: layout normalises to +/-1000, so 2 decimals is ~1e-5 of the extent: far below
 #: a pixel at any usable zoom, and it shrinks the payload noticeably.
@@ -270,12 +300,13 @@ ZOOM_HYSTERESIS = 0.08
 #: overlap into noise on a large graph.
 LABEL_MAX_RATIO = 3.0 * DEFAULT_CAMERA_RATIO
 
-#: Community tiles are drawn much larger than nodes — they stand for hundreds
-#: of them and must read as regions, not as a big node. Even the smallest tile
-#: outranks the largest node (:data:`MAX_NODE_SIZE`), so the two never read as
-#: the same kind of thing when both are on screen during a click-expand.
-TILE_MIN_SIZE = 16.0
-TILE_MAX_SIZE = 44.0
+#: Community tiles stand for many nodes and must read as regions, not as a big
+#: node. They are told apart from nodes by shape (a bright ring around a dark,
+#: tinted fill, versus a solid dot) rather than by sheer size, so a graph with
+#: hundreds of communities does not open as a wall of overlapping discs. The
+#: biggest tile is still ~3x the largest node.
+TILE_MIN_SIZE = 4.0
+TILE_MAX_SIZE = 22.0
 #: Tile node ids are namespaced so they cannot collide with real node ids
 #: (:func:`_tile_prefix` grows the prefix if a graph somehow uses it already).
 TILE_ID_PREFIX = "__community:"
@@ -542,6 +573,7 @@ def _community_tiles(
     edge_budget: int = EDGE_BUDGET_DEFAULT,
     heat_enabled: bool = False,
     drift_enabled: bool = False,
+    palette: list[str] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Aggregate the emitted nodes/edges into one tile per community.
 
@@ -563,7 +595,12 @@ def _community_tiles(
     ``drift_enabled`` (T4.2): a tile's drift code is the MAX of its members'
     codes, for exactly the same reason and with the same consequence — a region
     holding one flagged file is a region worth opening.
+
+    ``palette`` picks the tile colours; defaults to the shared
+    ``COMMUNITY_COLORS`` (the biography's static map calls this directly), the
+    viewer passes :data:`VIEWER_PALETTE`.
     """
+    palette = palette or COMMUNITY_COLORS
     groups: dict[int, dict] = {}
     for node in nodes:
         cid = node["community"]
@@ -592,7 +629,7 @@ def _community_tiles(
             "x": round(group["x"] / count, COORD_PRECISION),
             "y": round(group["y"] / count, COORD_PRECISION),
             "size": round(size, 2),
-            "color": COMMUNITY_COLORS[cid % len(COMMUNITY_COLORS)],
+            "color": palette[cid % len(palette)],
             "community": cid,
             "member_count": count,
         }
@@ -841,6 +878,17 @@ def _build_payload(
     max_deg = max(degree.values(), default=1) or 1
     max_mc = (max(member_counts.values(), default=1) or 1) if member_counts else 1
     labels_map = community_labels or {}
+    # A community the caller did not name (e.g. `sprawl export html` run
+    # without a .sprawl_labels.json next to the graph) is named after its hub
+    # — the same LLM-free rule `sprawl extract` uses — so the viewer shows
+    # "auth" rather than "Community 70". Name table only: `legend` below still
+    # lists just the caller's labels, as before.
+    display_names = dict(labels_map)
+    missing = {cid: members for cid, members in communities.items() if cid not in display_names}
+    if missing:
+        from sprawl.cluster import label_communities_by_hub
+
+        display_names.update(label_communities_by_hub(G, missing))
     node_levels = _node_zoom_levels(G)
     # T1.10: None on every graph until M2 ships scar_count/churn_score onto
     # nodes — see _node_heat_values and the module docstring's "Heat overlay"
@@ -928,12 +976,12 @@ def _build_payload(
     # caller's labels gets an entry, so the renderer can colour and name a node
     # from its `community` alone — including on graphs exported with no
     # `community_labels` at all, where `legend` below is empty.
-    # The colour is a pure function of the id through COMMUNITY_COLORS, which
+    # The colour is a pure function of the id through VIEWER_PALETTE, which
     # the renderer gets once as `meta.palette`, so only the name is stored.
     communities_meta = {}
     for cid in sorted({node["community"] for node in nodes} | set(labels_map)):
         communities_meta[str(cid)] = sanitize_label(
-            labels_map.get(cid, f"Community {cid}")
+            display_names.get(cid, f"Community {cid}")
         )
 
     legend = []
@@ -946,7 +994,7 @@ def _build_payload(
         legend.append(
             {
                 "cid": cid,
-                "color": COMMUNITY_COLORS[cid % len(COMMUNITY_COLORS)],
+                "color": VIEWER_PALETTE[cid % len(VIEWER_PALETTE)],
                 "label": sanitize_label(labels_map.get(cid, f"Community {cid}")),
                 "count": count,
             }
@@ -973,9 +1021,10 @@ def _build_payload(
     prefix = _tile_prefix(node["id"] for node in nodes)
     if enabled:
         tiles, tile_edges, total_tile_edges = _community_tiles(
-            nodes, edges, labels_map, prefix, edge_budget=budget,
+            nodes, edges, display_names, prefix, edge_budget=budget,
             heat_enabled=heat_enabled,
             drift_enabled=drift_enabled,
+            palette=VIEWER_PALETTE,
         )
 
     symbol_count = sum(1 for node in nodes if node["level"] == LEVEL_SYMBOL)
@@ -1019,7 +1068,12 @@ def _build_payload(
             "renderer": "sigma-v3",
             # One copy of the community palette for the whole document: node,
             # tile and legend colour are all `palette[cid % len(palette)]`.
-            "palette": list(COMMUNITY_COLORS),
+            "palette": list(VIEWER_PALETTE),
+            # Canvas colour the glue script mixes dimmed/tinted colours toward
+            # (see VIEWER_BACKGROUND), and how many of the biggest tiles get a
+            # guaranteed label at the overview (TILE_FORCED_LABELS).
+            "background": VIEWER_BACKGROUND,
+            "tile_forced_labels": TILE_FORCED_LABELS,
             # Edge thickness is a function of confidence; emitting the two values
             # here keeps the tuning in Python instead of hardcoded in the glue.
             "edge_size": {
@@ -1270,59 +1324,59 @@ def _styles() -> str:
     return """<style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
-  body { background: #0f0f1a; color: #e0e0e0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: flex; height: 100vh; overflow: hidden; }
-  #graph { flex: 1; position: relative; min-width: 0; }
+  body { background: #0b0d17; color: #e0e3ee; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: flex; height: 100vh; overflow: hidden; }
+  #graph { flex: 1; position: relative; min-width: 0; background: radial-gradient(ellipse 80% 70% at 50% 45%, #161a30 0%, #0e1020 55%, #0b0d17 100%); }
   #graph canvas { display: block; }
-  #sidebar { width: 280px; background: #1a1a2e; border-left: 1px solid #2a2a4e; display: flex; flex-direction: column; overflow: hidden; }
-  #sidebar-header { padding: 12px 14px; border-bottom: 1px solid #2a2a4e; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #aaa; }
+  #sidebar { width: 288px; background: #10121f; border-left: 1px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; overflow: hidden; }
+  #sidebar-header { padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: #8a90a8; }
   #sidebar-slot { flex: 1; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
-  #search-wrap { padding: 12px; border-bottom: 1px solid #2a2a4e; position: relative; }
-  #search { width: 100%; background: #0f0f1a; border: 1px solid #3a3a5e; color: #e0e0e0; padding: 7px 10px; border-radius: 6px; font-size: 13px; outline: none; }
-  #search:focus { border-color: #4E79A7; }
-  #search-results { max-height: 160px; overflow-y: auto; padding: 4px 12px; border-bottom: 1px solid #2a2a4e; display: none; }
+  #search-wrap { padding: 12px; border-bottom: 1px solid rgba(255,255,255,0.06); position: relative; }
+  #search { width: 100%; background: #0b0d17; border: 1px solid #262a42; color: #e0e3ee; padding: 8px 11px; border-radius: 8px; transition: border-color 0.15s, box-shadow 0.15s; font-size: 13px; outline: none; }
+  #search:focus { border-color: #5B8DEF; box-shadow: 0 0 0 3px rgba(91,141,239,0.18); }
+  #search-results { max-height: 160px; overflow-y: auto; padding: 4px 12px; border-bottom: 1px solid rgba(255,255,255,0.06); display: none; }
   .search-item { padding: 4px 6px; cursor: pointer; border-radius: 4px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .search-item:hover { background: #2a2a4e; }
-  #info-panel { padding: 14px; border-bottom: 1px solid #2a2a4e; }
-  #info-panel h3 { font-size: 12px; color: #aaa; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .search-item:hover { background: #1b1f35; }
+  #info-panel { padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  #info-panel h3 { font-size: 11px; font-weight: 600; color: #8a90a8; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.08em; }
   #info-content { font-size: 13px; color: #ccc; line-height: 1.6; word-break: break-word; }
   #info-content .field { margin-bottom: 4px; }
   #info-content .field b { color: #e0e0e0; }
-  .empty { color: #555; font-style: italic; }
+  .empty { color: #5a5f78; font-style: italic; }
   .neighbor-link { display: block; padding: 2px 6px; margin: 2px 0; border-radius: 3px; cursor: pointer; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-left: 3px solid #333; }
-  .neighbor-link:hover { background: #2a2a4e; }
+  .neighbor-link:hover { background: #1b1f35; }
   #neighbors-list { max-height: 160px; overflow-y: auto; margin-top: 4px; }
-  #legend-wrap { padding: 12px; border-bottom: 1px solid #2a2a4e; }
-  #legend-wrap h3 { font-size: 12px; color: #aaa; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+  #legend-wrap { padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  #legend-wrap h3 { font-size: 11px; font-weight: 600; color: #8a90a8; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.08em; }
   .legend-item { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; border-radius: 4px; font-size: 12px; }
-  .legend-item:hover { background: #2a2a4e; padding-left: 4px; }
+  .legend-item:hover { background: #1b1f35; padding-left: 4px; }
   .legend-item.dimmed { opacity: 0.35; }
-  .legend-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+  .legend-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 0 2px rgba(255,255,255,0.06); }
   .legend-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .legend-count { color: #666; font-size: 11px; }
+  .legend-count { color: #5a5f78; font-size: 11px; font-variant-numeric: tabular-nums; }
   #legend-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 4px 0; }
   #legend-controls label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: #aaa; user-select: none; }
   #legend-controls label:hover { color: #e0e0e0; }
-  .legend-cb, #select-all-cb { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; border: 1.5px solid #3a3a5e; border-radius: 3px; background: #0f0f1a; cursor: pointer; position: relative; flex-shrink: 0; }
-  .legend-cb:checked, #select-all-cb:checked { background: #4E79A7; border-color: #4E79A7; }
+  .legend-cb, #select-all-cb { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; border: 1.5px solid #33384f; border-radius: 3px; background: #0b0d17; cursor: pointer; position: relative; flex-shrink: 0; }
+  .legend-cb:checked, #select-all-cb:checked { background: #5B8DEF; border-color: #5B8DEF; }
   .legend-cb:checked::after, #select-all-cb:checked::after { content: ''; position: absolute; left: 3.5px; top: 1px; width: 4px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-  #select-all-cb:indeterminate { background: #4E79A7; border-color: #4E79A7; }
+  #select-all-cb:indeterminate { background: #5B8DEF; border-color: #5B8DEF; }
   #select-all-cb:indeterminate::after { content: ''; position: absolute; left: 2px; top: 5px; width: 8px; height: 2px; background: #fff; border: none; transform: none; }
-  #stats { padding: 10px 14px; border-top: 1px solid #2a2a4e; font-size: 11px; color: #555; }
-  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #0f0f1a; color: #666; font-size: 13px; z-index: 10; }
+  #stats { padding: 10px 16px; border-top: 1px solid rgba(255,255,255,0.06); font-size: 11px; color: #5a5f78; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #0b0d17; color: #666; font-size: 13px; z-index: 10; }
   #loading.hidden { display: none; }
   #error { position: absolute; left: 16px; top: 16px; right: 16px; padding: 10px 12px; background: #3b1220; border: 1px solid #7f1d1d; color: #fca5a5; font-size: 12px; border-radius: 6px; display: none; white-space: pre-wrap; z-index: 20; }
-  #zoom-hud { position: absolute; left: 14px; top: 14px; z-index: 15; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; background: rgba(26, 26, 46, 0.86); border: 1px solid #2a2a4e; border-radius: 8px; font-size: 12px; color: #ccc; user-select: none; }
+  #zoom-hud { position: absolute; left: 14px; top: 14px; z-index: 15; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; background: rgba(16, 18, 31, 0.82); border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 6px 24px rgba(0,0,0,0.35); font-size: 12px; color: #ccc; user-select: none; }
   #zoom-levels { display: flex; align-items: center; gap: 4px; }
-  .zoom-step { padding: 3px 8px; border-radius: 5px; color: #666; white-space: nowrap; }
-  .zoom-step.active { background: #4E79A7; color: #fff; }
+  .zoom-step { padding: 3px 9px; border-radius: 6px; color: #6b7090; white-space: nowrap; }
+  .zoom-step.active { background: #5B8DEF; color: #fff; }
   .zoom-step.disabled { opacity: 0.35; }
-  .zoom-sep { color: #3a3a5e; }
-  #zoom-reset { background: #0f0f1a; border: 1px solid #3a3a5e; color: #aaa; font: inherit; padding: 3px 9px; border-radius: 5px; cursor: pointer; }
-  #zoom-reset:hover { border-color: #4E79A7; color: #e0e0e0; }
-  #heat-wrap { padding: 10px 12px; border-bottom: 1px solid #2a2a4e; }
+  .zoom-sep { color: #33384f; }
+  #zoom-reset { background: transparent; border: 1px solid #2c3150; color: #b4b9cf; font: inherit; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
+  #zoom-reset:hover { border-color: #5B8DEF; color: #fff; }
+  #heat-wrap { padding: 10px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); }
   #heat-wrap label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: #aaa; user-select: none; }
   #heat-wrap label:hover { color: #e0e0e0; }
-  #heat-toggle { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; border: 1.5px solid #3a3a5e; border-radius: 3px; background: #0f0f1a; cursor: pointer; position: relative; flex-shrink: 0; }
+  #heat-toggle { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; border: 1.5px solid #33384f; border-radius: 3px; background: #0b0d17; cursor: pointer; position: relative; flex-shrink: 0; }
   #heat-toggle:checked { background: #ff3b30; border-color: #ff3b30; }
   #heat-toggle:checked::after { content: ''; position: absolute; left: 3.5px; top: 1px; width: 4px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 </style>"""
@@ -1476,6 +1530,38 @@ def _glue_script(camera_ratio: float) -> str:
     }}
 
     // -----------------------------------------------------------------------
+    // Visual theme. Sigma v3 blends non-premultiplied alpha additively, so a
+    // translucent colour turns white wherever items overlap (dense edge
+    // bundles, stacked tiles). Every "faded" colour is therefore an OPAQUE
+    // colour pre-mixed toward the canvas background instead. `mixBg` is
+    // memoised: the reducers call it per node per frame.
+    // -----------------------------------------------------------------------
+    var BG = (DATA.meta && DATA.meta.background) || '#0b0d17';
+    var TILE_FORCED_LABELS = (DATA.meta && typeof DATA.meta.tile_forced_labels === 'number')
+      ? DATA.meta.tile_forced_labels : 12;
+    var mixCache = new Map();
+    function mixBg(hex, t) {{
+      var key = hex + '|' + t;
+      var hit = mixCache.get(key);
+      if (hit !== undefined) return hit;
+      var a = hexToRgb(hex), b = hexToRgb(BG), out = hex;
+      if (a && b) {{
+        out = '#' + toHex2(a.r + (b.r - a.r) * t)
+                  + toHex2(a.g + (b.g - a.g) * t)
+                  + toHex2(a.b + (b.b - a.b) * t);
+      }}
+      mixCache.set(key, out);
+      return out;
+    }}
+    // Fill / rim / edge tints, as fractions of the way to the background.
+    var TILE_FILL_FADE = 0.74;   // tiles: dark tinted disc inside a bright ring
+    var NODE_RIM_FADE = 0.55;    // nodes: a darker rim of their own hue
+    var EDGE_FADE = 0.62;        // edges: tinted by their source's community
+    var TILE_EDGE_FADE = 0.72;
+    var DIM_FADE = 0.86;         // anything outside the hovered neighbourhood
+    var HOVER_LABEL_MAX = 24;    // neighbours named on hover, at most
+
+    // -----------------------------------------------------------------------
     // T1.10 heat overlay (PRD M1.4) — stub now, data later (M2 mines git
     // history into scar_count/churn_score). HEAT.enabled is false on every
     // graph.json in this repo today, and every function below is a no-op
@@ -1537,6 +1623,7 @@ def _glue_script(camera_ratio: float) -> str:
         // FIELDS.node then) — the reducer's typeof check treats that exactly
         // like "no heat", which is the point.
         heat: o.heat,
+        borderSize: o.level === 1 ? 0.24 : 0.16,
         isStub: false
       }};
     }}
@@ -1555,8 +1642,12 @@ def _glue_script(camera_ratio: float) -> str:
         label: o.label, x: o.x, y: o.y, size: o.size, color: commColor(o.community),
         community: o.community, community_name: commName(o.community),
         source_file: '', source_location: '', file_type: '', degree: 0,
-        level: o.level, isStub: true
+        level: o.level, borderSize: o.level === 1 ? 0.24 : 0.16, isStub: true
       }});
+    }}
+    // Edges are tinted by their source's community, pre-faded (see mixBg).
+    function edgeTint(nodeId) {{
+      return mixBg(commColor(graph.getNodeAttribute(nodeId, 'community')), EDGE_FADE);
     }}
     function addEdgeObj(o) {{
       // Both endpoints are guaranteed present within a chunk (its own nodes plus
@@ -1567,7 +1658,8 @@ def _glue_script(camera_ratio: float) -> str:
       // it touches, so the second copy must collapse rather than throw.
       graph.mergeEdge(o.source, o.target, {{
         size: o.confidence === 'EXTRACTED' ? EDGE_SIZE.extracted : EDGE_SIZE.default,
-        color: '#2f3350', relation: o.relation, confidence: o.confidence,
+        color: edgeTint(o.source),
+        relation: o.relation, confidence: o.confidence,
         // T1.9: what the per-level edge budget ranks on. New edges arriving
         // (chunk load) invalidate the cached budget — see markBudgetDirty().
         weight: typeof o.weight === 'number' ? o.weight : 1
@@ -1607,6 +1699,7 @@ def _glue_script(camera_ratio: float) -> str:
           label: n.label, x: n.x, y: n.y, size: n.size, color: n.color,
           community: n.community, community_name: n.label,
           member_count: n.member_count, isTile: true, level: 0,
+          borderSize: 0.13,
           // T1.10: MAX of member heat, not sum/mean — see _community_tiles.
           // Undefined when HEAT.enabled is false, same as a real node.
           heat: n.heat
@@ -1616,7 +1709,11 @@ def _glue_script(camera_ratio: float) -> str:
       for (i = 0; i < tileEdges.length; i++) {{
         e = tileEdges[i];
         graph.mergeEdge(tileId(e.cu), tileId(e.cv), {{
-          size: e.size, color: '#39406b', weight: e.weight, isTile: true
+          // Wire size runs 0.5-4 px; drawn at ~55% so the overview reads as
+          // threads between regions rather than ropes.
+          size: Math.max(0.35, e.size * 0.55),
+          color: mixBg(commColor(e.cu), TILE_EDGE_FADE),
+          weight: e.weight, isTile: true
         }});
       }}
     }}
@@ -1627,17 +1724,102 @@ def _glue_script(camera_ratio: float) -> str:
       LEGEND[i].label = commName(LEGEND[i].cid);
     }}
 
+    // Only the biggest regions are guaranteed a label at the overview; the
+    // rest compete for space through Sigma's label grid (see the reducer).
+    var forcedTileLabels = new Set();
+    (function () {{
+      var ranked = tiles.slice().sort(function (a, b) {{
+        return (b.member_count || 0) - (a.member_count || 0);
+      }});
+      for (var k = 0; k < ranked.length && k < TILE_FORCED_LABELS; k++) {{
+        forcedTileLabels.add(ranked[k].id);
+      }}
+    }})();
+
+    var LABEL_FONT = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    // Labels get a background-coloured halo so they stay legible over edges,
+    // and tiles (regions) are set bolder and larger than node labels.
+    function drawLabel(ctx, data, settings) {{
+      if (!data.label) return;
+      var tile = !!data.isTile;
+      var size = tile ? 13 : settings.labelSize;
+      ctx.font = (tile ? '600 ' : '500 ') + size + 'px ' + LABEL_FONT;
+      var x = data.x + data.size + 4, y = data.y + size / 3;
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = BG;
+      ctx.strokeText(data.label, x, y);
+      ctx.fillStyle = tile ? '#eef0fa' : '#c4c9de';
+      ctx.fillText(data.label, x, y);
+    }}
+    // Hover: a dark pill with a ring in the node's own colour, instead of
+    // Sigma's default white box (which glares on a dark canvas).
+    function drawHover(ctx, data, settings) {{
+      var tile = !!data.isTile;
+      var size = tile ? 13 : settings.labelSize;
+      ctx.font = '600 ' + size + 'px ' + LABEL_FONT;
+      var label = data.label || '';
+      var w = label ? ctx.measureText(label).width : 0;
+      var pad = 6, h = size + pad * 2 - 2;
+      var x0 = data.x - data.size - 4, y0 = data.y - h / 2;
+      var width = (label ? data.size * 2 + w + pad * 2 + 4 : data.size * 2 + 8);
+      var r = h / 2;
+      ctx.beginPath();
+      ctx.moveTo(x0 + r, y0);
+      ctx.arcTo(x0 + width, y0, x0 + width, y0 + h, r);
+      ctx.arcTo(x0 + width, y0 + h, x0, y0 + h, r);
+      ctx.arcTo(x0, y0 + h, x0, y0, r);
+      ctx.arcTo(x0, y0, x0 + width, y0, r);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(18, 21, 38, 0.94)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+      ctx.shadowBlur = 12;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = data.borderColor || data.color || '#5B8DEF';
+      ctx.stroke();
+      if (label) {{
+        ctx.fillStyle = '#f2f4fb';
+        ctx.fillText(label, data.x + data.size + 4, data.y + size / 3);
+      }}
+    }}
+
+    var R = Sigma.rendering || {{}};
+    // Ring + fill in one node program. Per-node `borderColor`/`borderSize`
+    // are set by the node reducer: tiles get a bright ring around a dark fill,
+    // nodes a darker rim of their own hue (which also separates overlaps).
+    var nodePrograms = {{}};
+    if (R.createNodeBorderProgram) {{
+      nodePrograms.circle = R.createNodeBorderProgram({{
+        borders: [
+          {{ size: {{ attribute: 'borderSize', defaultValue: 0.16 }}, color: {{ attribute: 'borderColor' }} }},
+          {{ size: {{ fill: true }}, color: {{ attribute: 'color' }} }}
+        ],
+        drawLabel: drawLabel,
+        drawHover: drawHover
+      }});
+    }}
+    var edgePrograms = {{}};
+    if (R.EdgeRectangleProgram) edgePrograms.line = R.EdgeRectangleProgram;
+    if (R.EdgeCurveProgram) edgePrograms.curve = R.EdgeCurveProgram;
+
     var renderer = new Sigma(graph, document.getElementById('graph'), {{
       renderLabels: true,
-      labelColor: {{ color: '#d5d5e5' }},
+      labelColor: {{ color: '#c4c9de' }},
       labelSize: 11,
       labelWeight: '500',
-      labelFont: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      labelRenderedSizeThreshold: 8,
-      labelDensity: 0.5,
-      labelGridCellSize: 90,
-      defaultNodeColor: '#4E79A7',
-      defaultEdgeColor: '#2f3350',
+      labelFont: LABEL_FONT,
+      labelRenderedSizeThreshold: 6,
+      labelDensity: 0.4,
+      labelGridCellSize: 140,
+      defaultDrawNodeLabel: drawLabel,
+      defaultDrawNodeHover: drawHover,
+      nodeProgramClasses: nodePrograms,
+      edgeProgramClasses: edgePrograms,
+      defaultEdgeType: edgePrograms.curve ? 'curve' : 'line',
+      defaultNodeColor: '#5B8DEF',
+      defaultEdgeColor: '#1c2036',
       enableEdgeEvents: false,
       zIndex: false,
       minCameraRatio: 0.005,
@@ -2169,8 +2351,20 @@ def _glue_script(camera_ratio: float) -> str:
       }}
       showInfo(ev.node);
     }});
-    renderer.on('enterNode', function () {{ document.body.style.cursor = 'pointer'; }});
-    renderer.on('leaveNode', function () {{ document.body.style.cursor = 'default'; }});
+    // Hover focus: the hovered node and its direct neighbours stay lit, every
+    // other node and edge fades toward the background (see the reducers).
+    renderer.on('enterNode', function (ev) {{
+      document.body.style.cursor = 'pointer';
+      hoveredNode = ev.node;
+      hoveredNeighbors = new Set(graph.neighbors(ev.node));
+      renderer.refresh({{ skipIndexation: true }});
+    }});
+    renderer.on('leaveNode', function () {{
+      document.body.style.cursor = 'default';
+      hoveredNode = null;
+      hoveredNeighbors = null;
+      renderer.refresh({{ skipIndexation: true }});
+    }});
     renderer.on('clickStage', function () {{
       selectedNode = null;
       selectedTile = null;
@@ -2429,6 +2623,37 @@ def _glue_script(camera_ratio: float) -> str:
     // `hiddenCommunities`/`searchMatches`/`selectedNode` above and calling
     // renderer.refresh() is all any interaction needs to do.
     // -------------------------------------------------------------------
+    var hoveredNode = null;
+    var hoveredNeighbors = null; // Set<nodeId> | null
+    function inFocus(node) {{
+      return node === hoveredNode || (hoveredNeighbors !== null && hoveredNeighbors.has(node));
+    }}
+    // Final colouring, applied last in the node reducer: `res.color` holds the
+    // node's base hue (community colour, possibly heat-tinted or search-dimmed)
+    // and is turned into fill + ring here.
+    function paintNode(node, data, res) {{
+      var base = res.color;
+      if (hoveredNode !== null && !inFocus(node)) {{
+        base = mixBg(base, DIM_FADE);
+        res.label = '';
+        res.forceLabel = false;
+      }}
+      if (data.isTile) {{
+        res.borderColor = base;
+        res.color = mixBg(base, TILE_FILL_FADE);
+      }} else {{
+        res.color = base;
+        res.borderColor = mixBg(base, NODE_RIM_FADE);
+      }}
+      // Name the whole lit neighbourhood when it is small enough to read;
+      // a hub with hundreds of neighbours falls back to the label grid.
+      if (node === hoveredNode ||
+          (hoveredNode !== null && hoveredNeighbors.size <= HOVER_LABEL_MAX && inFocus(node))) {{
+        res.forceLabel = true;
+      }}
+      return res;
+    }}
+
     renderer.setSetting('nodeReducer', function (node, data) {{
       var res = Object.assign({{}}, data);
       if (!isVisible(node, data)) {{
@@ -2436,9 +2661,10 @@ def _glue_script(camera_ratio: float) -> str:
         return res;
       }}
       if (data.isTile) {{
-        // Tiles always label themselves — a region with no name is a blob, and
-        // naming the regions is the entire point of level 0.
-        res.forceLabel = true;
+        // The biggest regions always label themselves — a region with no
+        // name is a blob. The rest are labelled by Sigma's collision grid as
+        // space allows, so hundreds of tiles never pile their names up.
+        res.forceLabel = forcedTileLabels.has(node);
         res.zIndex = 1;
         // T1.10: additive tint, applied before the loading-label text below
         // so a "(loading...)" tile can still be hot. No-op unless the toggle
@@ -2451,7 +2677,8 @@ def _glue_script(camera_ratio: float) -> str:
         // T4.2: badge last so it survives the loading-label rewrite above —
         // a region with a flagged member stays flagged while its chunk loads.
         res.label = driftBadge(res.label, data.drift);
-        return res;
+        if (selectedNode === node) res.forceLabel = true;
+        return paintNode(node, data, res);
       }}
       // T1.10: same additive tint for real nodes, applied before search
       // dimming so a dimmed (non-matching) node still reads as dimmed rather
@@ -2480,7 +2707,7 @@ def _glue_script(camera_ratio: float) -> str:
         res.forceLabel = true;
         res.highlighted = true;
       }}
-      return res;
+      return paintNode(node, data, res);
     }});
     renderer.setSetting('edgeReducer', function (edge, data) {{
       var res = Object.assign({{}}, data);
@@ -2499,6 +2726,17 @@ def _glue_script(camera_ratio: float) -> str:
       if (!data.isTile) {{
         ensureEdgeBudget();
         if (budgetedEdges && !budgetedEdges.has(edge)) res.hidden = true;
+      }}
+      // Hover focus: edges touching the hovered node light up in its
+      // colour; everything else recedes.
+      if (hoveredNode !== null) {{
+        if (extremities[0] === hoveredNode || extremities[1] === hoveredNode) {{
+          res.hidden = false;
+          res.color = mixBg(commColor(graph.getNodeAttribute(hoveredNode, 'community')), 0.15);
+          res.size = Math.max(1.2, (data.size || 0.5) * 2);
+        }} else {{
+          res.color = mixBg(data.color || '#1c2036', 0.7);
+        }}
       }}
       return res;
     }});
